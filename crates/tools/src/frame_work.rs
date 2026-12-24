@@ -166,7 +166,7 @@ fn walk(
         engine.skip.held = pace == Pace::Skip;
         let first = sink.0 == 0;
         let mut list = engine.step(&mut sink, &mut pictures)?;
-        engine.file_io(&mut slots, &mut pictures)?;
+        engine.file_io(&mut slots, &mut pictures);
         engine.audio.clear();
         engine.pages.clear();
         story.show(

@@ -1130,7 +1130,8 @@ fn a_slot_saved_lists_and_loads_as_the_unbroken_run() {
         run(&mut unbroken, &mut log, next);
     }
     let events = events.expect("a key wait to save at");
-    let page = slot::page(&store, Kind::Save, 7..13).unwrap();
+    let (_, stored) = slot::load(&store, Slot::save(7)).unwrap();
+    let page = slot::page(&store, Kind::Save, 7..13, stored.script).unwrap();
     assert!(
         matches!(&page[0], State::Filled { head, .. } if head.thumbnail == store.frame.clone().unwrap())
     );
@@ -1196,14 +1197,14 @@ fn play_to_choice(engine: &mut Engine<'_>, store: &mut saves::slot::Memory, afte
                 ) * 4
             ]));
         }
-        engine.file_io(store, &mut Fixed).unwrap();
+        engine.file_io(store, &mut Fixed);
         if shown.is_none() && engine.frame % 10 == 9 {
             engine
                 .input(engine::Input::Confirm, &mut Log::default())
                 .unwrap();
         }
         engine.step(&mut Log::default(), &mut Fixed).unwrap();
-        engine.file_io(store, &mut Fixed).unwrap();
+        engine.file_io(store, &mut Fixed);
         if shown.is_none() && engine.choice().is_some() {
             shown = Some(engine.frame);
         }
@@ -1313,7 +1314,7 @@ fn a_pick_during_the_options_fade_in_is_dropped() {
                 ) * 4
             ]));
         }
-        engine.file_io(&mut store, &mut Fixed).unwrap();
+        engine.file_io(&mut store, &mut Fixed);
         if shown.is_none() && engine.frame % 10 == 9 {
             engine
                 .input(engine::Input::Confirm, &mut Log::default())
@@ -1325,7 +1326,7 @@ fn a_pick_during_the_options_fade_in_is_dropped() {
             }
         }
         engine.step(&mut Log::default(), &mut Fixed).unwrap();
-        engine.file_io(&mut store, &mut Fixed).unwrap();
+        engine.file_io(&mut store, &mut Fixed);
         if shown.is_none() && engine.choice().is_some() {
             shown = Some(engine.frame);
         }
@@ -1364,14 +1365,14 @@ fn a_choices_auto_save_shows_its_options_and_its_load_takes_none() {
                 ) * 4
             ]));
         }
-        engine.file_io(&mut store, &mut Fixed).unwrap();
+        engine.file_io(&mut store, &mut Fixed);
         if shown.is_none() && engine.frame % 10 == 9 {
             engine
                 .input(engine::Input::Confirm, &mut Log::default())
                 .unwrap();
         }
         engine.step(&mut Log::default(), &mut Fixed).unwrap();
-        engine.file_io(&mut store, &mut Fixed).unwrap();
+        engine.file_io(&mut store, &mut Fixed);
         if shown.is_none() && engine.choice().is_some() {
             shown = Some(engine.frame);
         }
@@ -1394,17 +1395,17 @@ fn a_choices_auto_save_shows_its_options_and_its_load_takes_none() {
     let mut log = Log::default();
     engine.load_slot(&store, slot, &mut Fixed).unwrap();
     for _ in 0..30 {
-        engine.file_io(&mut store, &mut Fixed).unwrap();
+        engine.file_io(&mut store, &mut Fixed);
         engine.step(&mut log, &mut Fixed).unwrap();
-        engine.file_io(&mut store, &mut Fixed).unwrap();
+        engine.file_io(&mut store, &mut Fixed);
     }
     assert!(engine.choice().is_some(), "the choice shows again");
     assert!(!engine.wants_thumbnail, "no frame asked for");
     engine.answer(PICK, &mut log).unwrap();
     for _ in 0..60 {
-        engine.file_io(&mut store, &mut Fixed).unwrap();
+        engine.file_io(&mut store, &mut Fixed);
         engine.step(&mut log, &mut Fixed).unwrap();
-        engine.file_io(&mut store, &mut Fixed).unwrap();
+        engine.file_io(&mut store, &mut Fixed);
     }
     assert_eq!(auto_slots(&store), [1], "no second auto save");
 }
@@ -1431,7 +1432,7 @@ fn a_pick_before_the_auto_save_is_due_saves_the_choice_open() {
                 ) * 4
             ]));
         }
-        engine.file_io(&mut store, &mut Fixed).unwrap();
+        engine.file_io(&mut store, &mut Fixed);
         engine.step(&mut Log::default(), &mut Fixed).unwrap();
     }
     assert!(engine.choice().is_none(), "the pick resumed the script");
@@ -1613,7 +1614,7 @@ fn a_held_skip_into_a_choice_shows_its_options_whole_at_once() {
             // A toggle is one press, released at once; a hold keeps the button down to the choice.
             engine.skip.held = held || engine.frame == 2;
             engine.step(&mut Log::default(), &mut Fixed).unwrap();
-            engine.file_io(&mut store, &mut Fixed).unwrap();
+            engine.file_io(&mut store, &mut Fixed);
             if first.is_none() && !engine.choice_screen.texts.is_empty() {
                 first = Some(engine.frame);
                 let opacity = engine.choice_screen.texts[0].opacity;

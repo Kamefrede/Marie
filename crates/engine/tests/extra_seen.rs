@@ -132,7 +132,7 @@ fn a_new_mark_is_written_at_the_next_page_wait() {
     engine.run.gallery = gallery();
     for _ in 0..60 {
         engine.step(&mut Quiet, &mut NoPictures).unwrap();
-        engine.file_io(&mut store, &mut NoPictures).unwrap();
+        engine.file_io(&mut store, &mut NoPictures);
     }
     assert!(engine.end.is_none(), "the page waits");
     let Found::Read(system) = saves::system::load(&mut store).unwrap() else {
@@ -143,7 +143,7 @@ fn a_new_mark_is_written_at_the_next_page_wait() {
     store.files.clear();
     for _ in 0..30 {
         engine.step(&mut Quiet, &mut NoPictures).unwrap();
-        engine.file_io(&mut store, &mut NoPictures).unwrap();
+        engine.file_io(&mut store, &mut NoPictures);
     }
     assert!(store.files.is_empty(), "nothing new, nothing written");
 }

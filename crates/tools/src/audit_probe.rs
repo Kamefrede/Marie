@@ -67,7 +67,7 @@ impl<'a> Probe<'a> {
     fn step(&mut self) -> Result<(), String> {
         self.engine.sounding.voice = self.engine.frame < self.voice_until;
         self.engine.step(&mut self.log, &mut self.pictures)?;
-        self.engine.file_io(&mut self.store, &mut self.pictures)?;
+        self.engine.file_io(&mut self.store, &mut self.pictures);
         for audio in self.engine.audio.drain(..) {
             match audio {
                 Audio::Voice { .. } => self.voice_until = self.engine.frame + VOICE,

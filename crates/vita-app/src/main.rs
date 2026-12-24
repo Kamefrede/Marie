@@ -3246,7 +3246,8 @@ mod vita {
         if platform_vita::take_left() {
             engine.leave_app();
         }
-        engine.file_io(store, loader)
+        engine.file_io(store, loader);
+        Ok(())
     }
 
     fn write_shot(loader: &mut Loader, name: &str) -> Result<(), String> {
@@ -3678,7 +3679,7 @@ mod vita {
             loader.load_us = 0;
             let started = process_time_us();
             let mut list = step(&mut engine, &mut writer, loader)?;
-            engine.file_io(&mut store, loader)?;
+            engine.file_io(&mut store, loader);
             report_store_errors(&mut engine);
             let shot = shots.take(frame, resting, &engine);
             let draw = draw || shot.is_some() || engine.scene.captures(engine::frame_time(frame));

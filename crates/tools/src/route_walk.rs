@@ -119,7 +119,7 @@ pub fn walk(
         }
         engine.skip.held = entered;
         engine.step(&mut sink, &mut pictures)?;
-        engine.file_io(&mut store, &mut pictures)?;
+        engine.file_io(&mut store, &mut pictures);
         engine.audio.clear();
         engine.pages.clear();
     }

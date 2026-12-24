@@ -698,15 +698,11 @@ fn a_tap_on_load_opens_the_load_screen_and_back_gives_the_title_load_focused() {
     assert!(engine.file.is_some());
     through_open_sweep(&mut engine);
     let mut store = saves::slot::Memory::default();
-    engine
-        .file_io(&mut store, &mut WithFile::default())
-        .unwrap();
+    engine.file_io(&mut store, &mut WithFile::default());
     engine.input(Input::Cancel, &mut Ignore).unwrap();
     for _ in 0..=MASK_FRAMES {
         engine.step(&mut Ignore, &mut WithFile::default()).unwrap();
-        engine
-            .file_io(&mut store, &mut WithFile::default())
-            .unwrap();
+        engine.file_io(&mut store, &mut WithFile::default());
     }
     assert!(engine.file.is_none());
     assert_eq!(
@@ -742,9 +738,7 @@ fn a_click_in_the_load_screens_open_is_dropped() {
     let mut store = saves::slot::Memory::default();
     for _ in 0..=MASK_FRAMES {
         engine.step(&mut Ignore, &mut WithFile::default()).unwrap();
-        engine
-            .file_io(&mut store, &mut WithFile::default())
-            .unwrap();
+        engine.file_io(&mut store, &mut WithFile::default());
     }
     assert!(engine.file.is_some(), "the screen stands after its open");
     assert!(engine.dialog_sweep.is_none(), "no close was started");
@@ -818,9 +812,7 @@ fn a_failing_store_logs_and_back_still_closes_the_screen() {
     until_ready(&mut engine, &mut WithFile::default());
     tap_load(&mut engine);
     through_open_sweep(&mut engine);
-    engine
-        .file_io(&mut Broken, &mut WithFile::default())
-        .unwrap();
+    engine.file_io(&mut Broken, &mut WithFile::default());
     assert!(
         engine
             .run
@@ -840,17 +832,13 @@ fn a_failing_store_logs_and_back_still_closes_the_screen() {
     engine.input(Input::Cancel, &mut Ignore).unwrap();
     for _ in 0..16 {
         engine.step(&mut Ignore, &mut WithFile::default()).unwrap();
-        engine
-            .file_io(&mut Broken, &mut WithFile::default())
-            .unwrap();
+        engine.file_io(&mut Broken, &mut WithFile::default());
     }
     assert!(engine.yes_no.is_none(), "{:?}", engine.run.missing);
     engine.input(Input::Cancel, &mut Ignore).unwrap();
     for _ in 0..=MASK_FRAMES {
         engine.step(&mut Ignore, &mut WithFile::default()).unwrap();
-        engine
-            .file_io(&mut Broken, &mut WithFile::default())
-            .unwrap();
+        engine.file_io(&mut Broken, &mut WithFile::default());
     }
     assert!(engine.file.is_none());
 }
@@ -892,7 +880,7 @@ fn a_slot_saved_in_the_story_loads_from_the_titles_load() {
     until_ready(&mut engine, &mut pictures);
     tap_load(&mut engine);
     through_open_sweep(&mut engine);
-    engine.file_io(&mut store, &mut pictures).unwrap();
+    engine.file_io(&mut store, &mut pictures);
     engine.step(&mut Ignore, &mut pictures).unwrap();
     assert_eq!(pictures.uploads, 1, "the filled slot's thumbnail");
     engine.input(Input::Confirm, &mut Ignore).unwrap();
@@ -914,7 +902,7 @@ fn a_slot_saved_in_the_story_loads_from_the_titles_load() {
                 ),
             "the black is the frame's last layer"
         );
-        engine.file_io(&mut store, &mut pictures).unwrap();
+        engine.file_io(&mut store, &mut pictures);
     }
     // The load sets the frame counter to the save's: count the black's frames in steps.
     assert!(stepped >= LOAD_BLACK_FRAMES - 1);
@@ -922,6 +910,97 @@ fn a_slot_saved_in_the_story_loads_from_the_titles_load() {
     assert!(engine.title.is_none());
     assert_eq!(engine.page, page);
     assert_eq!(engine.natives.state().track, track);
+}
+
+/// The title's Load page holds a save of another script, a newer version's and a damaged one: each shows as unreadable,
+/// a press on it says so in a box, no file changes, and the page's good save then loads.
+#[test]
+fn a_press_on_a_save_this_game_cannot_load_says_so_and_the_game_goes_on() {
+    use saves::slot::{Memory, Slot, State, THUMB_HEIGHT, THUMB_WIDTH, Thumbnail};
+
+    let exec = exec();
+    let mut other = exec.clone();
+    other.code.push(0x05);
+    let mut store = Memory {
+        frame: Some(Thumbnail(vec![
+            7;
+            usize::from(THUMB_WIDTH)
+                * usize::from(THUMB_HEIGHT)
+                * 4
+        ])),
+        ..Memory::default()
+    };
+    for (exec, slots) in [(&other, 1..2), (&exec, 2..5)] {
+        let mut saving = Engine::new(exec, Vec::new(), TextureId(0)).unwrap();
+        saving.load_global(&PROLOGUE_SEEN).unwrap();
+        until_ready(&mut saving, &mut Title);
+        saving.input(Input::Confirm, &mut Ignore).unwrap();
+        for slot in slots {
+            while saving
+                .save_slot(&mut store, Slot::save(slot), String::new())
+                .is_err()
+            {
+                assert!(saving.frame < 8 * SCENARIO_FRAME, "no key wait to save at");
+                saving.step(&mut Ignore, &mut Title).unwrap();
+            }
+        }
+    }
+    for (name, bytes) in &mut store.files {
+        if *name == Slot::save(2).file_name() {
+            bytes[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+        } else if *name == Slot::save(3).file_name() {
+            *bytes.last_mut().unwrap() ^= 1;
+        }
+    }
+    let files = store.files.clone();
+
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.load_global(&PROLOGUE_SEEN).unwrap();
+    let mut pictures = WithFile::default();
+    until_ready(&mut engine, &mut pictures);
+    tap_load(&mut engine);
+    through_open_sweep(&mut engine);
+    engine.file_io(&mut store, &mut pictures);
+    engine.step(&mut Ignore, &mut pictures).unwrap();
+    let (file, _) = engine.file.as_ref().unwrap();
+    assert!(
+        matches!(
+            file.slots[..4],
+            [
+                State::Unreadable(_),
+                State::Newer(u32::MAX),
+                State::Unreadable(_),
+                State::Filled { .. }
+            ]
+        ),
+        "{:?}",
+        file.slots
+    );
+    let mut run = |engine: &mut Engine<'_>, input: Input, frames: u64| {
+        engine.input(input, &mut Ignore).unwrap();
+        for _ in 0..=frames {
+            engine.file_io(&mut store, &mut pictures);
+            engine.step(&mut Ignore, &mut pictures).unwrap();
+        }
+    };
+    for slot in 1..=3 {
+        run(&mut engine, Input::Confirm, 1);
+        assert_eq!(
+            engine.yes_no.as_ref().map(engine::yes_no::YesNo::prompt),
+            Some(engine::UNREAD_SAVE),
+            "slot {slot}"
+        );
+        run(&mut engine, Input::Confirm, MASK_FRAMES + 2);
+        assert!(engine.yes_no.is_none() && engine.file.is_some());
+        run(&mut engine, Input::Forward, 1);
+    }
+    run(&mut engine, Input::Confirm, LOAD_BLACK_FRAMES + 2);
+    assert!(engine.file.is_none() && engine.title.is_none());
+    assert_eq!(engine.page, [8], "the good save loads");
+    assert!(
+        files.iter().all(|file| store.files.contains(file)),
+        "every save is left alone"
+    );
 }
 
 /// A slot that went bad after its page was read: the load says so in a box, the Load screen stays and shows the slot as
@@ -958,13 +1037,13 @@ fn a_load_of_a_damaged_save_says_so_and_stays_on_the_load_screen() {
 
     tap_load(&mut engine);
     through_open_sweep(&mut engine);
-    engine.file_io(&mut store, &mut pictures).unwrap();
+    engine.file_io(&mut store, &mut pictures);
     engine.step(&mut Ignore, &mut pictures).unwrap();
     *store.files[0].1.last_mut().unwrap() ^= 1;
     engine.input(Input::Confirm, &mut Ignore).unwrap();
     for _ in 0..=LOAD_BLACK_FRAMES {
         engine.step(&mut Ignore, &mut pictures).unwrap();
-        engine.file_io(&mut store, &mut pictures).unwrap();
+        engine.file_io(&mut store, &mut pictures);
     }
     assert_eq!(
         engine.yes_no.as_ref().map(engine::yes_no::YesNo::prompt),
@@ -984,7 +1063,7 @@ fn a_load_of_a_damaged_save_says_so_and_stays_on_the_load_screen() {
         engine.input(input, &mut Ignore).unwrap();
         for _ in 0..MASK_FRAMES + 2 {
             engine.step(&mut Ignore, &mut pictures).unwrap();
-            engine.file_io(&mut store, &mut pictures).unwrap();
+            engine.file_io(&mut store, &mut pictures);
         }
         assert!(engine.yes_no.is_none());
     }

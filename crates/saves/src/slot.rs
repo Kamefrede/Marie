@@ -236,7 +236,7 @@ fn parse(bytes: &[u8]) -> Result<Parsed<'_>, String> {
     ))
 }
 
-/// Every slot of `kind` the store holds, by number, with its state; a missing number is [`State::Empty`].
+/// Every slot of `kind` the store holds, by number, with its state for a game of `script` ([`Save::script`]); a missing number is [`State::Empty`].
 /// # Errors
 /// When the store cannot be listed. A file that cannot be read or parsed, or whose save this build cannot load, is
 /// [`State::Unreadable`], not an error.
@@ -244,6 +244,7 @@ pub fn page(
     store: &impl Store,
     kind: Kind,
     numbers: std::ops::Range<u32>,
+    script: u64,
 ) -> Result<Vec<State>, String> {
     let entries = store.list()?;
     Ok(numbers
@@ -255,11 +256,11 @@ pub fn page(
             }
             match store.read(&name, usize::MAX).map(|bytes| {
                 parse(&bytes).map(|parsed| match parsed {
-                    Parsed::Head(head, time, save) if crate::loads(save) => {
+                    Parsed::Head(head, time, save) if crate::loads(save, script) => {
                         State::Filled { head, time }
                     }
                     Parsed::Head(..) => {
-                        State::Unreadable(format!("{name}: a save of another version"))
+                        State::Unreadable(format!("{name}: a save of another version or script"))
                     }
                     Parsed::Newer(version) => State::Newer(version),
                 })
@@ -469,7 +470,7 @@ mod tests {
     fn a_saved_slot_lists_and_loads_whole() {
         let mut memory = Memory::default();
         store(&mut memory, Slot::save(2), &head(9), &save(40)).unwrap();
-        let states = page(&memory, Kind::Save, 1..7).unwrap();
+        let states = page(&memory, Kind::Save, 1..7, save(1).script).unwrap();
         assert_eq!(states[0], State::Empty);
         assert_eq!(
             states[1],
@@ -499,7 +500,7 @@ mod tests {
             let mut memory = Memory::default();
             memory.write(&Slot::save(1).file_name(), &bytes).unwrap();
             assert!(matches!(
-                page(&memory, Kind::Save, 1..2).unwrap()[..],
+                page(&memory, Kind::Save, 1..2, save(1).script).unwrap()[..],
                 [State::Unreadable(_)]
             ));
             assert!(load(&memory, Slot::save(1)).is_err());
@@ -519,8 +520,8 @@ mod tests {
         }
         assert_eq!(newest(&copied, Kind::Save).unwrap(), Some(Slot::save(2)));
         assert_eq!(
-            page(&copied, Kind::Save, 2..5).unwrap(),
-            page(&memory, Kind::Save, 2..5).unwrap()
+            page(&copied, Kind::Save, 2..5, save(1).script).unwrap(),
+            page(&memory, Kind::Save, 2..5, save(1).script).unwrap()
         );
     }
 
@@ -567,7 +568,7 @@ mod tests {
         let mut newer = to_bytes(&head(1), 1, 5, &save(1)).unwrap();
         newer[4..8].copy_from_slice(&(HEAD_VERSION + 1).to_le_bytes());
         memory.write(&Slot::save(2).file_name(), &newer).unwrap();
-        let states = page(&memory, Kind::Save, 1..3).unwrap();
+        let states = page(&memory, Kind::Save, 1..3, save(1).script).unwrap();
         assert!(matches!(states[0], State::Unreadable(_)));
         assert_eq!(states[1], State::Newer(HEAD_VERSION + 1));
         assert!(states.iter().all(State::asks_before_save));
@@ -585,7 +586,7 @@ mod tests {
         older[CHECKED_FROM - 4..CHECKED_FROM].copy_from_slice(&checksum.to_le_bytes());
         memory.write(&Slot::save(1).file_name(), &older).unwrap();
         assert!(matches!(
-            page(&memory, Kind::Save, 1..2).unwrap()[..],
+            page(&memory, Kind::Save, 1..2, save(1).script).unwrap()[..],
             [State::Unreadable(_)]
         ));
         assert!(load(&memory, Slot::save(1)).is_err());

@@ -349,7 +349,7 @@ fn fold_char(
 
 /// Names a script by where its labels stand and how much memory, code and text it holds: what a save's addresses and
 /// message indices point into. The code itself is left out, 3 MB the Vita would hash at each save.
-fn script_id(exec: &Exec) -> u64 {
+pub fn script_id(exec: &Exec) -> u64 {
     let sizes = [
         exec.memory_size as usize,
         exec.code.len(),

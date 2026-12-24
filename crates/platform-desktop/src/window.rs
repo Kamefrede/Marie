@@ -163,7 +163,7 @@ pub fn run(
         if let Some((texture, filter)) = engine.bake_ahead() {
             loader.bake_ahead(texture, filter);
         }
-        engine.file_io(&mut store, &mut loader)?;
+        engine.file_io(&mut store, &mut loader);
         loader.end_frame(engine.textures());
         let movie = loader.play_movies(engine.scene.movie_clocks(time))?;
         let audio = std::mem::take(&mut engine.audio);

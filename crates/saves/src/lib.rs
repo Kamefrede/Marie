@@ -14,10 +14,14 @@ pub mod system;
 const MAGIC: &[u8; 4] = b"MRSV";
 pub const VERSION: u32 = 33;
 
-/// Whether `prefix`, a save's first 8 bytes or more, is a save this build loads: its magic and [`VERSION`].
+/// Whether `prefix`, a save's first 16 bytes or more, is a save this build loads in `script`: its magic, [`VERSION`] and
+/// [`Save::script`].
 #[must_use]
-pub fn loads(prefix: &[u8]) -> bool {
-    prefix.len() >= 8 && prefix[..4] == *MAGIC && prefix[4..8] == VERSION.to_le_bytes()
+pub fn loads(prefix: &[u8], script: u64) -> bool {
+    prefix.len() >= 16
+        && prefix[..4] == *MAGIC
+        && prefix[4..8] == VERSION.to_le_bytes()
+        && prefix[8..16] == script.to_le_bytes()
 }
 
 /// The PC's log is a ring of 32 entries: the 33rd drops the oldest (`0x653040`, `cmp $0x20`).

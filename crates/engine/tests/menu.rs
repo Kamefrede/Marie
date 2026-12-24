@@ -712,9 +712,9 @@ fn step(
     frames: u64,
 ) {
     for _ in 0..frames {
-        engine.file_io(store, pictures).unwrap();
+        engine.file_io(store, pictures);
         engine.step(&mut Ignore, pictures).unwrap();
-        engine.file_io(store, pictures).unwrap();
+        engine.file_io(store, pictures);
     }
 }
 
@@ -938,7 +938,7 @@ fn quick(
     input(engine, tap);
     for _ in 0..CLOSE_FRAMES {
         engine.step(&mut Ignore, pictures).unwrap();
-        engine.file_io(store, pictures).unwrap();
+        engine.file_io(store, pictures);
     }
     assert!(engine.menu.is_none());
 }
@@ -989,7 +989,7 @@ fn a_quick_load_of_a_damaged_save_says_so_and_keeps_the_page() {
             input(&mut engine, Input::Confirm);
             for _ in 0..32 {
                 steps(&mut engine, 1);
-                engine.file_io(&mut store, &mut pictures).unwrap();
+                engine.file_io(&mut store, &mut pictures);
             }
         }
         assert_eq!(
@@ -1002,6 +1002,48 @@ fn a_quick_load_of_a_damaged_save_says_so_and_keeps_the_page() {
         steps(&mut engine, 16);
         assert!(engine.yes_no.is_none());
     }
+}
+
+/// The newest quick save was made before the player converted again: quick load says so, the page stays, and the file is
+/// left alone.
+#[test]
+fn a_quick_load_of_another_scripts_save_says_so_and_keeps_the_page() {
+    let earlier = exec_of(&[7, 8, 9]);
+    let mut store = saves::slot::Memory {
+        frame: Some(blank_thumbnail()),
+        ..saves::slot::Memory::default()
+    };
+    let slot = saves::slot::Slot {
+        kind: saves::slot::Kind::Quick,
+        number: 1,
+    };
+    at_page_wait(&earlier)
+        .save_slot(&mut store, slot, String::new())
+        .unwrap();
+    let files = store.files.clone();
+    let exec = exec();
+    let mut engine = at_page_wait(&exec);
+    let mut pictures = WithFile::default();
+    let qload = Input::Tap { x: 480.0, y: 30.0 };
+    quick(&mut engine, &mut store, &mut pictures, qload);
+    assert_eq!(
+        engine.yes_no.as_ref().map(engine::yes_no::YesNo::prompt),
+        Some(engine::UNREAD_QUICK)
+    );
+    steps(&mut engine, 16);
+    input(&mut engine, Input::Confirm);
+    steps(&mut engine, 16);
+    assert!(engine.yes_no.is_none());
+    assert_eq!(engine.page, [7]);
+    assert!(store.files == files, "the save is left alone");
+    input(&mut engine, Input::Confirm);
+    steps(&mut engine, 3);
+    assert_eq!(engine.page, [7, 8], "the game goes on");
+}
+
+fn blank_thumbnail() -> saves::slot::Thumbnail {
+    let [width, height] = [saves::slot::THUMB_WIDTH, saves::slot::THUMB_HEIGHT].map(usize::from);
+    saves::slot::Thumbnail(vec![7; width * height * 4])
 }
 
 /// Quick load with no quick slot does nothing; quick save writes `Quick Save 1` and shows a notice a click closes, or
@@ -1071,7 +1113,7 @@ fn quick_save_writes_the_quick_slot_with_a_notice_and_quick_load_asks_then_reads
     steps(&mut engine, 16);
     assert_eq!(input(&mut engine, Input::Cancel), system(SystemSe::Cancel));
     steps(&mut engine, 16);
-    engine.file_io(&mut store, &mut pictures).unwrap();
+    engine.file_io(&mut store, &mut pictures);
     assert!(engine.yes_no.is_none());
     assert_eq!(engine.page, [7, 8], "No keeps the page");
 
@@ -1079,10 +1121,10 @@ fn quick_save_writes_the_quick_slot_with_a_notice_and_quick_load_asks_then_reads
     steps(&mut engine, 16);
     input(&mut engine, Input::Confirm);
     steps(&mut engine, 16);
-    engine.file_io(&mut store, &mut pictures).unwrap();
+    engine.file_io(&mut store, &mut pictures);
     assert!(engine.yes_no.is_none(), "the box has closed");
     steps(&mut engine, 8);
-    engine.file_io(&mut store, &mut pictures).unwrap();
+    engine.file_io(&mut store, &mut pictures);
     assert_eq!(engine.page, [7, 8], "the 500 ms black runs first");
     let time = engine::frame_time(engine.frame);
     assert!(
@@ -1093,7 +1135,7 @@ fn quick_save_writes_the_quick_slot_with_a_notice_and_quick_load_asks_then_reads
         "a black part way in"
     );
     steps(&mut engine, 8);
-    engine.file_io(&mut store, &mut pictures).unwrap();
+    engine.file_io(&mut store, &mut pictures);
     steps(&mut engine, 15);
     assert_eq!(engine.page, [7], "Yes loads the quick slot's page");
 }
@@ -1123,7 +1165,7 @@ fn a_quick_save_on_a_full_card_says_so_and_keeps_the_earlier_save() {
         input(engine, qsave);
         for _ in 0..CLOSE_FRAMES {
             engine.step(&mut Ignore, &mut pictures).unwrap();
-            engine.file_io(store, &mut pictures).unwrap();
+            engine.file_io(store, &mut pictures);
         }
     };
     quick(&mut engine, &mut store);
@@ -1176,7 +1218,7 @@ fn a_quick_save_waits_for_the_thumbnail_still_being_made() {
     input(&mut engine, Input::Tap { x: 280.0, y: 30.0 });
     for _ in 0..CLOSE_FRAMES {
         engine.step(&mut Ignore, &mut pictures).unwrap();
-        engine.file_io(&mut store, &mut pictures).unwrap();
+        engine.file_io(&mut store, &mut pictures);
     }
     assert_eq!(slots(&store), 0, "no save while the thumbnail is due");
     assert!(engine.yes_no.is_none(), "nor its notice");
@@ -1184,7 +1226,7 @@ fn a_quick_save_waits_for_the_thumbnail_still_being_made() {
     store.frame = Some(thumbnail(2));
     store.frame_due = false;
     engine.step(&mut Ignore, &mut pictures).unwrap();
-    engine.file_io(&mut store, &mut pictures).unwrap();
+    engine.file_io(&mut store, &mut pictures);
     let quick_slot = saves::slot::Slot {
         kind: saves::slot::Kind::Quick,
         number: 1,

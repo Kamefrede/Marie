@@ -4715,7 +4715,12 @@ impl<'a> Engine<'a> {
             let Some(slot) = newest else {
                 return Ok(None);
             };
-            let state = saves::slot::page(store, slot.kind, slot.number..slot.number + 1)?;
+            let state = saves::slot::page(
+                store,
+                slot.kind,
+                slot.number..slot.number + 1,
+                save::script_id(self.exec),
+            )?;
             Ok(Some((slot, state)))
         });
         match newest {
@@ -4744,12 +4749,33 @@ impl<'a> Engine<'a> {
         store: &impl saves::slot::Store,
         slot: saves::slot::Slot,
         pictures: &mut impl Pictures,
-    ) -> Result<(), String> {
-        match saves::slot::load(store, slot) {
-            Ok((_, save)) => self.load(save, pictures),
+    ) {
+        if let Err(error) = self.load_slot(store, slot, pictures) {
+            self.tell_unread(UNREAD_QUICK, &error);
+        }
+    }
+
+    /// Loads the Load screen's `slot`, its black whole. One that does not load opens [`UNREAD_SAVE`] over the screen,
+    /// which stays and reads its page again.
+    fn load_picked(
+        &mut self,
+        store: &impl saves::slot::Store,
+        slot: saves::slot::Slot,
+        time: Micros,
+        pictures: &mut impl Pictures,
+    ) {
+        let Some((mut file, _)) = self.file.take() else {
+            return;
+        };
+        self.file_page = file.page;
+        match self.load_slot(store, slot, pictures) {
+            Ok(()) => file.free(pictures),
             Err(error) => {
-                self.tell_unread(UNREAD_QUICK, &error);
-                Ok(())
+                file.picked = None;
+                file.leave(time);
+                let page = file.page;
+                self.file = Some((file, Some(page)));
+                self.tell_unread(UNREAD_SAVE, &error);
             }
         }
     }
@@ -4838,11 +4864,12 @@ impl<'a> Engine<'a> {
         let (kind, slots) = FileScreen::page_slots(page);
         // Finding the newest opens every file of the kind: once a kind, not at each page turn.
         let known = file.newest.filter(|slot| slot.kind == kind);
-        let read = saves::slot::page(store, kind, slots.clone()).and_then(|states| {
-            let newest =
-                known.map_or_else(|| saves::slot::newest(store, kind), |slot| Ok(Some(slot)));
-            Ok((states, newest?))
-        });
+        let read = saves::slot::page(store, kind, slots.clone(), save::script_id(self.exec))
+            .and_then(|states| {
+                let newest =
+                    known.map_or_else(|| saves::slot::newest(store, kind), |slot| Ok(Some(slot)));
+                Ok((states, newest?))
+            });
         let mut errors = Vec::new();
         let (states, newest) = read.unwrap_or_else(|error| {
             errors.push(format!("saves not listed: {error}"));
@@ -4863,15 +4890,8 @@ impl<'a> Engine<'a> {
     /// black is whole, the slot it loads. A pick of a filled slot in Save mode asks yes or no first. Back gives back
     /// what stood under the screen once the mask has closed: the title with Load focused, or the story's page. The
     /// platform calls it after each input and step. A store that fails shows an empty page and joins `missing`. A
-    /// picked slot that cannot be read opens [`UNREAD_SAVE`] over the screen, which stays and reads its page again.
-    ///
-    /// # Errors
-    /// When the read slot cannot be applied.
-    pub fn file_io(
-        &mut self,
-        store: &mut impl saves::slot::Store,
-        pictures: &mut impl Pictures,
-    ) -> Result<(), String> {
+    /// picked slot that does not load opens [`UNREAD_SAVE`] over the screen, which stays and reads its page again.
+    pub fn file_io(&mut self, store: &mut impl saves::slot::Store, pictures: &mut impl Pictures) {
         if self.run.seen_due && self.rest == Some(Wait::Key) && !self.skip.on {
             self.run.system_due = true;
         }
@@ -4893,7 +4913,8 @@ impl<'a> Engine<'a> {
             Some(Quick::Load(slot, at))
                 if frame_time(self.frame) >= at + file_screen::LOAD_BLACK =>
             {
-                return self.quick_load(store, slot, pictures);
+                self.quick_load(store, slot, pictures);
+                return;
             }
             black @ Some(Quick::Load(..)) => self.quick = black,
             Some(Quick::Auto { asked, picked }) => self.auto_io(store, asked, picked),
@@ -4902,7 +4923,7 @@ impl<'a> Engine<'a> {
         let time = frame_time(self.frame);
         let ask_comment = self.comment.is_none() && self.config("InputComment") == "TRUE";
         let Some((file, _)) = &mut self.file else {
-            return Ok(());
+            return;
         };
         match file.picked {
             // The PC builds the comment box's tween on the pick's frame clock: after the overwrite's Yes, on the
@@ -4926,34 +4947,30 @@ impl<'a> Engine<'a> {
                 self.yes_no = Some(YesNo::new(prompt));
                 self.asking = Ask::Overwrite(slot);
             }
+            Some((file_screen::Command::TellUnreadable(slot), _)) => {
+                file.picked = None;
+                file.leave(time);
+                self.tell_unread(UNREAD_SAVE, &slot.file_name());
+            }
             _ => {}
         }
         let Some((_, page)) = &mut self.file else {
-            return Ok(());
+            return;
         };
         if let Some(page) = page.take() {
             self.show_page(store, page, time, pictures);
         }
-        let Some((file, page)) = &mut self.file else {
-            return Ok(());
+        let Some((file, _)) = &mut self.file else {
+            return;
         };
         if !file.done(time) {
-            return Ok(());
+            return;
         }
         let picked = file.picked.map(|(command, _)| command);
-        let loaded = match picked {
-            Some(file_screen::Command::Load(slot)) => match saves::slot::load(store, slot) {
-                Ok((_, save)) => Some(save),
-                Err(error) => {
-                    file.picked = None;
-                    file.leave(time);
-                    *page = Some(file.page);
-                    self.tell_unread(UNREAD_SAVE, &error);
-                    return Ok(());
-                }
-            },
-            _ => None,
-        };
+        if let Some(file_screen::Command::Load(slot)) = picked {
+            self.load_picked(store, slot, time, pictures);
+            return;
+        }
         file.free(pictures);
         self.file_page = file.page;
         self.file = None;
@@ -4964,13 +4981,9 @@ impl<'a> Engine<'a> {
                 at: None,
             });
         }
-        if let Some(save) = loaded {
-            return self.load(save, pictures);
-        }
         if let Some(title) = &mut self.title {
             title.focus_on(time, title::Button::Load);
         }
-        Ok(())
     }
 
     /// The title and Extra, Story or the route dialog over it: the PC keeps the title's draws under Extra (extra-3, draws 2-9).

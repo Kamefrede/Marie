@@ -134,7 +134,7 @@ pub fn run(dir: &Path, pages: &str, start: Option<&str>) -> Result<(), String> {
             }
             engine.skip.held = started;
             engine.step(&mut sink, &mut pictures)?;
-            engine.file_io(&mut store, &mut pictures)?;
+            engine.file_io(&mut store, &mut pictures);
             engine.audio.clear();
             engine.pages.clear();
             if sink.pages >= next_report {

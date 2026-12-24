@@ -509,7 +509,7 @@ fn play_acts(
             }
         }
         engine.step(&mut log, &mut pictures)?;
-        engine.file_io(&mut store, &mut pictures)?;
+        engine.file_io(&mut store, &mut pictures);
         show_backlog(&mut engine);
         if engine.text_wanted().is_some() {
             let text = KEYBOARD[usize::from(engine.frame % 2 == 1)];

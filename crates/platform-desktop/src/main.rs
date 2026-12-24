@@ -1218,7 +1218,7 @@ fn run(
         if let Some((texture, filter)) = engine.bake_ahead() {
             loader.bake_ahead(texture, filter);
         }
-        engine.file_io(&mut store, &mut loader)?;
+        engine.file_io(&mut store, &mut loader);
         loader.end_frame(engine.textures());
         let step_us = started.elapsed().as_micros();
         let movie = loader.play_movies(engine.scene.movie_clocks(engine::frame_time(frame)))?;
@@ -1393,7 +1393,8 @@ fn capture_and_file_io(
             &rgba,
         ));
     }
-    engine.file_io(store, loader)
+    engine.file_io(store, loader);
+    Ok(())
 }
 
 /// Writes frame `frame` as `shot-<frame>.ppm` when `--shots` names it, then, with `--at-shots`, draws each `--at-ms`

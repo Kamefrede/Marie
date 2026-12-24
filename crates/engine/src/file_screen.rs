@@ -72,6 +72,8 @@ pub enum Command {
     AskOverwrite(Slot),
     /// A filled slot in Load mode: the 500 ms black, then the load.
     Load(Slot),
+    /// A slot in Load mode whose file this build cannot load: a box says so.
+    TellUnreadable(Slot),
     /// Back, Escape or Circle: the screen closes.
     Back,
 }
@@ -449,7 +451,10 @@ impl FileScreen {
                     (Mode::Save, State::Empty) => Command::Save(slot),
                     (Mode::Save, _) => Command::AskOverwrite(slot),
                     (Mode::Load, State::Filled { .. }) => Command::Load(slot),
-                    (Mode::Load, _) => return (Some(SystemSe::Cancel), None),
+                    (Mode::Load, State::Unreadable(_) | State::Newer(_)) => {
+                        Command::TellUnreadable(slot)
+                    }
+                    (Mode::Load, State::Empty) => return (Some(SystemSe::Cancel), None),
                 }
             }
         };

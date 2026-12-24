@@ -704,7 +704,7 @@ fn step_label(
         }
         engine.skip.held = log.entered;
         let list = engine.step(log, &mut pictures)?;
-        engine.file_io(&mut store, &mut pictures)?;
+        engine.file_io(&mut store, &mut pictures);
         for request in &engine.audio {
             let path = match request {
                 engine::Audio::Se { src, .. } => Some(format!("data/se/{src}.ogg")),
@@ -919,7 +919,7 @@ impl Walk<'_> {
             }
         }
         let list = engine.step(&mut self.log, &mut self.pictures)?;
-        engine.file_io(store, &mut self.pictures)?;
+        engine.file_io(store, &mut self.pictures);
         self.playing.fold(&engine.audio);
         engine.audio.clear();
         engine.pages.clear();
