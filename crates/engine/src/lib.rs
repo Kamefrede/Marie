@@ -1630,6 +1630,8 @@ pub struct StepTimes {
     pub apply_us: u64,
     /// The commands applied.
     pub commands: u32,
+    /// Of `commands`: those that put up a picture or a movie.
+    pub pictures: u32,
     /// The lookahead: copies of the script run ahead, and their picture requests.
     pub ahead_us: u64,
     /// Composing the layers and the draw list.
@@ -7312,7 +7314,6 @@ impl<'a> Engine<'a> {
         let Some(command) = self.next_held() else {
             return false;
         };
-        self.times.commands += 1;
         let counts = (
             self.run.missing.len(),
             self.run.missing_masks.len(),
@@ -7393,6 +7394,14 @@ impl<'a> Engine<'a> {
             self.passing.held_since.get_or_insert(self.frame);
             return false;
         }
+        self.times.commands += 1;
+        self.times.pictures += u32::from(matches!(
+            command,
+            Command::Layer { .. }
+                | Command::Cg { .. }
+                | Command::Char { .. }
+                | Command::Movie { .. }
+        ));
         if self.restoring == 0 {
             self.mark_seen(&command);
         }

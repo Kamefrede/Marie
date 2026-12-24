@@ -455,6 +455,17 @@ struct Outcome {
 
 /// The engine as `marie --play --label <label>` starts it, with `g_ex` 1 and the skip's settings.
 pub fn fonts(archives: &Archives) -> Result<scene::story::Fonts, String> {
+    let (symbols, pictures) = font_files(archives)?;
+    scene::story::Fonts::new(symbols, pictures).map_err(|error| error.to_string())
+}
+
+type FontFiles = (
+    std::sync::Arc<[u8]>,
+    std::sync::Arc<[Option<scene::text::Picture>]>,
+);
+
+/// The game's own font and the pictures its messages draw inline.
+pub fn font_files(archives: &Archives) -> Result<FontFiles, String> {
     let symbols: std::sync::Arc<[u8]> = archives.read(scene::text::FONT)?.into();
     let pictures = scene::text::pictures(|path| {
         let file = archives.read(&format!("data/{path}")).ok()?;
@@ -462,7 +473,7 @@ pub fn fonts(archives: &Archives) -> Result<scene::story::Fonts, String> {
         let image = codec::decode_png(&file, &mut rgba).ok()?;
         Some(scene::text::picture(image.width, image.height, &rgba))
     });
-    scene::story::Fonts::new(symbols, pictures).map_err(|error| error.to_string())
+    Ok((symbols, pictures))
 }
 
 pub fn start<'a>(

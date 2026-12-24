@@ -95,6 +95,7 @@ mod engine_sweep;
 mod extra_lists;
 mod extra_save;
 mod frame_compare;
+mod frame_work;
 mod global_save;
 mod long_walk;
 mod page_diff;
@@ -228,6 +229,7 @@ fn main() -> ExitCode {
             &PathBuf::from(list),
             &PathBuf::from(out),
         ),
+        Some((command, [dir, pages, labels @ ..])) if command == "frame-work" => frame_work::run(dir.as_ref(), pages, labels),
         Some((command, [dir])) if command == "text-atlas" => text_atlas::run(dir.as_ref()),
         Some((command, [dir])) if command == "text-codes" => text_codes::run(&PathBuf::from(dir)),
         Some((command, [dir, messages @ ..])) if command == "text-codes" => {
@@ -243,7 +245,7 @@ fn main() -> ExitCode {
         Some((command, rest)) if command == "text-timeline" => text_timeline::main(rest),
         Some((command, rest)) if command == "drawlist-diff" => drawlist_diff::main(rest),
         Some((command, rest)) if command == "page-diff" => page_diff::main(rest),
-        _ => Err("usage: tools bench-prep <out-dir> <picture.dzi | audio.ogg | movie.webm>... | tools extract <game-dir> <path> <out> | tools scene-frame <bench-dir> <picture.dzi> <level> <ext> <out.rgba> | tools global-save [--replace-own] [--g-pro] <path> | tools extra-save <save tree> | tools text-timeline [--frames] [--segments] <a.jsonl> [<b.jsonl>] | tools vm-run <data-dir> <out.jsonl> <frames> <inputs.jsonl> | tools trace-align <marie.jsonl> <reference.jsonl> [<reference-b.jsonl>] | tools vita-install [--every <n>] [--picture <dzi>]... [--pictures <list>] [--check] <steam-data-dir> <data4.dat> <out-dir> | tools replay <data4.dat> <out-dir> <frame>... | tools shade <out-dir> <frame>... | tools frame-compare <a.ppm> <b.ppm> [edges.pgm] | tools chapter-sweep <trace.jsonl> --from <label> --to <label> | tools script-sweep <data-dir> <out.txt> | tools engine-sweep <data-dir> <out.txt> | tools long-walk <data-dir> <pages> [<start-label>] | tools engine-sweep --through <data-dir> <flag,...|-> <label>... | tools engine-sweep --presses <data-dir> <seed> <runs> <out.txt> | tools page-fold <pages.jsonl> <out.jsonl> | tools sound-rates <game-dir> [<name>...] | tools text-codes <data-dir> [<message>...] | tools text-atlas <data-dir> | tools text-fit <data-dir> [--short-box | --ppem <n>] | tools story-check <game-dir> | tools drawlist-diff [--times] [--trace <marie trace.jsonl>] [--offset-ms <ms>] <pc.jsonl> <marie.jsonl> | tools page-diff <pc.jsonl> <ours.jsonl>".to_owned()),
+        _ => Err("usage: tools bench-prep <out-dir> <picture.dzi | audio.ogg | movie.webm>... | tools extract <game-dir> <path> <out> | tools scene-frame <bench-dir> <picture.dzi> <level> <ext> <out.rgba> | tools global-save [--replace-own] [--g-pro] <path> | tools extra-save <save tree> | tools text-timeline [--frames] [--segments] <a.jsonl> [<b.jsonl>] | tools vm-run <data-dir> <out.jsonl> <frames> <inputs.jsonl> | tools trace-align <marie.jsonl> <reference.jsonl> [<reference-b.jsonl>] | tools vita-install [--every <n>] [--picture <dzi>]... [--pictures <list>] [--check] <steam-data-dir> <data4.dat> <out-dir> | tools replay <data4.dat> <out-dir> <frame>... | tools shade <out-dir> <frame>... | tools frame-compare <a.ppm> <b.ppm> [edges.pgm] | tools chapter-sweep <trace.jsonl> --from <label> --to <label> | tools script-sweep <data-dir> <out.txt> | tools engine-sweep <data-dir> <out.txt> | tools long-walk <data-dir> <pages> [<start-label>] | tools engine-sweep --through <data-dir> <flag,...|-> <label>... | tools engine-sweep --presses <data-dir> <seed> <runs> <out.txt> | tools page-fold <pages.jsonl> <out.jsonl> | tools sound-rates <game-dir> [<name>...] | tools text-codes <data-dir> [<message>...] | tools text-atlas <data-dir> | tools frame-work <data-dir> <pages> <label>... | tools text-fit <data-dir> [--short-box | --ppem <n>] | tools story-check <game-dir> | tools drawlist-diff [--times] [--trace <marie trace.jsonl>] [--offset-ms <ms>] <pc.jsonl> <marie.jsonl> | tools page-diff <pc.jsonl> <ours.jsonl>".to_owned()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
