@@ -266,10 +266,9 @@ pub fn run(data_dir: &Path) -> Result<(), String> {
         fresh.variables.len()
     );
     let mut ending = Run::new(&exec, &archives, &flags)?;
-    ending.settled_title()?;
     // New Game plays the label instead of the first scenario.
     ending.engine.run.jump = Some(MAIN_ENDING.to_owned());
-    ending.tap("newgame_btn")?;
+    start_game(&mut ending, "newgame")?;
     ending.step_until("the main ending", |run| run.engine.title.is_none())?;
     ending.pages.clear();
     ending.engine.skip.held = true;
