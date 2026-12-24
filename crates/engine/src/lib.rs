@@ -5504,15 +5504,21 @@ impl<'a> Engine<'a> {
             .is_some_and(|mark| message <= mark)
     }
 
-    /// Whether any page the switch's way shows under label `name` was read.
-    fn label_read(&self, name: &str) -> bool {
+    /// Whether label `name` was read: any page of it the switch's way shows. `None` in a label that holds a cut when
+    /// only its shared pages were read, or only the cut's: its first page then tells, at its own `_ms_out`.
+    fn label_state(&self, name: &str) -> Option<Segment> {
         let marked = |edition| self.mark_named(&self.mark_name(name, edition)).is_some();
         let own = if self.flag(ALL_AGES) {
             Edition::AllAges
         } else {
             Edition::Adult
         };
-        marked(Edition::Shared) || marked(own)
+        match (marked(Edition::Shared), marked(own)) {
+            (true, true) => Some(Segment::Read),
+            (false, false) => Some(Segment::Unread),
+            _ if self.editions.splits(name) => None,
+            _ => Some(Segment::Read),
+        }
     }
 
     /// How far the window's page shows on the frame [`Engine::step`] last drew.
@@ -5641,12 +5647,9 @@ impl<'a> Engine<'a> {
         if self.restoring > 0 {
             return;
         }
-        let segment = if self.label_read(name) {
-            Segment::Read
-        } else {
-            Segment::Unread
-        };
-        self.auto_gate(segment, sink);
+        if let Some(segment) = self.label_state(name) {
+            self.auto_gate(segment, sink);
+        }
     }
 
     /// `SkipMode` `auto`'s gate (`0x620130`) on `segment`, the one about to show, at a label or an `_ms_out`: its rise to

@@ -68,8 +68,22 @@ fn land(code: &mut [u8], operand: usize, at: usize) {
 }
 
 fn exec() -> Exec {
+    exec_labelled(false)
+}
+
+/// [`exec`], whose label starts at the cut itself when `at_cut`.
+fn exec_labelled(at_cut: bool) -> Exec {
     let mut code = Vec::new();
     say(&mut code, &[BEFORE]);
+    let cut = if at_cut { code.len() } else { 0 };
+    if at_cut {
+        // `MALIE_LABLE`, its name at `VM_DATA` 0.
+        for arg in [vm::DATA_BASE, 0, 250, 0] {
+            code.push(0x0D);
+            code.extend(arg.to_le_bytes());
+        }
+        code.extend([0x04, 0, 4, 0x0E]);
+    }
     // Pushes the switch's address, 0, and loads it.
     code.extend([0x0D, 0, 0, 0, 0, 0x06]);
     let to_copy = jump(&mut code, 0x01);
@@ -100,8 +114,11 @@ fn exec() -> Exec {
             id: 0,
             offset: 0,
         }],
-        labels: vec![label("main", 0), label(LABEL, 0), label(LABEL, copy)],
-        data: Vec::new(),
+        labels: vec![label("main", 0), label(LABEL, cut), label(LABEL, copy)],
+        data: format!("{LABEL}\0")
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect(),
         code,
         message_index: vec![0..0; MESSAGES as usize],
         messages: Vec::new(),
@@ -218,4 +235,29 @@ fn an_older_system_file_keeps_its_marks() {
         skipped_to(&exec, &mut store, false, false),
         ALL_AGES_PAGES[0]
     );
+}
+
+/// `SkipMode` `auto` at a label that starts with its cut asks to jump only when the page about to show was read, not when
+/// the pages after the cut alone were, read the other way.
+#[test]
+fn auto_asks_no_jump_at_a_cut_read_the_other_way_only() {
+    let exec = exec_labelled(true);
+    let shared = (format!("{LABEL}#shared"), AFTER[0]);
+    for (read, asks) in [
+        (vec![shared.clone()], false),
+        (vec![shared, (LABEL.to_owned(), ADULT[1])], true),
+    ] {
+        let mut store = saves::slot::Memory::default();
+        let mut system = saves::system::System {
+            read,
+            ..Default::default()
+        };
+        engine::config::set(&mut system, "SkipMode", "auto".to_owned());
+        saves::system::store(&mut store, &system).unwrap();
+        let mut engine = boot(&exec, &mut store, true, false);
+        assert_eq!(engine.page, [BEFORE]);
+        engine.input(Input::Confirm, &mut Ignore).unwrap();
+        steps(&mut engine, 5);
+        assert_eq!(engine.yes_no.is_some(), asks);
+    }
 }
