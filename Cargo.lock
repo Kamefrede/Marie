@@ -1764,6 +1764,7 @@ name = "render-wgpu"
 version = "0.1.0"
 dependencies = [
  "codec",
+ "format",
  "gfx",
  "scene",
  "wgpu",

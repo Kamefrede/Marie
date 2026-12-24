@@ -1,7 +1,7 @@
 //! Where a script's picture name lives: the PC's lookup order, read from the reference traces
 //! (`picture/bg/` then `picture/event/`, each trying `.svg`, `.png`, `.dzi`, `.webm`, `.mpg`).
 
-use format::tf::{self, Framing, Transform};
+use format::tf::{self, Aspect, Framing, Transform};
 
 const DIRS: [&str; 2] = ["data/picture/bg", "data/picture/event"];
 
@@ -33,13 +33,14 @@ pub fn find(name: &str, exists: impl Fn(&str) -> bool) -> Option<(String, Kind)>
         .find(|(path, _)| exists(path))
 }
 
-/// The transform the PC writes onto picture SVG `path`'s image in its 16:9 mode: the 16:9 line of the picture's `.tf`
+/// The transform the PC writes onto picture SVG `path`'s image in the `aspect` mode: that line of the picture's `.tf`
 /// sidecar, read through `read` when `exists` holds for it, else `None`.
 ///
 /// # Errors
 /// When the sidecar cannot be read or parsed.
 pub fn framing(
     path: &str,
+    aspect: Aspect,
     exists: impl Fn(&str) -> bool,
     read: impl FnOnce(&str) -> Result<Vec<u8>, String>,
 ) -> Result<Option<Transform>, String> {
@@ -49,13 +50,13 @@ pub fn framing(
     }
     let framing =
         Framing::parse(&read(&sidecar)?).map_err(|error| format!("{sidecar}: {error}"))?;
-    Ok(Some(framing.wide))
+    Ok(Some(framing.line(aspect)))
 }
 
 #[cfg(test)]
 mod tests {
     use format::svg::{self, Picture};
-    use format::tf::Transform;
+    use format::tf::{Aspect, Transform};
 
     use super::{Kind, find, framing};
 
@@ -106,22 +107,25 @@ mod tests {
                 .map(|(_, text)| text.as_bytes().to_vec())
                 .ok_or_else(|| format!("{path} absent"))
         };
-        let framed = framing("data/picture/bg/a.svg", exists, read).unwrap();
+        let framed = framing("data/picture/bg/a.svg", Aspect::Wide, exists, read).unwrap();
         let wrapper = "<svg width='800' height='600'><g transform='scale(0.5) translate(0 0)'><image id='image' \
                        x='0' y='0' width='1600' height='1200' xlink:href='./a.dzi'/></g></svg>";
         assert_eq!(
             svg::picture(wrapper.as_bytes(), framed.unwrap()),
             Some(Picture::Image {
                 href: "./a.dzi",
-                scale: 0.5,
+                scale: [0.5; 2],
                 offset: [0.0, 24.0],
                 size: Some([1600.0, 1200.0]),
             })
         );
         assert_eq!(
-            framing("data/picture/event/p.svg", exists, read),
+            framing("data/picture/event/p.svg", Aspect::Wide, exists, read),
             Ok(Some(Transform::IDENTITY))
         );
-        assert_eq!(framing("data/picture/bg/none.svg", exists, read), Ok(None));
+        assert_eq!(
+            framing("data/picture/bg/none.svg", Aspect::Wide, exists, read),
+            Ok(None)
+        );
     }
 }

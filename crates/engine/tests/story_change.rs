@@ -69,6 +69,7 @@ impl Pictures for Fixed {
             "m" => Ok(Some(scene::Mask {
                 texture: MASK,
                 size: [640, 480],
+                aspect: format::tf::Aspect::Wide,
             })),
             _ => Err(MaskError::Failed(format!("no mask {name}"))),
         }

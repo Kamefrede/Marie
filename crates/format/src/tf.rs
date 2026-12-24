@@ -82,6 +82,17 @@ pub fn parse(line: usize, text: &str) -> Result<Transform, TextError> {
         })
 }
 
+/// The screen shape Config's Display Aspect Ratio picks: which `.tf` line frames a picture, and how much of the page
+/// shows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Aspect {
+    /// 16:9: an 800x450 cut of the 800x600 page.
+    #[default]
+    Wide,
+    /// 4:3: the whole page.
+    Standard,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Framing {
     /// The `16:9` line, the one the Vita shows.
@@ -98,6 +109,15 @@ pub fn sidecar(path: &str) -> String {
 }
 
 impl Framing {
+    /// The line `aspect` shows a picture by.
+    #[must_use]
+    pub const fn line(&self, aspect: Aspect) -> Transform {
+        match aspect {
+            Aspect::Wide => self.wide,
+            Aspect::Standard => self.standard,
+        }
+    }
+
     /// # Errors
     /// When a line is malformed, or the 16:9 or 4:3 line is missing or repeated.
     pub fn parse(bytes: &[u8]) -> Result<Self, TextError> {

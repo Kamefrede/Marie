@@ -97,6 +97,7 @@ fn main() {
     let mask = Mask {
         texture: renderer.upload(PC[0] + 1, PC[1] + 1, &texels).unwrap(),
         size: PC,
+        aspect: format::tf::Aspect::Wide,
     };
     let change = Layer {
         content: Content::Crossfade(Crossfade {

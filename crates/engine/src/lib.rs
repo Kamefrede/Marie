@@ -41,6 +41,7 @@ use file_screen::FileScreen;
 use format::exec::Exec;
 use format::screen::{self, Screen};
 use format::splice::{ALL_AGES, Edition, Editions, ROUTE};
+use format::tf::Aspect;
 use gfx::{CaptureSlot, DrawList, TextureId};
 use menu::Menu;
 use message_window::MessageWindow;
@@ -116,9 +117,9 @@ pub fn place_picture(width: f32) -> ([f32; 2], [f32; 2]) {
 /// 800x600 page. A `<cg>` whose SVG declares a 400x300 root and draws a 1600x906 image at `scale(0.5)` fills the
 /// page's width (pages-13, PC run of `ma_11_12_m`: 1280 x 724.8 px on its 1280 x 720 screen).
 #[must_use]
-pub fn place_svg_image(scale: f32, offset: [f32; 2]) -> ([f32; 2], [f32; 2]) {
+pub fn place_svg_image(scale: [f32; 2], offset: [f32; 2]) -> ([f32; 2], [f32; 2]) {
     (
-        [PAGE_SCALE * scale; 2],
+        scale.map(|scale| PAGE_SCALE * scale),
         [0, 1].map(|axis| PAGE_SCALE.mul_add(offset[axis], PAGE_OFFSET[axis])),
     )
 }
@@ -144,7 +145,7 @@ pub fn place_svg_canvas(unit: bool, canvas: [f32; 2]) -> ([f32; 2], [f32; 2]) {
     if unit {
         (canvas.map(|side| 1.0 / side), [0.0; 2])
     } else {
-        place_svg_image(1.0, [0.0; 2])
+        place_svg_image([1.0; 2], [0.0; 2])
     }
 }
 
@@ -159,7 +160,7 @@ pub fn place_svg_canvas(unit: bool, canvas: [f32; 2]) -> ([f32; 2], [f32; 2]) {
 #[must_use]
 pub fn place_svg_picture(
     unit: bool,
-    placement: (f32, [f32; 2]),
+    placement: ([f32; 2], [f32; 2]),
     size: Option<[f32; 2]>,
     texels: [u32; 2],
 ) -> ([f32; 2], [f32; 2]) {
@@ -1161,6 +1162,8 @@ pub struct Engine<'a> {
     vm: Vm<'a>,
     pub natives: Natives<'a>,
     pub scene: Scene,
+    /// The stage's shape ([`Engine::set_aspect`]).
+    aspect: Aspect,
     pub frame: u64,
     resume_at: Option<u64>,
     /// What the skip does to the timed or layer wait now running.
@@ -2073,6 +2076,13 @@ fn started(exec: &Exec) -> Result<Vm<'_>, String> {
 }
 
 impl<'a> Engine<'a> {
+    /// The stage's shape from the next frame on. The caller loads its pictures by the same line of their `.tf`.
+    ///
+    /// Nothing a player sets reaches it yet: the screens, the page's text and the pointer still take the 16:9 display.
+    pub const fn set_aspect(&mut self, aspect: Aspect) {
+        self.aspect = aspect;
+    }
+
     /// Starts at label `main` with every script global at 0, as a fresh install does, choices answered from
     /// `picks`.
     ///
@@ -2086,6 +2096,7 @@ impl<'a> Engine<'a> {
             vm: started(exec)?,
             natives: Natives::new(exec, picks),
             scene: Scene::new(white),
+            aspect: Aspect::Wide,
             frame: 0,
             resume_at: None,
             wait_skip: WaitSkip::End,
@@ -6522,6 +6533,7 @@ impl<'a> Engine<'a> {
             .chain(over)
             .collect();
         self.camera.apply(&mut layers, time, self.shake_moved(time));
+        scene::fit_stage(&mut layers, self.aspect);
         layers
     }
 
@@ -6575,7 +6587,10 @@ impl<'a> Engine<'a> {
         };
         match pictures.mask(name) {
             Ok(None) => Poll::Pending,
-            Ok(Some(mask)) => Poll::Ready(Some(mask)),
+            Ok(Some(mask)) => Poll::Ready(Some(Mask {
+                aspect: self.aspect,
+                ..mask
+            })),
             Err(MaskError::Passed) => Poll::Ready(None),
             Err(MaskError::Absent) => {
                 self.run.absent_masks.push((self.frame, name.to_owned()));
@@ -7228,7 +7243,10 @@ impl<'a> Engine<'a> {
     /// none once both passes have ended.
     fn effect_at(&self, time: Micros, prevprev: Micros) -> Option<scene::Effect> {
         let running = self.effect.as_ref()?;
-        let layers = running.layers(time, prevprev);
+        let mut layers = running.layers(time, prevprev);
+        if !layers.is_empty() {
+            layers.extend(scene::bars(self.aspect));
+        }
         (!layers.is_empty()).then_some(scene::Effect {
             slot: EFFECT_SLOT,
             start: running.start,

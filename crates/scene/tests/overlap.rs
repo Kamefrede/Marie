@@ -8,6 +8,7 @@ const SLOT: CaptureSlot = CaptureSlot(0);
 const MASK: Mask = Mask {
     texture: TextureId(9),
     size: [640, 480],
+    aspect: format::tf::Aspect::Wide,
 };
 
 fn change() -> Scene {

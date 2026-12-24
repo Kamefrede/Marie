@@ -10,6 +10,7 @@ wgpu = { version = "31", default-features = false, features = ["vulkan", "gles",
 
 [dev-dependencies]
 codec = { path = "../codec" }
+format = { path = "../format" }
 scene = { path = "../scene" }
 
 [[test]]

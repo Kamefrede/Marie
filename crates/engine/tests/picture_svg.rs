@@ -75,7 +75,7 @@ fn a_one_rect_picture_svg_covers_the_page_not_the_display() {
     else {
         panic!("a one-rect picture SVG");
     };
-    let (scale, offset) = engine::place_svg_image(1.0, [0.0; 2]);
+    let (scale, offset) = engine::place_svg_image([1.0; 2], [0.0; 2]);
     let shown =
         [0, 1, 2, 3].map(|corner| scale[corner % 2].mul_add(rect[corner], offset[corner % 2]));
     let page = [PAGE_LEFT, PAGE_TOP, 960.0, 720.0 + PAGE_TOP];
@@ -93,6 +93,6 @@ fn a_one_rect_picture_svg_covers_the_page_not_the_display() {
 /// 3316: ours stood 753/752 too wide and 63/62 too tall).
 #[test]
 fn a_story_svgs_svg_image_fills_its_box_with_its_own_texels() {
-    let (scale, offset) = engine::place_svg_picture(true, (0.5, [0.0; 2]), None, [753, 63]);
+    let (scale, offset) = engine::place_svg_picture(true, ([0.5; 2], [0.0; 2]), None, [753, 63]);
     assert_eq!((scale, offset), ([1.0 / 753.0, 1.0 / 63.0], [0.0; 2]));
 }

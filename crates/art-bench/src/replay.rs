@@ -75,6 +75,7 @@ where
     let mask = scene::Mask {
         texture: upload(width, height, &rgba)?,
         size,
+        aspect: format::tf::Aspect::Wide,
     };
 
     let dzi_bytes = read(PICTURE)?;

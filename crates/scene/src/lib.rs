@@ -10,6 +10,7 @@ pub mod story;
 pub mod text;
 
 use format::dzi::Level;
+use format::tf::Aspect;
 use gfx::{
     Blend, CaptureSlot, DrawList, Filter, HEIGHT, Pass, Program, Quad, Rgba, Source, Target,
     TextureId, WIDTH,
@@ -29,6 +30,59 @@ const AREA_UV: [f32; 4] = [
     1.0,
     (AREA_TOP + AREA_HEIGHT) / to_f32(HEIGHT as u64),
 ];
+
+/// The part of the picture area's width the 4:3 stage takes: 720 of 960 px, all 540 px of the height.
+const STANDARD: f32 = 0.75;
+
+/// Fits `layers`, placed for the 16:9 stage, to the `aspect` one.
+///
+/// The 4:3 stage shows the whole 800x600 page at 0.9 where the 16:9 one cuts 800x450 from it at 1.2, both about the
+/// picture area's centre, so every place scales by [`STANDARD`] about it. Bars drawn last cover what the camera or a
+/// wide picture puts beside the stage, as the edge of the PC's 4:3 view does.
+pub fn fit_stage(layers: &mut Vec<Layer>, aspect: Aspect) {
+    if aspect == Aspect::Wide {
+        return;
+    }
+    for layer in &mut *layers {
+        shrink(layer);
+    }
+    layers.extend(bars(aspect));
+}
+
+fn shrink(layer: &mut Layer) {
+    if let Content::Crossfade(crossfade) = &mut layer.content {
+        for picture in crossfade.old.iter_mut().chain(&mut crossfade.new) {
+            shrink(picture);
+        }
+        return;
+    }
+    let centre = [to_f32(WIDTH.into()) / 2.0, AREA_TOP + AREA_HEIGHT / 2.0];
+    layer.scale = layer.scale.map(|scale| scale * STANDARD);
+    layer.offset =
+        [0, 1].map(|axis| STANDARD.mul_add(layer.offset[axis] - centre[axis], centre[axis]));
+}
+
+/// The black bars beside the `aspect` stage: none beside the 16:9 one.
+pub fn bars(aspect: Aspect) -> impl Iterator<Item = Layer> {
+    let [width, height] = [WIDTH, HEIGHT].map(|extent| to_f32(extent.into()));
+    let bar = width * (1.0 - STANDARD) / 2.0;
+    let sides = match aspect {
+        Aspect::Wide => [None, None],
+        Aspect::Standard => [Some([0.0, bar]), Some([width - bar, width])],
+    };
+    sides.into_iter().flatten().map(move |[left, right]| Layer {
+        content: Content::Fill {
+            colour: [0, 0, 0, 255],
+            rect: [left, 0.0, right, height],
+        },
+        scale: [1.0; 2],
+        turn: 0.0,
+        offset: [0.0; 2],
+        opacity: Tween::constant(1.0),
+        blend: Blend::Alpha,
+        filter: None,
+    })
+}
 
 /// How a tween's progress runs from 0 to 1 over its duration.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -404,6 +458,8 @@ const PC_SIZE: [f32; 2] = [1280.0, 720.0];
 pub struct Mask {
     pub texture: TextureId,
     pub size: [u32; 2],
+    /// The stage it covers.
+    pub aspect: Aspect,
 }
 
 impl Mask {
@@ -418,7 +474,12 @@ impl Mask {
             let texture = size + 1.0;
             [start / texture, (start + size) / texture]
         });
-        [u[0], v[0], u[1], v[1]]
+        // The quad spans the display's width, so on the 4:3 stage the mask runs on past its sides, under the bars.
+        let past = match self.aspect {
+            Aspect::Wide => 0.0,
+            Aspect::Standard => (u[1] - u[0]) * (1.0 / STANDARD - 1.0) / 2.0,
+        };
+        [u[0] - past, v[0], u[1] + past, v[1]]
     }
 }
 

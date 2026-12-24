@@ -13,11 +13,11 @@ pub enum Picture<'a> {
         canvas: [f32; 2],
         rect: [f32; 4],
     },
-    /// One `<image>`, scaled evenly by `scale` then moved by `offset` (its own `x`/`y`
+    /// One `<image>`, scaled by `scale` per axis then moved by `offset` (its own `x`/`y`
     /// folded in). `size` is the image's own `width` and `height`, when it has both: the box its picture fills.
     Image {
         href: &'a str,
-        scale: f32,
+        scale: [f32; 2],
         offset: [f32; 2],
         size: Option<[f32; 2]>,
     },
@@ -71,10 +71,7 @@ pub fn picture(bytes: &[u8], framing: Transform) -> Option<Picture<'_>> {
         (Some(width), Some(height)) => Some([width.parse().ok()?, height.parse().ok()?]),
         _ => None,
     };
-    let [scale, scale_y] = [0, 1].map(|axis| group.scale[axis] * framing.scale[axis]);
-    if (scale - scale_y).abs() > f32::EPSILON {
-        return None;
-    }
+    let scale = [0, 1].map(|axis| group.scale[axis] * framing.scale[axis]);
     let offset = [0, 1].map(|axis| {
         let framed = framing.scale[axis].mul_add(position[axis], framing.offset[axis]);
         group.scale[axis].mul_add(framed, group.offset[axis])
@@ -240,7 +237,7 @@ mod tests {
             picture(svg.as_bytes(), Transform::IDENTITY),
             Some(Picture::Image {
                 href: "./p.dzi",
-                scale: 0.5,
+                scale: [0.5; 2],
                 offset: [3.0, 3.0],
                 size: Some([1600.0, 1200.0]),
             })
@@ -260,7 +257,7 @@ mod tests {
             picture(svg.as_bytes(), framing),
             Some(Picture::Image {
                 href: "./p.dzi",
-                scale: 1.0,
+                scale: [1.0; 2],
                 offset: [4.0, 30.0],
                 size: None,
             })

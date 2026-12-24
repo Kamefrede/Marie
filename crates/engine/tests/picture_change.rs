@@ -49,6 +49,7 @@ impl Pictures for Fixed {
         Ok(Some(scene::Mask {
             texture: MASK,
             size: [640, 480],
+            aspect: format::tf::Aspect::Wide,
         }))
     }
 }

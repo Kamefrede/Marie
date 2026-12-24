@@ -247,6 +247,7 @@ impl Pictures for Title {
         Ok(Some(scene::Mask {
             texture: TextureId(texture),
             size: [640, 480],
+            aspect: format::tf::Aspect::Wide,
         }))
     }
 
@@ -2732,6 +2733,7 @@ impl Pictures for Slow {
         Ok(self.ready(name).then_some(scene::Mask {
             texture: TextureId(9),
             size: [1, 1],
+            aspect: format::tf::Aspect::Wide,
         }))
     }
 

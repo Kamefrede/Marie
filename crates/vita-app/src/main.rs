@@ -86,7 +86,7 @@ mod vita {
     use format::libp::Entry;
     use format::pack::{BlockFormat, EMPTY, Tile as PackTile};
     use format::svg;
-    use format::tf::Transform;
+    use format::tf::{Aspect, Transform};
     use gfx::{HEIGHT, Renderer as _, Target, TextureId, WIDTH};
     use platform_vita::{
         Archives, Controls, Keyboard, Message, Movie, Renderer, SceIo, TexelFormat, TextureMemory,
@@ -1421,7 +1421,14 @@ mod vita {
                         .renderer
                         .upload_in(memory, &[layout])
                         .map_err(|error| error.to_string())?[0];
-                    Ok((bytes, Slot::Mask(scene::Mask { texture, size })))
+                    Ok((
+                        bytes,
+                        Slot::Mask(scene::Mask {
+                            texture,
+                            size,
+                            aspect: Aspect::Wide,
+                        }),
+                    ))
                 }
                 Decoded::Rgba {
                     mut memory,
@@ -1795,6 +1802,7 @@ mod vita {
             }
             let framing = picture::framing(
                 &path,
+                Aspect::Wide,
                 |path| self.vfs.lookup(path).is_some(),
                 |path| read(&self.vfs, path),
             )?;
@@ -1812,6 +1820,7 @@ mod vita {
             } else {
                 picture::framing(
                     path,
+                    Aspect::Wide,
                     |path| self.vfs.lookup(path).is_some(),
                     |path| read(&self.vfs, path),
                 )?

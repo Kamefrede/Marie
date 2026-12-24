@@ -793,6 +793,7 @@ mod tests {
         let mask = scene::Mask {
             texture: TextureId(9),
             size: [1024, 512],
+            aspect: format::tf::Aspect::Wide,
         };
         let mut scene = Scene {
             white: TextureId(0),

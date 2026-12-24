@@ -125,6 +125,7 @@ fn sweeps_a_screens_labels_away_with_it() {
     let mask = Mask {
         texture: TextureId(9),
         size: [640, 480],
+        aspect: format::tf::Aspect::Wide,
     };
     scene.begin_sweep(FRAME, FRAME, 15 * FRAME, SLOT, Some(mask));
     scene.layers = vec![fill(1), layer(Content::Window)];
@@ -142,6 +143,7 @@ fn sweeps_the_page_and_its_window_away_as_the_last_frame_showed_them() {
     let mask = Mask {
         texture: TextureId(9),
         size: [640, 480],
+        aspect: format::tf::Aspect::Wide,
     };
     let mut scene = Scene {
         layers: vec![fill(1), layer(Content::Window)],
