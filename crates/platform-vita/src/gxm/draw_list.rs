@@ -699,8 +699,8 @@ impl Renderer {
         Ok(Some(copy_bytes(format, levels, width, height)))
     }
 
-    /// Makes `picture`'s copy through `filter`: A8B8G8R8 at the picture's stored size and levels, laid out as the
-    /// picture's, each level a render target `bakes` draws.
+    /// Makes `picture`'s copy through `filter`: A8B8G8R8 at the picture's stored size and levels, laid out as
+    /// [`copy_format`] says, each level a render target `bakes` draws.
     fn bake(
         &mut self,
         picture: TextureId,
@@ -727,21 +727,11 @@ impl Renderer {
         if width > WIDTH || height > HEIGHT {
             return Err(Error::Invalid("a filtered texture larger than the display"));
         }
-        let swizzled = format.is_swizzled();
-        let (copy_format, kind) = if swizzled {
-            (
-                TexelFormat::A8B8G8R8Swizzled,
-                SCE_GXM_COLOR_SURFACE_SWIZZLED,
-            )
+        let copy_format = copy_format(format, levels, width, height);
+        let kind = if copy_format.is_swizzled() {
+            SCE_GXM_COLOR_SURFACE_SWIZZLED
         } else {
-            (TexelFormat::A8B8G8R8, SCE_GXM_COLOR_SURFACE_LINEAR)
-        };
-        let rows = |width: u32| {
-            if swizzled {
-                width
-            } else {
-                width.next_multiple_of(8)
-            }
+            SCE_GXM_COLOR_SURFACE_LINEAR
         };
         let sizes: Vec<(u32, u32)> = (0..levels)
             .map(|level| ((width >> level).max(1), (height >> level).max(1)))
@@ -758,7 +748,7 @@ impl Renderer {
                     memory.base().cast::<u8>().add(to).cast(),
                 )
             };
-            let mut source = if swizzled {
+            let mut source = if format.is_swizzled() {
                 swizzled_texture(source_texels, format, width, height)?
             } else {
                 linear_texture(source_texels, format, width, height)?
@@ -776,7 +766,7 @@ impl Renderer {
                     SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT,
                     width,
                     height,
-                    rows(width),
+                    row_texels(copy_format, width),
                     copy_texels,
                 )
             })?;
@@ -790,10 +780,10 @@ impl Renderer {
                 height,
                 filter,
             });
-            from += format.bytes(rows(width), height);
-            to += copy_format.bytes(rows(width), height);
+            from += format.bytes(row_texels(format, width), height);
+            to += copy_format.bytes(row_texels(copy_format, width), height);
         }
-        let mut texture = if swizzled {
+        let mut texture = if copy_format.is_swizzled() {
             swizzled_texture(memory.base(), copy_format, width, height)?
         } else {
             linear_texture(memory.base(), copy_format, width, height)?
@@ -1759,19 +1749,37 @@ fn blend_info(write: Write) -> SceGxmBlendInfo {
     }
 }
 
+/// The least side of a swizzled colour surface: GXM refuses a smaller one.
+const SWIZZLED_SURFACE_SIDE: u32 = 16;
+
+/// The layout of the A8B8G8R8 copy of a `format` picture of `width` x `height` with `levels` levels: the picture's own,
+/// but linear for a swizzled one with a level too small for a swizzled colour surface, as an edge tile has.
+const fn copy_format(format: TexelFormat, levels: u32, width: u32, height: u32) -> TexelFormat {
+    let side = if width < height { width } else { height };
+    if format.is_swizzled() && side >> levels.saturating_sub(1) >= SWIZZLED_SURFACE_SIDE {
+        TexelFormat::A8B8G8R8Swizzled
+    } else {
+        TexelFormat::A8B8G8R8
+    }
+}
+
+/// The texels a row of `width` takes: a linear layout's rows are a multiple of 8.
+const fn row_texels(format: TexelFormat, width: u32) -> u32 {
+    if format.is_swizzled() {
+        width
+    } else {
+        width.next_multiple_of(8)
+    }
+}
+
 /// The main memory an A8B8G8R8 copy of a `format` picture of `width` x `height` with `levels` levels takes, laid out
-/// as the picture's: a linear copy's rows are a multiple of 8 texels, and its block a multiple of [`UNCACHED_BLOCK`].
+/// as [`copy_format`] says, its block a multiple of [`UNCACHED_BLOCK`].
 fn copy_bytes(format: TexelFormat, levels: u32, width: u32, height: u32) -> usize {
-    let swizzled = format.is_swizzled();
+    let copy = copy_format(format, levels, width, height);
     let bytes: usize = (0..levels)
         .map(|level| {
             let (width, height) = ((width >> level).max(1), (height >> level).max(1));
-            let rows = if swizzled {
-                width
-            } else {
-                width.next_multiple_of(8)
-            };
-            TexelFormat::A8B8G8R8.bytes(rows, height)
+            copy.bytes(row_texels(copy, width), height)
         })
         .sum();
     bytes.next_multiple_of(UNCACHED_BLOCK)
