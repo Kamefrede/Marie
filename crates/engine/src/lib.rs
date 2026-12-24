@@ -2792,10 +2792,7 @@ impl<'a> Engine<'a> {
     /// was one.
     fn command_input(&mut self, input: Input, sink: &mut impl Sink) -> bool {
         if input == Input::Auto {
-            self.switch_auto(!self.auto.on);
-            if self.auto.on {
-                self.advance();
-            }
+            self.toggle_auto();
             return true;
         }
         if input == Input::Voice {
@@ -2950,6 +2947,15 @@ impl<'a> Engine<'a> {
             return;
         }
         self.touch_down = Some(Touch::Held);
+        self.toggle_auto();
+    }
+
+    /// The reader's auto key. The PC's `A` over a story film leaves auto off: the page after it stood 128 s (early-free
+    /// `a1`).
+    fn toggle_auto(&mut self) {
+        if self.rest == Some(Wait::Movie) {
+            return;
+        }
         self.switch_auto(!self.auto.on);
         if self.auto.on {
             self.advance();

@@ -2205,6 +2205,21 @@ fn over_a_film_title_plays_error_and_auto_skip_and_the_backlog_do_nothing() {
     }
 }
 
+/// The PC's `A` in a story film leaves auto off, and the page after the film waits for the reader (early-free `a1`).
+#[test]
+fn the_auto_key_over_a_film_leaves_auto_off() {
+    let exec = film_exec();
+    for pad in [engine::Pad::Pc, engine::Pad::Vita] {
+        let mut engine = in_a_film(&exec, pad);
+        assert_eq!(input(&mut engine, Input::Auto), NONE);
+        steps(&mut engine, 120);
+        assert_eq!(engine.page, [7]);
+        assert!(!engine.auto.on);
+        input(&mut engine, Input::Auto);
+        assert!(engine.auto.on, "at the page it switches on");
+    }
+}
+
 /// A right click opens no menu over a film on the PC, and over a hidden one it ends the hide with `check` as Escape
 /// does (film-menu `o1`, `o4`).
 #[test]
