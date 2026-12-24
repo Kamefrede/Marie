@@ -2022,6 +2022,7 @@ impl<'a> Engine<'a> {
     ///
     /// # Errors
     /// When the label does not exist.
+    #[allow(clippy::too_many_lines, reason = "one line per field")]
     pub fn new(exec: &'a Exec, picks: Vec<u32>, white: TextureId) -> Result<Self, String> {
         Ok(Self {
             exec,

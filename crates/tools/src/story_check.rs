@@ -3,6 +3,7 @@
 //! every script variable with a fresh start's. A save taken inside each story is then loaded from a title and read to the same end. Labels, names,
 //! counts and hashes only.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::Path;
 use std::thread;
@@ -40,6 +41,11 @@ struct Run<'a> {
     playing: Playing,
     /// Message indexes of each page read, in order.
     pages: Vec<Vec<u32>>,
+    /// Which enabled option each choice takes, wrapping; a choice met again on the same page takes the next one.
+    option: usize,
+    visits: HashMap<Vec<u32>, usize>,
+    /// The option taken at each choice, in order.
+    picks: Vec<u32>,
 }
 
 struct Title {
@@ -67,13 +73,23 @@ impl<'a> Run<'a> {
             pictures: Measure::new(archives),
             playing: Playing::default(),
             pages: Vec::new(),
+            option: 0,
+            visits: HashMap::new(),
+            picks: Vec::new(),
         })
     }
 
     fn step(&mut self) -> Result<DrawList, String> {
         if let Some(enabled) = self.engine.choice().map(<[u32]>::to_vec) {
-            let first = enabled.first().copied().unwrap_or(0);
-            self.engine.answer(first, &mut self.log)?;
+            let page = self.pages.last().cloned().unwrap_or_default();
+            let visits = self.visits.entry(page).or_default();
+            let picked = enabled
+                .get((self.option + *visits) % enabled.len().max(1))
+                .copied()
+                .unwrap_or(0);
+            *visits += 1;
+            self.engine.answer(picked, &mut self.log)?;
+            self.picks.push(picked);
         }
         let list = self.engine.step(&mut self.log, &mut self.pictures)?;
         for audio in self.engine.audio.drain(..) {
@@ -98,7 +114,13 @@ impl<'a> Run<'a> {
         let limit = self.engine.frame + LIMIT;
         while !done(self) {
             if self.engine.frame >= limit {
-                return Err(format!("{what} never came"));
+                return Err(format!(
+                    "{what} never came: label {:?} message {:?}, {} pages, {} choices",
+                    self.log.labels.last(),
+                    self.pages.last(),
+                    self.pages.len(),
+                    self.picks.len(),
+                ));
             }
             self.step()?;
         }
@@ -365,49 +387,122 @@ const ROUTE_LABELS: [(title::Route, &str); 4] = [
     (title::Route::Rea, "ma_7_ma_7c"),
 ];
 
+/// The ending label whose tail the splice extends with Amantes amentes pages, past every route test.
+const SPLICED_ENDING: &str = "re_13_13_e2";
+
 /// `tools route-check <data-dir>`: starts each route from New Game's dialog with every lock off, skips to its first own
-/// label, and loads a save made there.
+/// label, and loads a save made there. Then plays New Game with no route picked to its ending, on each of the first two
+/// options at every choice, beside `data4`'s own script, which has no route test.
 pub fn run_routes(data_dir: &Path) -> Result<(), String> {
     let archives = Archives::open(data_dir)?;
     let exec = archives.script()?;
+    let unspliced =
+        Exec::parse(&archives.read(install::EXEC)?).map_err(|error| error.to_string())?;
     let flags = ["g_pro", "g_ex", "g_ma"].map(str::to_owned);
-    let reports: Vec<Result<String, String>> = thread::scope(|scope| {
-        let checks = ROUTE_LABELS.map(|(route, label)| {
-            let (exec, archives, flags) = (&exec, &archives, &flags);
-            scope.spawn(move || check_route(exec, archives, flags, route, label))
-        });
+    let (exec, unspliced, archives, flags) = (&exec, &unspliced, &archives, &flags);
+    let reports: Vec<(String, Result<String, String>)> = thread::scope(|scope| {
+        let mut checks = Vec::new();
+        for (route, label) in ROUTE_LABELS {
+            for option in 0..2 {
+                checks.push((
+                    format!("{label} option {option}"),
+                    scope.spawn(move || check_route(exec, archives, flags, (route, label), option)),
+                ));
+            }
+        }
+        for option in 0..2 {
+            checks.push((
+                format!("no route option {option}"),
+                scope.spawn(move || check_unpicked([exec, unspliced], archives, flags, option)),
+            ));
+        }
         checks
             .into_iter()
-            .map(|check| check.join().unwrap_or_else(|_| Err("panic".to_owned())))
+            .map(|(name, check)| {
+                let report = check.join().unwrap_or_else(|_| Err("panic".to_owned()));
+                (name, report)
+            })
             .collect()
     });
     let mut failed = false;
-    for ((_, label), report) in ROUTE_LABELS.iter().zip(reports) {
+    for (name, report) in reports {
         failed |= report.is_err();
-        println!("{label}: {}", report.unwrap_or_else(|error| error));
+        println!("{name}: {}", report.unwrap_or_else(|error| error));
     }
     if failed {
-        return Err("a route misses its label".to_owned());
+        return Err("a route check failed".to_owned());
     }
     Ok(())
+}
+
+/// Presses New Game, then `route`'s button when the script has the route dialog, and holds the skip.
+fn start_game(run: &mut Run<'_>, route: &str) -> Result<(), String> {
+    run.settled_title()?;
+    run.tap("newgame_btn")?;
+    run.log.entered = true;
+    if run.engine.route_screen.is_some() {
+        for _ in 0..OPENING {
+            run.step()?;
+        }
+        run.tap(&format!("{route}_chk"))?;
+    }
+    run.engine.skip.held = true;
+    run.pages.clear();
+    Ok(())
+}
+
+fn check_unpicked(
+    execs: [&Exec; 2],
+    archives: &Archives,
+    flags: &[String],
+    option: usize,
+) -> Result<String, String> {
+    let mut walks = Vec::new();
+    for exec in execs {
+        let mut run = Run::new(exec, archives, flags)?;
+        run.option = option;
+        start_game(&mut run, "newgame")?;
+        run.step_until("the title", |run| {
+            run.engine.title.is_some() || run.log.labels.iter().any(|name| name == SPLICED_ENDING)
+        })?;
+        walks.push((run.log.labels, run.pages, run.picks));
+    }
+    if walks[0] != walks[1] {
+        let [(labels, pages, picks), (own_labels, own_pages, own_picks)] = [&walks[0], &walks[1]];
+        let same = labels
+            .iter()
+            .zip(own_labels)
+            .take_while(|(label, own)| label == own)
+            .count();
+        return Err(format!(
+            "the walk leaves data4's own after {same} labels: at {:?}, to {:?} against {:?}; {} and {} pages, picks {picks:?} and {own_picks:?}",
+            same.checked_sub(1).map(|last| &labels[last]),
+            labels.get(same),
+            own_labels.get(same),
+            pages.len(),
+            own_pages.len(),
+        ));
+    }
+    let (labels, pages, picks) = &walks[0];
+    Ok(format!(
+        "{} labels, {} pages and {} choices as in data4's own script, last label {:?}",
+        labels.len(),
+        pages.len(),
+        picks.len(),
+        labels.last(),
+    ))
 }
 
 fn check_route(
     exec: &Exec,
     archives: &Archives,
     flags: &[String],
-    route: title::Route,
-    label: &str,
+    (route, label): (title::Route, &str),
+    option: usize,
 ) -> Result<String, String> {
     let mut run = Run::new(exec, archives, flags)?;
-    run.settled_title()?;
-    run.tap("newgame_btn")?;
-    for _ in 0..OPENING {
-        run.step()?;
-    }
-    run.tap(&format!("{}_chk", route.id()))?;
-    run.engine.skip.held = true;
-    run.pages.clear();
+    run.option = option;
+    start_game(&mut run, route.id())?;
     run.step_until(label, |run| run.log.labels.iter().any(|name| name == label))?;
     let pages = run.pages.len();
     run.engine.skip.held = false;
@@ -416,9 +511,21 @@ fn check_route(
     let mut loaded = Run::new(exec, archives, flags)?;
     loaded.settled_title()?;
     loaded.engine.load(save, &mut loaded.pictures)?;
-    let same = loaded.engine.variables() == run.engine.variables();
-    if !same || loaded.engine.page != run.engine.page {
-        return Err("the loaded save differs".to_owned());
+    let (before, after) = (run.engine.variables(), loaded.engine.variables());
+    let changed: Vec<_> = before
+        .iter()
+        .zip(&after)
+        // The system file holds the globals, no save does.
+        .filter(|((_, class, _), _)| *class != engine::GLOBAL)
+        .filter(|(before, after)| before != after)
+        .map(|((name, _, before), (_, _, after))| format!("{name} {before:?} {after:?}"))
+        .collect();
+    if !changed.is_empty() || loaded.engine.page != run.engine.page {
+        return Err(format!(
+            "after {pages} pages the loaded save differs: {changed:?}, pages of {} and {}",
+            run.engine.page.len(),
+            loaded.engine.page.len(),
+        ));
     }
     Ok(format!(
         "reached after {pages} pages, its save loads the same"

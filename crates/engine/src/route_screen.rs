@@ -198,7 +198,7 @@ impl RouteScreen {
 }
 
 /// A press on `button`: Close plays `cancel` (`0x4f07b4`).
-fn press(button: Option<Button>) -> (Option<SystemSe>, Option<Command>) {
+const fn press(button: Option<Button>) -> (Option<SystemSe>, Option<Command>) {
     match button {
         Some(Button::Close) => (Some(SystemSe::Cancel), Some(Command::Close)),
         Some(Button::Start(route)) => (None, Some(Command::Start(route))),
