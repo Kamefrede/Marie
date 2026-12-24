@@ -149,7 +149,7 @@ fn two_characters_in_a_block_show_together_under_one_second_crossfade() {
     assert_eq!(tags.0, ["imgblk", "char", "char", "/imgblk"]);
     assert!(engine.natives.unknown.is_empty());
     assert_eq!(
-        engine.run.changes.len(),
+        engine.run.changes.count(),
         1,
         "one change for the whole block"
     );
@@ -207,7 +207,7 @@ fn skip_runs_a_block_at_once() {
     let mut tags = Tags::default();
 
     let frames = run(&mut engine, &mut tags);
-    assert_eq!(engine.run.changes[0].end, 0);
+    assert_eq!(engine.run.changes.since(0)[0].end, 0);
     assert!(frames.len() <= 2, "{} frames", frames.len());
     assert_eq!(frames.last().unwrap(), &(vec![SECOND, FIRST], None));
 }

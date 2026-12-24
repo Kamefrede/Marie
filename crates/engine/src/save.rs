@@ -535,7 +535,7 @@ impl Engine<'_> {
         fresh.run = std::mem::take(&mut self.run);
         fresh.run.backlog.restore(save.log, save.voices);
         fresh.voice_slot = save.voice;
-        fresh.run_changes = fresh.run.changes.len();
+        fresh.run_changes = fresh.run.changes.count();
         fresh.natives = self.natives.fresh();
         fresh.file_page = self.file_page;
         fresh.backlog_opening = self.backlog_opening;

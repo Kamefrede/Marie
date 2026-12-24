@@ -1384,7 +1384,10 @@ fn write_changes(
 ) -> Result<(), String> {
     let frame = engine.frame - 1;
     let time = engine::frame_time(frame);
-    let ended = engine.run.changes[*written..]
+    let ended = engine
+        .run
+        .changes
+        .since(*written)
         .iter()
         .take_while(|change| change.end <= time && change.frame < frame)
         .count();
@@ -1392,7 +1395,7 @@ fn write_changes(
         return Ok(());
     }
     let rgba = renderer.read_frame()?;
-    for change in &engine.run.changes[*written..*written + ended] {
+    for change in &engine.run.changes.since(*written)[..ended] {
         let display = list
             .passes
             .iter()
@@ -1802,17 +1805,16 @@ fn summarise(engine: &Engine<'_>, end: &str) {
     println!(
         "stopped at frame {}: {end}; {} picture changes, {} missing",
         engine.frame,
-        engine.run.changes.len(),
+        engine.run.changes.count(),
         engine.run.missing.len()
     );
     for (frame, error) in &engine.run.missing {
         println!("missing at frame {frame}: {error}");
     }
     for late in &engine.run.late_starts {
-        let change = &engine.run.changes[late.change];
         println!(
             "late start: change {} at frame {}, {} frames late",
-            late.change, change.frame, late.frames
+            late.change, late.frame, late.frames
         );
     }
     for (frame, what, frames) in &engine.run.late_layers {
@@ -1821,7 +1823,7 @@ fn summarise(engine: &Engine<'_>, end: &str) {
     println!(
         "late starts: {} of {} changes, {} late layers",
         engine.run.late_starts.len(),
-        engine.run.changes.len(),
+        engine.run.changes.count(),
         engine.run.late_layers.len()
     );
     for (frame, error) in &engine.run.missing_masks {

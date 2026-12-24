@@ -62,7 +62,7 @@ fn report(route: usize, sink: &Count, engine: &Engine<'_>) {
     let fds = std::fs::read_dir("/proc/self/fd").map_or(0, Iterator::count);
     let run = &engine.run;
     println!(
-        "pages {} route {route} label {} msg {} frame {} rss_kib {} peak_kib {} fds {fds} changes {} missing {} late_starts {} \
+        "pages {} route {route} label {} msg {} frame {} rss_kib {} peak_kib {} fds {fds} changes {} held_changes {} missing {} late_starts {} \
          late_layers {} backlog {} lists {}",
         sink.pages,
         sink.label,
@@ -70,7 +70,8 @@ fn report(route: usize, sink: &Count, engine: &Engine<'_>) {
         engine.frame,
         status_kib(&status, "VmRSS:"),
         status_kib(&status, "VmHWM:"),
-        run.changes.len(),
+        run.changes.count(),
+        run.changes.held(),
         run.missing.len(),
         run.late_starts.len(),
         run.late_layers.len(),

@@ -2471,7 +2471,7 @@ mod vita {
             writeln!(
                 out,
                 "late start: change {} at frame {}, {} frames late",
-                late.change, engine.run.changes[late.change].frame, late.frames
+                late.change, late.frame, late.frames
             )
             .map_err(|error| error.to_string())?;
         }
@@ -2577,7 +2577,10 @@ mod vita {
             return Ok(());
         };
         let time = engine::frame_time(frame);
-        let ended = engine.run.changes[*written..]
+        let ended = engine
+            .run
+            .changes
+            .since(*written)
             .iter()
             .take_while(|change| change.end <= time && change.frame < frame)
             .count();
@@ -2595,7 +2598,7 @@ mod vita {
             .map(|pass| pass.quads.len())
             .sum();
         let layers = engine.scene.layers.len() + engine.scene.window.len();
-        for change in &engine.run.changes[*written..*written + ended] {
+        for change in &engine.run.changes.since(*written)[..ended] {
             write_change(changes, *written, change.frame, frame, layers, quads, &rgba)?;
             *written += 1;
         }
@@ -3418,7 +3421,7 @@ mod vita {
         format!(
             "stopped at frame {}: {end}; {} picture changes, {} missing, {} late starts, {} late layers; boot loads {boot_ms} ms",
             engine.frame,
-            engine.run.changes.len(),
+            engine.run.changes.count(),
             engine.run.missing.len(),
             engine.run.late_starts.len(),
             engine.run.late_layers.len()

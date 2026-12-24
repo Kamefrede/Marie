@@ -107,6 +107,39 @@ fn exec_with(cg: &str) -> Exec {
 }
 
 #[test]
+fn a_run_of_many_changes_keeps_the_last_and_its_reader_misses_none() {
+    const CHANGES: usize = 1_000;
+    let mut exec = exec();
+    let cg = exec.code[..6].to_vec();
+    exec.code = cg.repeat(CHANGES);
+    exec.code.push(0x05);
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let mut tags = Tags::default();
+    let mut read = Vec::new();
+    let mut most_held = 0;
+    while engine.end.is_none() {
+        engine.step(&mut tags, &mut Fixed).unwrap();
+        let time = engine::frame_time(engine.frame - 1);
+        let ended = engine
+            .run
+            .changes
+            .since(read.len())
+            .iter()
+            .take_while(|change| change.end <= time);
+        read.extend(ended.map(|change| change.frame));
+        most_held = most_held.max(engine.run.changes.held());
+    }
+
+    assert_eq!(engine.run.changes.count(), CHANGES);
+    assert_eq!(read.len(), CHANGES);
+    assert!(
+        read.windows(2).all(|pair| pair[1] - pair[0] == read[1]),
+        "each change waits for its own transition"
+    );
+    assert_eq!(most_held, 512);
+}
+
+#[test]
 fn a_cg_tag_draws_its_transition_then_the_picture() {
     let exec = exec();
     let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
@@ -114,7 +147,7 @@ fn a_cg_tag_draws_its_transition_then_the_picture() {
 
     let first = engine.step(&mut tags, &mut Fixed).unwrap();
     assert_eq!(tags.0, ["cg"], "the script blocks inside <cg>");
-    assert_eq!(engine.run.changes.len(), 1);
+    assert_eq!(engine.run.changes.count(), 1);
     assert_eq!(engine.end, None);
     assert_eq!(
         first.passes.len(),
@@ -159,7 +192,7 @@ fn skip_runs_a_cg_at_once_and_the_next_frame_shows_the_picture_alone() {
     let mut tags = Tags::default();
 
     engine.step(&mut tags, &mut Fixed).unwrap();
-    assert_eq!(engine.run.changes[0].end, 0);
+    assert_eq!(engine.run.changes.since(0)[0].end, 0);
     let next = engine.step(&mut tags, &mut Fixed).unwrap();
     assert_eq!(tags.0, ["cg", "msgframe"]);
     let sources: Vec<_> = next.passes[0]
@@ -190,7 +223,7 @@ fn skip_passes_a_plain_cg_within_its_frame_once_its_picture_loads() {
     let mut slow = Slow { polls: 0, ready: 2 };
     engine.step(&mut tags, &mut slow).unwrap();
     assert_eq!(tags.0, ["cg"], "the script waits for the picture");
-    assert_eq!(engine.run.changes, []);
+    assert_eq!(engine.run.changes.since(0), []);
     engine.step(&mut tags, &mut slow).unwrap();
     assert_eq!(
         tags.0,
@@ -210,7 +243,7 @@ fn a_cg_without_a_time_lasts_one_second_as_on_the_pc() {
         engine.step(&mut tags, &mut Fixed).unwrap();
         assert_eq!(tags.0.len() == 2, frame == 30, "frame {frame}");
     }
-    assert_eq!(engine.run.changes[0].end, 1_000_000);
+    assert_eq!(engine.run.changes.since(0)[0].end, 1_000_000);
 }
 
 /// A bare `<cg time>` is in seconds, as `<wait time>`: `0.5` lasts as long as `500ms` (3 of the script's 1,799 `time`
@@ -221,7 +254,7 @@ fn a_cg_time_without_a_unit_is_in_seconds() {
         let exec = exec_with(&format!("<cg src='pic' mask='m' time='{time}'>"));
         let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
         engine.step(&mut Tags::default(), &mut NoMasks).unwrap();
-        assert_eq!(engine.run.changes[0].end, 500_000, "time='{time}'");
+        assert_eq!(engine.run.changes.since(0)[0].end, 500_000, "time='{time}'");
     }
 }
 
@@ -249,7 +282,7 @@ fn a_missing_mask_fades_evenly_and_is_counted() {
     let mut tags = Tags::default();
 
     let first = engine.step(&mut tags, &mut NoMasks).unwrap();
-    assert_eq!(engine.run.changes.len(), 1, "the change still happens");
+    assert_eq!(engine.run.changes.count(), 1, "the change still happens");
     assert_eq!(engine.run.missing, []);
     assert_eq!(
         engine.run.missing_masks,
@@ -285,7 +318,7 @@ fn a_mask_in_no_archive_fades_evenly_and_is_traced_as_a_fallback() {
     let mut tags = Tags::default();
 
     let first = engine.step(&mut tags, &mut AbsentMasks).unwrap();
-    assert_eq!(engine.run.changes.len(), 1, "the change still happens");
+    assert_eq!(engine.run.changes.count(), 1, "the change still happens");
     assert_eq!(engine.run.missing_masks, []);
     assert_eq!(engine.run.absent_masks, [(0, "m".to_owned())]);
     assert!(tags.0.contains(&"fallback mask m".to_owned()));
@@ -327,7 +360,7 @@ fn a_change_whose_picture_is_not_resident_keeps_the_old_screen_and_starts_late()
     // Frames 0 and 1: the picture is loading, so no change has started and the empty old screen stays live.
     for frame in 0..2 {
         let list = engine.step(&mut tags, &mut slow).unwrap();
-        assert_eq!(engine.run.changes, [], "frame {frame}");
+        assert_eq!(engine.run.changes.since(0), [], "frame {frame}");
         assert_eq!(list.passes.len(), 1, "frame {frame}: no capture yet");
     }
     assert_eq!(tags.0, ["cg"], "the script stays inside <cg>");
@@ -339,12 +372,13 @@ fn a_change_whose_picture_is_not_resident_keeps_the_old_screen_and_starts_late()
         2,
         "the old screen is captured on the start frame"
     );
-    assert_eq!(engine.run.changes[0].frame, 2);
+    assert_eq!(engine.run.changes.since(0)[0].frame, 2);
     assert_eq!(tags.0, ["cg", "late_start 0 2"]);
     assert_eq!(
         engine.run.late_starts,
         [engine::LateStart {
             change: 0,
+            frame: 2,
             frames: 2
         }]
     );
@@ -363,7 +397,7 @@ fn a_resident_picture_starts_on_time() {
     let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
     let mut tags = Tags::default();
     engine.step(&mut tags, &mut Fixed).unwrap();
-    assert_eq!(engine.run.changes[0].frame, 0);
+    assert_eq!(engine.run.changes.since(0)[0].frame, 0);
     assert_eq!(engine.run.late_starts, []);
 }
 
@@ -399,7 +433,7 @@ fn a_change_that_fails_after_loading_is_missing_not_late() {
     for _ in 0..3 {
         engine.step(&mut tags, &mut pictures).unwrap();
     }
-    assert_eq!(engine.run.changes, []);
+    assert_eq!(engine.run.changes.since(0), []);
     assert_eq!(
         engine.run.missing,
         [(1, "picture pic not found".to_owned())]
@@ -491,6 +525,6 @@ fn a_message_wait_requests_the_next_messages_pictures_so_the_change_starts_on_ti
         ["cg"],
         "the change starts on the frame the script reaches it"
     );
-    assert_eq!(engine.run.changes.len(), 1);
+    assert_eq!(engine.run.changes.count(), 1);
     assert_eq!(engine.run.late_starts.len(), 0);
 }

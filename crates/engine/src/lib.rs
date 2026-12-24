@@ -6,6 +6,7 @@
 pub mod backlog;
 pub mod backlog_screen;
 mod camera;
+mod changes;
 pub mod choice_screen;
 pub mod config;
 pub mod config_screen;
@@ -28,6 +29,7 @@ use std::task::Poll;
 use std::time::{Duration, Instant};
 
 pub use camera::Camera;
+pub use changes::Changes;
 use choice_screen::ChoiceScreen;
 use file_screen::FileScreen;
 use format::exec::Exec;
@@ -891,8 +893,10 @@ pub struct Change {
 /// A picture change whose pictures were not resident when the script asked for it, so its transition started late.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LateStart {
-    /// Index into [`Engine::changes`].
+    /// The change's number in [`Run::changes`].
     pub change: usize,
+    /// The frame it started at.
+    pub frame: u64,
     pub frames: u64,
 }
 
@@ -1326,7 +1330,7 @@ pub struct Run {
     /// before the first step.
     pub jump: Option<String>,
     /// The scene's picture changes, for the trace.
-    pub changes: Vec<Change>,
+    pub changes: Changes,
     /// Picture changes the platform could not supply, with the reason.
     pub missing: Vec<(u64, String)>,
     /// Masks the platform could not supply; the change fades evenly instead, as the PC carries on without them.
@@ -3267,7 +3271,7 @@ impl<'a> Engine<'a> {
             self.held.extend(std::mem::take(&mut self.natives.commands));
             self.stopped = Some(stop);
             self.rest = None;
-            self.run_changes = self.run.changes.len();
+            self.run_changes = self.run.changes.count();
         }
         Ok(())
     }
@@ -4465,7 +4469,10 @@ impl<'a> Engine<'a> {
                 }));
             }
             Stop::Wait(Wait::Transition) => {
-                let end = self.run.changes[self.run_changes..]
+                let end = self
+                    .run
+                    .changes
+                    .since(self.run_changes)
                     .last()
                     .map(|change| change.end);
                 self.resume_at = Some(end.map_or(self.frame + 1, first_frame_at));
@@ -6186,7 +6193,7 @@ impl<'a> Engine<'a> {
             end: time + duration,
             src: self.cg_src.clone().unwrap_or_default(),
         });
-        self.trace_sweep(self.run.changes.len() - 1, sink);
+        self.trace_sweep(self.run.changes.count() - 1, sink);
         true
     }
 
@@ -6664,7 +6671,7 @@ impl<'a> Engine<'a> {
             Command::Effect { src } => self.effect(src, frame_time(self.frame)),
             Command::Char { .. } => self.chara(&command, time, pictures),
             Command::Cg { .. } => {
-                let changes = self.run.changes.len();
+                let changes = self.run.changes.count();
                 let applied = self.cg(&command, time, pictures);
                 if applied {
                     self.camera = Camera::default();
@@ -6735,7 +6742,7 @@ impl<'a> Engine<'a> {
     /// Traces the sweep start of a change recorded since the count `changes`, masked or not: the PC's `EFFECT_overlap`
     /// logs a `mask_tick` for both (layer-camera-13: `r_6_6_i`'s 1 s `<cg>` with `mask=''`).
     fn trace_sweep(&self, changes: usize, sink: &mut impl Sink) {
-        if self.run.changes.len() > changes
+        if self.run.changes.count() > changes
             && let Some(overlap) = &self.scene.overlap
         {
             sink.event(&Event::Sweep {
@@ -6767,12 +6774,16 @@ impl<'a> Engine<'a> {
     fn record_late(&mut self, command: &Command, frames: u64, sink: &mut impl Sink) {
         match command {
             Command::Cg { .. } | Command::Movie { .. } => {
-                let change = self.run.changes.len() - 1;
+                let change = self.run.changes.count() - 1;
                 sink.event(&Event::LateStart {
                     change: u32::try_from(change).unwrap_or(u32::MAX),
                     frames: u32::try_from(frames).unwrap_or(u32::MAX),
                 });
-                self.run.late_starts.push(LateStart { change, frames });
+                self.run.late_starts.push(LateStart {
+                    change,
+                    frame: self.frame,
+                    frames,
+                });
             }
             Command::Layer { id, .. } => {
                 self.run

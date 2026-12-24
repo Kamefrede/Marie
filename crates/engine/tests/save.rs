@@ -281,7 +281,7 @@ fn round_trip(nth: usize, at_choice: bool) {
         "later segments reveal as unbroken"
     );
     assert_eq!(
-        loaded.run.changes.len(),
+        loaded.run.changes.count(),
         0,
         "restored pictures are not changes"
     );
