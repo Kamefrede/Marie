@@ -2730,6 +2730,9 @@ impl<'a> Engine<'a> {
                 self.reader_hidden = true;
                 self.message_window.hide_for_player(frame_time(self.frame));
                 self.play(Audio::System(SystemSe::Check), sink);
+            } else if input == Input::Hide && self.rest == Some(Wait::Movie) {
+                self.reader_hidden = true;
+                self.play(Audio::System(SystemSe::Check), sink);
             } else if self.between_segments() && self.message_window.shown() {
                 self.held_input = Some(Input::Hide);
             }
@@ -2955,8 +2958,10 @@ impl<'a> Engine<'a> {
             return;
         }
         self.reader_hidden = false;
-        self.message_window
-            .show(true, frame_time(self.frame), false);
+        if self.rest != Some(Wait::Movie) {
+            self.message_window
+                .show(true, frame_time(self.frame), false);
+        }
         self.play(Audio::System(SystemSe::Check), sink);
     }
 
@@ -3627,7 +3632,10 @@ impl<'a> Engine<'a> {
             || self.backlog_open()
             || self.page_comes()
             || self.reader_wait == ReaderWait::Advance;
-        if self.end.is_none() && self.stopped.is_none() && self.restoring == 0 && !waiting && due {
+        // last-points `hfilm4`: a film hidden by H plays to its end, and the script goes on only once the hide ends.
+        let held = self.reader_hidden && self.rest == Some(Wait::Movie);
+        let runs = self.end.is_none() && self.stopped.is_none() && self.restoring == 0;
+        if runs && !waiting && due && !held {
             self.resume_at = None;
             self.reader_wait = ReaderWait::None;
             if self.rest == Some(Wait::Key) && self.cut_by_screen() {

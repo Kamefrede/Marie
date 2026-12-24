@@ -268,9 +268,11 @@ fn the_story_runs_by_itself_through_a_movie_auto_and_a_voice_and_not_at_a_page()
     assert!(engine.runs_by_itself(), "a voice sounds");
 }
 
-/// Square or Circle during a film hides nothing, then or later: the page after it shows its window (audit-3, fault 2).
+/// Measured under Wine (last-points `hfilm4`): H in a film plays `check` and the film runs on, the script waits at its
+/// end until a click, `check` again, and the next page shows its window. Circle, which the PC has not, does nothing.
 #[test]
-fn a_hide_during_a_movie_is_not_kept_for_the_next_page() {
+fn a_hide_during_a_movie_holds_the_story_at_its_end_until_the_next_press() {
+    let check = [engine::Audio::System(engine::SystemSe::Check)];
     for press in [Input::Hide, Input::Cancel] {
         let exec = film_then_page();
         let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
@@ -280,9 +282,21 @@ fn a_hide_during_a_movie_is_not_kept_for_the_next_page() {
         for _ in 0..3 {
             engine.step(&mut tags, &mut OneMovie).unwrap();
         }
+        engine.audio.clear();
         engine.input(press, &mut tags).unwrap();
+        let hides = press == Input::Hide;
+        assert_eq!(engine.audio == check, hides, "{press:?}");
         for _ in 0..200 {
             engine.step(&mut tags, &mut OneMovie).unwrap();
+        }
+        assert_eq!(engine.reveal().to == 0, hides, "{press:?}: the story waits");
+        if hides {
+            engine.audio.clear();
+            engine.input(Input::Confirm, &mut tags).unwrap();
+            assert_eq!(engine.audio, check);
+            for _ in 0..60 {
+                engine.step(&mut tags, &mut OneMovie).unwrap();
+            }
         }
         assert!(engine.reveal().to > 0, "the page came");
         assert!(engine.message_window.shown(), "{press:?}: its window shows");

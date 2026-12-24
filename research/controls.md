@@ -145,7 +145,7 @@ The flick classifier (`0x7586c`) takes the dominant axis of the motion between d
 |---|---|---|---|
 | Cross | advance, finish the line, pick the focused choice | confirm | `VK_RETURN` |
 | Circle | stop skip or auto, otherwise hide the window | cancel, close | `VK_ESCAPE` |
-| Square | hide the window, press again to bring it back; nothing during a film or with no window up | none | `'H'` |
+| Square | hide the window, press again to bring it back; in a film `check` alone, and the story waits at its end for the next press (Circle does nothing there) | none | `'H'` |
 | Triangle | system menu | none (dialogs ignore `VK_APPS`) | `VK_APPS` `0x5d` |
 | L | backlog | route/shop page back | `VK_PRIOR` |
 | R | skip toggle; held 0.5 s or more it skips until let go | next page | `VK_F8` |
@@ -171,7 +171,10 @@ Quick save and quick load stay on the menu's `qsave_btn` and `qload_btn`. Front 
   By reading (fix-4): nothing in the command's own path refuses it. The frame's handler `0x650290` passes `0x3ec` on by
   `0x6217a0` to `GAME_SCREEN`'s proc `0x53c810`, whose case (`0x53cd0a`) calls `0x53d540`: that opens `PSP_HIDE`'s own
   message loop (`0x53fd90`, sound 6) at once, with no test of a film, a choice or a shown window. The cases beside it
-  do test (config `0x64ebb0`, another `0x652820`). Whether a key reaches `GAME_SCREEN` during a film is unread.
+  do test (config `0x64ebb0`, another `0x652820`). It does reach it during a film
+  (last-points `hfilm2`, `hfilm4`, Wine): H or Space plays `check` and opens `PSP_HIDE`, the picture does not change and
+  the film runs on; at its end the script waits (12 s) until the click that ends the hide, `check` again, and the next
+  page shows its window. Escape there opens the menu over the film.
   Ours (`Input::Hide`, Square on the Vita, `hide` in an inputs file): hides at a page wait only (`at_page_wait`:
   no reveal, choice, movie, script lock or title), `check` both ways over the window's 300 ms easeOutSine; hidden,
   a hide, confirm, tap or cancel brings it back and does nothing more, every other input does nothing
