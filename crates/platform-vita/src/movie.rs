@@ -51,7 +51,7 @@ unsafe extern "C" {
     fn av_player_set_looping(handle: SceAvPlayerHandle, looping: c_int) -> c_int;
 }
 
-/// Set while a [`Movie`] exists: `SceAvPlayer` keeps its state in module globals.
+/// Set while a [`Movie`] is open: `SceAvPlayer` keeps its state in module globals.
 static OPEN: AtomicBool = AtomicBool::new(false);
 
 /// Decoder output buffers. Each take hands the previous frame back to the decoder while the GPU may still read the
@@ -146,12 +146,13 @@ struct AudioFeed {
     thread: Option<JoinHandle<()>>,
 }
 
-/// One playing movie. Only one may exist at a time: `SceAvPlayer` keeps its state in module globals.
+/// One playing movie. Only one may be open at a time: `SceAvPlayer` keeps its state in module globals.
 ///
 /// Its frames' memory lives until it drops, so drop it only once the GPU finished every frame that sampled one.
 pub struct Movie {
     handle: SceAvPlayerHandle,
     audio: AudioFeed,
+    closed: bool,
     // The player reads both through raw pointers until `sceAvPlayerClose`, in Drop.
     files: Box<Files>,
     frames: Box<Frames>,
@@ -243,6 +244,7 @@ impl Movie {
                 stats: Arc::clone(&stats),
                 thread: None,
             },
+            closed: false,
             files,
             frames,
         };
@@ -259,6 +261,9 @@ impl Movie {
 
     /// The next decoded frame when one is due, handing the previous one back to the decoder.
     pub fn take_video(&mut self) -> Option<VideoFrame> {
+        if self.closed {
+            return None;
+        }
         // SAFETY: SceAvPlayerFrameInfo is plain data the call fills.
         let mut info: SceAvPlayerFrameInfo = unsafe { core::mem::zeroed() };
         // SAFETY: the handle is live and `info` is writable.
@@ -281,6 +286,9 @@ impl Movie {
     /// # Errors
     /// `sceAvPlayerSetLooping` failing.
     pub fn set_looping(&mut self, looping: bool) -> Result<(), Error> {
+        if self.closed {
+            return Ok(());
+        }
         // SAFETY: the handle is live.
         check("sceAvPlayerSetLooping", unsafe {
             av_player_set_looping(self.handle, c_int::from(looping))
@@ -293,6 +301,9 @@ impl Movie {
     /// # Errors
     /// `sceAvPlayerPause` failing.
     pub fn pause(&mut self) -> Result<(), Error> {
+        if self.closed {
+            return Ok(());
+        }
         // SAFETY: the handle is live.
         check("sceAvPlayerPause", unsafe { sceAvPlayerPause(self.handle) }).map(drop)
     }
@@ -302,6 +313,9 @@ impl Movie {
     /// # Errors
     /// `sceAvPlayerResume` failing.
     pub fn resume(&mut self) -> Result<(), Error> {
+        if self.closed {
+            return Ok(());
+        }
         // SAFETY: the handle is live.
         check("sceAvPlayerResume", unsafe {
             sceAvPlayerResume(self.handle)
@@ -312,8 +326,8 @@ impl Movie {
     /// False once the player has played to the end or failed.
     #[must_use]
     pub fn is_active(&self) -> bool {
-        // SAFETY: the handle is live.
-        unsafe { sceAvPlayerIsActive(self.handle) != 0 }
+        // SAFETY: the handle is live until `closed`.
+        !self.closed && unsafe { sceAvPlayerIsActive(self.handle) != 0 }
     }
 
     #[must_use]
@@ -345,8 +359,18 @@ impl Movie {
     }
 }
 
-impl Drop for Movie {
-    fn drop(&mut self) {
+impl Movie {
+    /// Whether a movie is open, so another one would be refused.
+    #[must_use]
+    pub fn any_open() -> bool {
+        OPEN.load(Ordering::Acquire)
+    }
+
+    /// Closes the player, so another movie may open. The last frame taken stays readable until the movie drops.
+    pub fn close(&mut self) {
+        if std::mem::replace(&mut self.closed, true) {
+            return;
+        }
         // The audio thread polls a decoder pointer that the stop clears, so it is joined first.
         self.audio.stop.store(true, Ordering::Release);
         if let Some(thread) = self.audio.thread.take() {
@@ -358,6 +382,12 @@ impl Drop for Movie {
             sceAvPlayerClose(self.handle);
         }
         OPEN.store(false, Ordering::Release);
+    }
+}
+
+impl Drop for Movie {
+    fn drop(&mut self) {
+        self.close();
     }
 }
 

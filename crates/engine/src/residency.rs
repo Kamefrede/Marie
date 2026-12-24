@@ -535,6 +535,16 @@ impl Residency {
             .sum()
     }
 
+    /// Removes resident `key`, whatever the budget, unless the last ended frame drew or asked for it; whether it did.
+    pub fn forget(&mut self, key: &str) -> bool {
+        let unused = self.slots.get(key).copied().filter(|&slot| {
+            self.entries[slot]
+                .as_ref()
+                .is_some_and(|entry| self.last.is_some_and(|last| entry.used < last))
+        });
+        unused.is_some_and(|slot| self.remove(slot, None).is_some())
+    }
+
     /// Removes `slot`'s key and retires its textures, last drawable on frame `fence`, or on the last frame the key
     /// was used when `fence` is None. Returns the key.
     fn remove(&mut self, slot: usize, fence: Option<u64>) -> Option<String> {

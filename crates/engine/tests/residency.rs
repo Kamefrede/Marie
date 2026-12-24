@@ -136,3 +136,18 @@ fn a_bake_ahead_stops_before_the_budget() {
     );
     assert_eq!(residency.resident(), 2 * PICTURE);
 }
+
+/// A closed movie takes no budget, so only [`Residency::forget`] makes room for it to open anew.
+#[test]
+fn a_forgotten_key_goes_once_no_frame_draws_it() {
+    let mut residency = Residency::new(BUDGET);
+    let movie = TextureId(7);
+    residency.request("movie", 0);
+    residency.insert("movie", 0, vec![movie], 0);
+    residency.end_frame(1, [movie]);
+    assert!(!residency.forget("movie"), "drawn on the last frame");
+    residency.end_frame(2, []);
+    assert!(residency.forget("movie"));
+    assert!(!residency.is_resident("movie"));
+    assert_eq!(residency.fenced(1), [movie]);
+}

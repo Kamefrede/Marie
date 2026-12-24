@@ -42,6 +42,8 @@
 //! back and writes `change-N.ppm`; a normal run skips both.
 
 #[cfg(any(target_os = "vita", test))]
+mod one_player;
+#[cfg(any(target_os = "vita", test))]
 mod r_hold;
 #[cfg(any(target_os = "vita", test))]
 mod repeat;
@@ -83,6 +85,7 @@ mod vita {
     use scene::{Content, Layer, Tile, Tween};
     use trace::Writer;
 
+    use crate::one_player::{OnePlayer, Turn};
     use crate::spool::{Spool, Spooled};
 
     /// The player's folder: the converter's output.
@@ -253,6 +256,8 @@ mod vita {
         Story(Option<(String, String)>),
         /// A movie, its visible size, its length and its video packet times in microseconds.
         Movie(Movie, (u32, u32), u64, Vec<u64>),
+        /// A movie not opened, as another one is.
+        PlayerTaken,
         /// A short movie's frames file (`format::frames`) read whole into texture memory.
         Frames {
             memory: TextureMemory,
@@ -464,6 +469,7 @@ mod vita {
     /// A movie layer's player. Its clock waits paused on the first frame until the layer's clock starts, so the
     /// player's clock says which frame is decoded by when, and the layer's clock which packet is shown.
     struct Playing {
+        key: String,
         movie: Movie,
         started: bool,
         length: u64,
@@ -527,6 +533,9 @@ mod vita {
         drawn: Option<u64>,
         /// The resident movie by the texture it draws into; `SceAvPlayer` plays one at a time.
         movies: HashMap<TextureId, Playing>,
+        one_player: OnePlayer,
+        /// The keys of the closed movies still resident.
+        closed_movies: Vec<String>,
         /// The resident short movies by the texture that shows their frames in turn ([`Loader::make`]).
         frames: HashMap<TextureId, format::frames::Frames>,
         /// Movies waiting for their first frame, by key, with the time they opened: the frame thread polls them so
@@ -556,6 +565,12 @@ mod vita {
         /// in `finished` for [`Loader::poll`], which uploads them within the engine's step.
         fn receive_movies(&mut self) {
             while let Ok((key, decoded)) = self.done.try_recv() {
+                if matches!(decoded, Ok(Decoded::PlayerTaken)) {
+                    self.slots.remove(&key);
+                    self.residency.failed(&key);
+                    self.one_player.refuse(key);
+                    continue;
+                }
                 let Ok(Decoded::Movie(movie, size, length, packets)) = decoded else {
                     self.finished.push((key, decoded));
                     continue;
@@ -573,6 +588,20 @@ mod vita {
                         awake_us: 0,
                     },
                 );
+            }
+        }
+
+        /// Closes the open movie, its last frame still drawn while the engine shows it, and forgets one opened ahead.
+        fn close_movies(&mut self) {
+            for playing in self.movies.values_mut() {
+                playing.movie.close();
+                if !self.closed_movies.contains(&playing.key) {
+                    self.closed_movies.push(playing.key.clone());
+                }
+            }
+            for (key, _) in self.opening.drain() {
+                self.slots.remove(&key);
+                self.residency.failed(&key);
             }
         }
 
@@ -607,6 +636,11 @@ mod vita {
                 self.residency.ask(&key);
             }
             if !self.slots.contains_key(&key) {
+                match self.one_player.ask(&key, self.ahead, Movie::any_open()) {
+                    Turn::Open => {}
+                    Turn::Wait => return None,
+                    Turn::CloseFirst => self.close_movies(),
+                }
                 self.residency.request(&key, PICTURE_ESTIMATE);
                 let slot = match self.jobs.send(job) {
                     Ok(()) => Slot::Loading,
@@ -650,6 +684,15 @@ mod vita {
                 self.exact_shown.remove(&key);
                 self.exact_held.remove(&key);
             }
+            // A closed movie the engine left opens anew when the script shows it again.
+            let (slots, residency) = (&mut self.slots, &mut self.residency);
+            self.closed_movies.retain(|key| {
+                let shown = slots.contains_key(key) && !residency.forget(key);
+                if !shown {
+                    slots.remove(key);
+                }
+                shown
+            });
             self.frame = frame + 1;
             self.free_fenced()
         }
@@ -843,7 +886,7 @@ mod vita {
                     .movie
                     .pause()
                     .map_err(|error| error.to_string())
-                    .and_then(|()| self.make_movie(opening, &first))
+                    .and_then(|()| self.make_movie(&key, opening, &first))
                     .map(|(bytes, slot)| {
                         self.residency
                             .insert(&key, bytes, slot.textures(), self.frame);
@@ -1079,6 +1122,7 @@ mod vita {
         /// A movie layer over `first`, playing from the layer's clock.
         fn make_movie(
             &mut self,
+            key: &str,
             opening: Opening,
             first: &VideoFrame,
         ) -> Result<(usize, Slot), String> {
@@ -1097,6 +1141,7 @@ mod vita {
             self.movies.insert(
                 texture,
                 Playing {
+                    key: key.to_owned(),
                     movie,
                     started: false,
                     length,
@@ -1183,7 +1228,9 @@ mod vita {
                     scale,
                     offset,
                 } => Ok((0, layer_slot(Content::Fill { colour, rect }, scale, offset))),
-                Decoded::Movie(..) => Err("a movie is made by open_movies".to_owned()),
+                Decoded::Movie(..) | Decoded::PlayerTaken => {
+                    Err("a movie is made by open_movies".to_owned())
+                }
                 Decoded::Frames { memory, frames } => self.make_frames(memory, frames),
                 Decoded::Mask { mut memory, size } => {
                     let bytes = memory.bytes().len();
@@ -1773,6 +1820,9 @@ mod vita {
             .filter(|packets| !packets.is_empty())
             .ok_or_else(|| format!("{mp4}: no video sample times"))?;
         let storage = Archives::open(&[mp4]).map_err(|error| error.to_string())?;
+        if Movie::any_open() {
+            return Ok(Decoded::PlayerTaken);
+        }
         let movie = Movie::open(
             storage,
             0,
@@ -2431,6 +2481,8 @@ mod vita {
             frame: 0,
             drawn: None,
             movies: HashMap::new(),
+            one_player: OnePlayer::default(),
+            closed_movies: Vec::new(),
             frames: HashMap::new(),
             opening: HashMap::new(),
             freed: Vec::new(),
