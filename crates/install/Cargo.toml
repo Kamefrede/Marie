@@ -15,6 +15,12 @@ res = { path = "../res" }
 scene = { path = "../scene" }
 sha2 = "0.10"
 texpresso = "2.0.2"
+title = { path = "../title" }
+trace = { path = "../trace" }
+vm = { path = "../vm" }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1.6", features = ["fs"] }
 
 [dev-dependencies]
 codec = { path = "../codec", features = ["mkv"] }

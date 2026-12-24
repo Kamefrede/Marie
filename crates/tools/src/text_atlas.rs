@@ -13,7 +13,7 @@ use scene::story::{
 };
 use scene::text::{Align, items};
 
-use crate::script_sweep::Shown;
+use install::walk::Shown;
 
 /// The entries the backlog holds.
 const WINDOW: usize = 32;
@@ -38,7 +38,7 @@ pub fn run(data_dir: &Path) -> Result<(), String> {
         Some(scene::text::picture(image.width, image.height, &rgba))
     });
     let mut fonts = Fonts::new(symbols, pictures).map_err(|error| error.to_string())?;
-    let [_, play] = crate::script_sweep::pages(&exec)?;
+    let [_, play] = install::walk::pages(&exec)?;
     let bakes = play
         .iter()
         .map(|shown| bakes(&mut fonts, &exec, shown))

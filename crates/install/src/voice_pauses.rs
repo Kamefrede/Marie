@@ -1,12 +1,14 @@
 //! The pauses auto mode leaves a split page's first screens in ([`engine::voice_pauses`]), found in the voices of the
 //! pages our own split cuts.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use engine::voice_pauses::{Cut, VoicePauses};
+use format::exec::Exec;
 use res::{Storage, Vfs};
+use scene::story::{Fonts, SHORT, Style, TALL};
 
 /// The rate the voices are decoded at to look for their pauses.
 const RATE: u32 = 48_000;
@@ -28,13 +30,79 @@ pub struct Found {
     pub pause_ms: Option<u32>,
 }
 
+/// The cuts our split makes in the pages of `exec` that one voice reads, each with its pause: a page whose frame the
+/// script walks do not tell is split in both boxes.
+///
+/// # Errors
+/// When the script, its font or a voice's file cannot be read or decoded.
+pub fn find(vfs: &Vfs<impl Storage>, exec: &Exec, threads: usize) -> Result<Vec<Found>, String> {
+    let read = |path: &str| {
+        let entry = vfs.lookup(path).ok_or_else(|| format!("{path}: missing"))?;
+        crate::read(vfs, entry)
+    };
+    let pictures = scene::text::pictures(|path| {
+        let mut rgba = Vec::new();
+        let image = codec::decode_png(&read(&format!("data/{path}")).ok()?, &mut rgba).ok()?;
+        Some(scene::text::picture(image.width, image.height, &rgba))
+    });
+    let mut fonts = Fonts::new(
+        std::sync::Arc::<[u8]>::from(read(scene::text::FONT)?),
+        pictures,
+    )
+    .map_err(|error| error.to_string())?;
+
+    let cuts = page_cuts(exec, &mut fonts)?;
+    in_voices(vfs, &cuts, threads)
+}
+
+/// Each page's voice and its cuts, by message.
+fn page_cuts(exec: &Exec, fonts: &mut Fonts) -> Result<BTreeMap<u32, (String, Vec<Cut>)>, String> {
+    let shown: BTreeSet<_> = crate::walk::pages(exec)?.into_iter().flatten().collect();
+    let mut frames: BTreeMap<u32, BTreeSet<String>> = BTreeMap::new();
+    for page in &shown {
+        if let &[message] = page.messages.as_slice() {
+            frames
+                .entry(message)
+                .or_default()
+                .extend(page.frame.clone());
+        }
+    }
+    let mut pages: BTreeMap<u32, (String, Vec<Cut>)> = BTreeMap::new();
+    for page in &shown {
+        let (&[message], [voice]) = (page.messages.as_slice(), page.voices.as_slice()) else {
+            continue;
+        };
+        let columns = if frames[&message].is_empty() {
+            vec![SHORT, TALL]
+        } else {
+            frames[&message]
+                .iter()
+                .map(|frame| engine::message_window::frame_column(frame))
+                .collect()
+        };
+        for column in columns {
+            let style = Style::new(page.font_size);
+            let cuts = engine::voice_pauses::cuts(exec, fonts, &[message], column, style);
+            if cuts.is_empty() {
+                continue;
+            }
+            let (_, known) = pages
+                .entry(message)
+                .or_insert_with(|| (voice.clone(), Vec::new()));
+            known.extend(cuts);
+        }
+    }
+    for (_, cuts) in pages.values_mut() {
+        cuts.sort_by_key(|cut| cut.record);
+        cuts.dedup_by_key(|cut| cut.record);
+    }
+    Ok(pages)
+}
+
 /// Looks for the pauses at the cuts of `pages`, each a message with its one voice's name, over `threads` threads.
 ///
 /// Ordered by message and cut. A voice whose file is missing is left out, as the game plays none.
-///
-/// # Errors
-/// When a voice's file cannot be read or decoded.
-pub fn find(
+fn in_voices(
     vfs: &Vfs<impl Storage>,
     pages: &BTreeMap<u32, (String, Vec<Cut>)>,
     threads: usize,

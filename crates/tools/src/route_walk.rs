@@ -223,7 +223,7 @@ pub fn choices(dir: &Path, start: &str) -> Result<(), String> {
     let archives = Archives::open(dir)?;
     let exec = archives.script()?;
     let global = start_global(start)?;
-    for label in crate::script_sweep::named_labels(&exec) {
+    for label in install::walk::named_labels(&exec) {
         if h_label(label) {
             continue;
         }

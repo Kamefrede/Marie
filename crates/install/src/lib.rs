@@ -10,7 +10,11 @@ pub mod game;
 pub mod level;
 pub mod movie;
 mod ogg_granules;
+mod run;
 pub mod voice_pauses;
+pub mod walk;
+
+pub use run::{Install, Left, Step, Written, open};
 
 use std::fmt::Write as _;
 use std::fs::{self, File};
@@ -156,6 +160,14 @@ fn open_inputs(steam_dir: &Path, data4: &Path) -> Result<Vec<File>, String> {
     }
     files.push(file);
     Ok(files)
+}
+
+/// Checks that `steam_dir` and `data4` hold the archives the install reads, in no time.
+///
+/// # Errors
+/// When an archive is missing or not the one its place needs, in words a player can act on.
+pub fn check_inputs(steam_dir: &Path, data4: &Path) -> Result<(), String> {
+    open_inputs(steam_dir, data4).map(drop)
 }
 
 /// The Steam edition's `data1`-`data3` from `steam_dir`, then the r18 `data4`, merged in that order.
@@ -539,31 +551,58 @@ pub fn estimate(
     Ok(bytes as u64)
 }
 
-/// The name of the scratch file [`reserve`] sizes.
-const SPACE_CHECK: &str = "space-check.partial";
+/// The most bytes one of [`reserve`]'s scratch files takes: a FAT32 card refuses a file of 4 GiB as if it were full.
+#[cfg(not(unix))]
+const SCRATCH_BYTES: u64 = 1 << 31;
 
-/// Checks that the disk holding `out` has `bytes` free before the first write, by sizing a scratch file to it and
-/// removing it.
-///
-/// On Windows, `File::set_len` sets the file's end, for which Microsoft's MS-FSA (`FileEndOfFileInformation`) reserves
-/// the clusters and requires `STATUS_DISK_FULL` when it cannot. On Linux and macOS it makes a sparse file and checks
-/// nothing; the full-disk message of the write that meets the end stands there.
+/// Has the disk set `bytes` aside in scratch files, then removes them. `File::set_len` sets a file's end, for which
+/// Microsoft's MS-FSA (`FileEndOfFileInformation`) reserves the clusters and requires `STATUS_DISK_FULL` when it
+/// cannot.
+#[cfg(not(unix))]
+fn has_room(out: &Path, bytes: u64) -> std::io::Result<bool> {
+    let mut scratch = Vec::new();
+    let mut left = bytes;
+    let sized = loop {
+        let path = out.join(format!("space-check-{}.partial", scratch.len()));
+        let file = File::create(&path);
+        scratch.push(path);
+        let part = left.min(SCRATCH_BYTES);
+        let sized = file.and_then(|file| file.set_len(part));
+        left -= part;
+        if sized.is_err() || left == 0 {
+            break sized;
+        }
+    };
+    for path in scratch {
+        drop(fs::remove_file(path));
+    }
+    match sized {
+        Err(error) if error.kind() == std::io::ErrorKind::StorageFull => Ok(false),
+        sized => sized.map(|()| true),
+    }
+}
+
+/// Asks the file system: a file sized there is sparse and reserves nothing.
+#[cfg(unix)]
+fn has_room(out: &Path, bytes: u64) -> std::io::Result<bool> {
+    let disk = rustix::fs::statvfs(out)?;
+    Ok(disk.f_bavail.saturating_mul(disk.f_frsize) >= bytes)
+}
+
+/// Checks that the disk holding `out` has `bytes` free before the first write.
 ///
 /// # Errors
 /// When the disk is too small (in words a player acts on) or the folder cannot be written.
 pub fn reserve(out: &Path, bytes: u64) -> Result<(), String> {
     fs::create_dir_all(out).map_err(|error| crate::io_error(out, &error))?;
-    let scratch = out.join(SPACE_CHECK);
-    let sized = File::create(&scratch).and_then(|file| file.set_len(bytes));
-    drop(fs::remove_file(&scratch));
-    match sized {
-        Err(error) if error.kind() == std::io::ErrorKind::StorageFull => Err(format!(
+    match has_room(out, bytes) {
+        Ok(false) => Err(format!(
             "The disk holding {} has too little free space: the install needs about {:.1} GB more. Free some space and run the install again.",
             out.display(),
             to_gb(bytes)
         )),
-        Err(error) => Err(crate::io_error(&scratch, &error)),
-        Ok(()) => Ok(()),
+        Err(error) => Err(crate::io_error(out, &error)),
+        Ok(true) => Ok(()),
     }
 }
 
@@ -595,26 +634,34 @@ pub fn begin(folder: &Path) -> Result<(), String> {
 ///
 /// # Errors
 /// When a file cannot be read or the manifest cannot be written.
-pub fn write_manifest(jobs: &[Job], movies: &[String], folder: &Path) -> Result<(), String> {
+pub fn write_manifest(
+    jobs: &[Job],
+    movies: &[String],
+    folder: &Path,
+    progress: impl Fn(Progress),
+) -> Result<(), String> {
     let install = folder.join(INSTALL);
     let packs = jobs.iter().map(|job| job.pack_path(&install));
     let movie_files = movies.iter().flat_map(|path| {
         ["mp4", "frames", "ogg"].map(|extension| install.join(path).with_extension(extension))
     });
-    let mut lines: Vec<(String, String)> = Vec::new();
-    for path in std::iter::once(folder.join(game::GAME))
+    let paths: Vec<PathBuf> = std::iter::once(folder.join(game::GAME))
         .chain(packs)
         .chain(movie_files)
-    {
-        let mut file = match File::open(&path) {
+        .collect();
+    let started = Instant::now();
+    let mut lines: Vec<(String, String)> = Vec::new();
+    for (done, path) in paths.iter().enumerate() {
+        progress(Progress::at(done, done, paths.len(), started.elapsed()));
+        let mut file = match File::open(path) {
             Ok(file) => file,
             // A movie has one or two of its three possible files.
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(crate::io_error(&path, &error)),
+            Err(error) => return Err(crate::io_error(path, &error)),
         };
         let mut hash = Sha256::new();
         let len =
-            std::io::copy(&mut file, &mut hash).map_err(|error| crate::io_error(&path, &error))?;
+            std::io::copy(&mut file, &mut hash).map_err(|error| crate::io_error(path, &error))?;
         let relative = path
             .strip_prefix(folder)
             .map_err(|error| error.to_string())?;
@@ -630,6 +677,12 @@ pub fn write_manifest(jobs: &[Job], movies: &[String], folder: &Path) -> Result<
         write!(line, "  {len}  {relative}").map_err(|error| error.to_string())?;
         lines.push((relative, line));
     }
+    progress(Progress::at(
+        paths.len(),
+        paths.len(),
+        paths.len(),
+        started.elapsed(),
+    ));
     lines.sort();
     let text: String = lines.into_iter().map(|(_, line)| line + "\n").collect();
     fs::create_dir_all(folder).map_err(|error| crate::io_error(folder, &error))?;
@@ -639,12 +692,11 @@ pub fn write_manifest(jobs: &[Job], movies: &[String], folder: &Path) -> Result<
     fs::rename(&partial, &manifest).map_err(|error| crate::io_error(&manifest, &error))
 }
 
-/// What the memory card must hold for `folder`, in words for the player: the bytes its manifest lists, the
-/// manifest's own included.
+/// The bytes the memory card must hold for `folder`: those its manifest lists, the manifest's own included.
 ///
 /// # Errors
 /// When the manifest cannot be read or a line is malformed.
-pub fn card_needs(folder: &Path) -> Result<String, String> {
+pub fn card_needs(folder: &Path) -> Result<u64, String> {
     let path = folder.join(MANIFEST);
     let manifest = fs::read_to_string(&path).map_err(|error| crate::io_error(&path, &error))?;
     let mut bytes = manifest.len() as u64;
@@ -656,11 +708,7 @@ pub fn card_needs(folder: &Path) -> Result<String, String> {
             .ok_or_else(|| format!("{}: malformed line {line}", path.display()))?;
         bytes += size;
     }
-    Ok(format!(
-        "The memory card needs {:.2} GB ({bytes} B) free: copy {} to ux0:data/marie/.",
-        to_gb(bytes),
-        folder.display()
-    ))
+    Ok(bytes)
 }
 
 #[cfg(test)]
@@ -827,7 +875,17 @@ mod tests {
         );
     }
 
-    /// The space check leaves nothing behind; on Linux the file is sparse, so only Windows can show the refusal.
+    #[test]
+    fn a_disk_too_small_is_refused_before_the_first_write() {
+        let out =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-scratch/install-full");
+        let _ = std::fs::remove_dir_all(&out);
+        let error = super::reserve(&out, 1 << 60).unwrap_err();
+        assert!(error.contains("has too little free space"), "{error}");
+        assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0);
+        std::fs::remove_dir_all(&out).unwrap();
+    }
+
     #[test]
     fn the_space_check_leaves_no_scratch_file() {
         let out =
@@ -863,7 +921,7 @@ mod tests {
             "data/m/short.webm".to_owned(),
         ];
         std::fs::write(folder.join(super::game::GAME), [5; 11]).unwrap();
-        super::write_manifest(&[job], &movies, &folder).unwrap();
+        super::write_manifest(&[job], &movies, &folder, |_| {}).unwrap();
         let manifest = std::fs::read_to_string(folder.join(super::MANIFEST)).unwrap();
         let listed: Vec<(&str, &str)> = manifest
             .lines()

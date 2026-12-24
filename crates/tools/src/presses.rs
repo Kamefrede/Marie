@@ -863,7 +863,7 @@ pub fn run(data_dir: &Path, seed: &str, runs: &str, out: &Path) -> Result<(), St
     let started = Instant::now();
     let archives = Archives::open(data_dir)?;
     let exec = archives.script()?;
-    let labels = crate::script_sweep::named_labels(&exec);
+    let labels = install::walk::named_labels(&exec);
     panic::set_hook(Box::new(|_| {}));
     let workers = thread::available_parallelism().map_or(4, std::num::NonZero::get);
     let choice = reaching_a_choice(&exec, &archives, &labels, workers);

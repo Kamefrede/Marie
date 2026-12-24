@@ -5,7 +5,7 @@
 //! Two walks. The label walk starts at every named label with every global at 0 and runs until the code crosses into
 //! another named label, so each label's own code runs from its own start. The play walk starts where the title's
 //! Prologue and New Game start (`f` 0 and 1) and follows the script across labels with its variables as they evolve,
-//! up to [`PLAY_PASSES`] scenario ends; a label it already passed in the same pass ends that branch. Both walks take
+//! up to `install::walk::PLAY_PASSES` scenario ends; a label it already passed in the same pass ends that branch. Both walks take
 //! every enabled option at each choice; waits end at once. Branches on anything but a choice follow the values the run
 //! holds, so the play walk's set is what a player reaches by choices alone: a lower bound of what play reaches.
 //! A `<char pl>` that, as the commands leave the screen, places a character where another stands counts as kind `screen`,
@@ -18,22 +18,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::hash::{Hash as _, Hasher as _};
 use std::path::Path;
 
 use format::exec::Exec;
+use install::walk::{Cuts, Walk, Walks, Watch, named_labels};
 use natives::{Natives, Wait};
 use trace::{Event, Sink};
-use vm::{Stop, Vm};
-
-/// Instructions one branch may run before it is cut and counted as cut.
-const BRANCH_STEPS: u64 = 20_000_000;
-/// Branches one start may fork into before further forks are dropped and counted.
-const START_BRANCHES: usize = 100_000;
-/// Distinct variable states the play walk enters one label with; a label entered with more is cut there.
-const LABEL_STATES: usize = 64;
-/// Scenario ends the play walk goes back to the title from.
-const PLAY_PASSES: u32 = 8;
 
 /// `(kind, name)` of a gap.
 type Gap = (String, String);
@@ -213,52 +203,10 @@ impl EffectClock {
     }
 }
 
-/// A page of the message window as the script shows it.
-#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Shown {
-    pub messages: Vec<u32>,
-    /// The window's frame, `None` in the label walk until the label sets one.
-    pub frame: Option<String>,
-    /// Message 105's font size and message 173's flags, as the script last set them.
-    pub font_size: Option<u32>,
-    pub flags: u8,
-    pub speaker: Option<String>,
-    /// The voices the script plays on it.
-    pub voices: Vec<String>,
-}
-
-impl Shown {
-    /// Takes `command` in, and returns the page that a `_ms_clear` ends.
-    fn take(&mut self, command: &natives::Command) -> Option<Self> {
-        match command {
-            natives::Command::Message(index) => self.messages.push(*index),
-            natives::Command::Voice { name } => self.voices.push(name.clone()),
-            natives::Command::Speaker { name } => self.speaker = Some(name.clone()),
-            natives::Command::FontSize { size } => self.font_size = *size,
-            natives::Command::MessageAlign { flags } => self.flags = *flags,
-            natives::Command::MessageFrame { src: Some(src), .. } => {
-                self.frame = Some(src.clone());
-            }
-            natives::Command::MessageClear => {
-                let page = self.clone();
-                self.messages.clear();
-                self.speaker = None;
-                self.voices.clear();
-                return (!page.messages.is_empty()).then_some(page);
-            }
-            _ => {}
-        }
-        None
-    }
-}
-
 #[derive(Default)]
 struct Tally {
-    pages: BTreeSet<Shown>,
     /// The label the branch is in now.
     label: String,
-    /// Set by a label event; the walk reads and clears it after each instruction.
-    entered: Option<String>,
     /// Gap -> label -> count.
     gaps: BTreeMap<Gap, BTreeMap<String, u64>>,
     /// Each file a command names, by label.
@@ -398,10 +346,7 @@ const fn rare_kind(command: &natives::Command) -> Option<usize> {
 impl Sink for Tally {
     fn event(&mut self, event: &Event<'_>) {
         match event {
-            Event::Label { name } => {
-                (*name).clone_into(&mut self.label);
-                self.entered = Some((*name).to_owned());
-            }
+            Event::Label { name } => (*name).clone_into(&mut self.label),
             Event::Unknown { kind, name } => {
                 *self
                     .gaps
@@ -430,45 +375,31 @@ impl Sink for Tally {
     }
 }
 
-#[derive(Default)]
-struct Cuts {
-    steps: u32,
-    forks: u32,
-    errors: BTreeMap<String, u32>,
-    /// Why branches ended, by reason.
-    ends: BTreeMap<String, u32>,
-}
+impl Watch for Tally {
+    type Branch = EffectClock;
 
-/// What one instruction left the branch with.
-enum Next {
-    Go,
-    Fork(Vec<u32>),
-    ScenarioEnd,
-    Done(String),
-}
+    fn starts(&mut self, label: &str) {
+        label.clone_into(&mut self.label);
+        self.waits = 0;
+    }
 
-fn step(
-    vm: &mut Vm<'_>,
-    natives: &mut Natives<'_>,
-    clock: &mut EffectClock,
-    page: &mut Shown,
-    tally: &mut Tally,
-    cuts: &mut Cuts,
-) -> Next {
-    let stop = vm.run(natives, tally, 1);
-    for command in natives.commands.drain(..) {
-        tally.pages.extend(page.take(&command));
-        tally.rare_command(&command);
-        tally.shake(&command);
-        tally.ask(&command);
+    fn command(
+        &mut self,
+        clock: &mut EffectClock,
+        natives: &Natives<'_>,
+        command: &natives::Command,
+    ) {
+        self.rare_command(command);
+        self.shake(command);
+        self.ask(command);
         if let natives::Command::Char {
             name,
             place: Some(x),
             ..
-        } = &command
+        } = command
             && natives.standing.other_at(name, *x).is_some()
         {
-            tally.event(&Event::Unknown {
+            self.event(&Event::Unknown {
                 kind: "screen",
                 name: "char into a slot another character stands in",
             });
@@ -479,286 +410,43 @@ fn step(
             src: None,
             position: Some([x, _]),
             ..
-        } = &command
+        } = command
             && parent == "chara"
             && natives.standing.x_of(id).is_some()
             && natives::slot_depth(*x).is_none()
         {
-            tally.event(&Event::Unknown {
+            self.event(&Event::Unknown {
                 kind: "screen",
                 name: "chara layer moves a character to no slot",
             });
         }
-        clock.stand_change(&command);
-        natives.standing.take(&command);
-        if let Some(start) = clock.track(&command) {
-            tally.track(&start);
+        clock.stand_change(command);
+        if let Some(start) = clock.track(command) {
+            self.track(&start);
         }
-        let Some(since) = clock.take(&command) else {
-            continue;
+        let Some(since) = clock.take(command) else {
+            return;
         };
-        tally.asides += 1;
+        self.asides += 1;
         if since[0] < BREAK_MS {
-            tally.closest = Some(tally.closest.unwrap_or(u64::MAX).min(since[0]));
+            self.closest = Some(self.closest.unwrap_or(u64::MAX).min(since[0]));
         }
         let crowds = since.map(|ms| u64::from(ms < EFFECT_CUT_MS));
         if crowds.contains(&1) {
-            let counts = tally.crowded.entry(tally.label.clone()).or_default();
+            let counts = self.crowded.entry(self.label.clone()).or_default();
             counts[0] += crowds[0];
             counts[1] += crowds[1];
         }
     }
-    if let Ok(Stop::Wait(wait)) = &stop {
+
+    fn wait(&mut self, clock: &mut EffectClock, wait: &Wait) {
         let stands = clock.wait(wait);
         match wait {
-            Wait::Key => tally.key_wait(stands),
-            Wait::Layers | Wait::Layer { .. } => tally.rare(0),
+            Wait::Key => self.key_wait(stands),
+            Wait::Layers | Wait::Layer { .. } => self.rare(0),
             _ => {}
         }
     }
-    match stop {
-        Ok(
-            Stop::Budget
-            | Stop::Wait(
-                Wait::Key
-                | Wait::Time(_)
-                | Wait::Transition
-                | Wait::Layers
-                | Wait::Layer { .. }
-                | Wait::TitlePoint
-                | Wait::Effect,
-            ),
-        ) => Next::Go,
-        Ok(Stop::Wait(Wait::Movie)) => {
-            natives.end_movie(tally);
-            Next::Go
-        }
-        Ok(Stop::Wait(Wait::Unanswered)) => {
-            Next::Fork(natives.unanswered.clone().unwrap_or_default())
-        }
-        Ok(Stop::Wait(Wait::ScenarioEnd)) => Next::ScenarioEnd,
-        Ok(Stop::Wait(Wait::Dialog(id))) => Next::Done(format!("dialog {id}")),
-        Ok(Stop::End) => Next::Done("end".to_owned()),
-        Err(error) => {
-            let kind = format!("{error:?}");
-            let kind = kind
-                .split_once(' ')
-                .map_or(kind.as_str(), |(head, _)| head)
-                .to_owned();
-            *cuts.errors.entry(kind.clone()).or_default() += 1;
-            Next::Done(kind)
-        }
-    }
-}
-
-struct Branch<'a> {
-    vm: Vm<'a>,
-    natives: Natives<'a>,
-    label: String,
-    pass: u32,
-    clock: EffectClock,
-    page: Shown,
-}
-
-fn forks<'a>(branch: &Branch<'a>, picks: &[u32], tally: &mut Tally) -> Vec<Branch<'a>> {
-    picks
-        .iter()
-        .filter_map(|&picked| {
-            let mut natives = branch.natives.clone();
-            let mut vm = branch.vm.clone();
-            let value = natives.answer(picked, tally).ok()?;
-            vm.set_result(value).ok()?;
-            Some(Branch {
-                vm,
-                natives,
-                label: branch.label.clone(),
-                pass: branch.pass,
-                clock: branch.clock.clone(),
-                page: branch.page.clone(),
-            })
-        })
-        .collect()
-}
-
-/// Runs `first` and its forks; `cross` says whether entering a label ends the branch.
-fn walk<'a>(
-    first: Branch<'a>,
-    exec: &'a Exec,
-    tally: &mut Tally,
-    cuts: &mut Cuts,
-    mut cross: impl FnMut(&Branch<'a>, &str) -> bool,
-) {
-    let mut queue = vec![first];
-    let mut made = 1;
-    while let Some(mut branch) = queue.pop() {
-        tally.label.clone_from(&branch.label);
-        tally.waits = 0;
-        let mut steps = 0;
-        loop {
-            if steps >= BRANCH_STEPS {
-                cuts.steps += 1;
-                break;
-            }
-            steps += 1;
-            let next = step(
-                &mut branch.vm,
-                &mut branch.natives,
-                &mut branch.clock,
-                &mut branch.page,
-                tally,
-                cuts,
-            );
-            if let Some(label) = tally.entered.take() {
-                if label != branch.label && cross(&branch, &label) {
-                    *cuts.ends.entry("crossed".to_owned()).or_default() += 1;
-                    break;
-                }
-                branch.label = label;
-            }
-            match next {
-                Next::Go => {}
-                Next::Fork(picks) => {
-                    let mut new = forks(&branch, &picks, tally);
-                    let room = START_BRANCHES.saturating_sub(made);
-                    if new.len() > room {
-                        cuts.forks += u32::try_from(new.len() - room).unwrap_or(u32::MAX);
-                        new.truncate(room);
-                    }
-                    made += new.len();
-                    queue.extend(new);
-                    break;
-                }
-                Next::ScenarioEnd if replay(&mut branch, exec).is_some() => {
-                    tally.label.clone_from(&branch.label);
-                }
-                Next::ScenarioEnd => {
-                    *cuts
-                        .ends
-                        .entry(format!("scenario end pass {}", branch.pass))
-                        .or_default() += 1;
-                    break;
-                }
-                Next::Done(reason) => {
-                    *cuts
-                        .ends
-                        .entry(format!("{reason} in {}", branch.label))
-                        .or_default() += 1;
-                    break;
-                }
-            }
-        }
-    }
-}
-
-/// After a scenario end in the play walk (pass 1 and up), starts New Game again on the variables the run left. The
-/// label walk (pass 0) ends there.
-fn replay(branch: &mut Branch<'_>, exec: &Exec) -> Option<()> {
-    if branch.pass == 0 || branch.pass >= PLAY_PASSES {
-        return None;
-    }
-    engine::play(&mut branch.vm, exec, title::SCENARIO, 1).ok()?;
-    branch.pass += 1;
-    title::SCENARIO.clone_into(&mut branch.label);
-    branch.page = played();
-    Some(())
-}
-
-/// The window as the title leaves it: the engine's `clear` ends on the default frame.
-fn played() -> Shown {
-    Shown {
-        frame: Some(engine::message_window::DEFAULT_FRAME.to_owned()),
-        ..Shown::default()
-    }
-}
-
-/// Variable memory as a key: a label entered again with the same variables runs the same way.
-fn memory_hash(vm: &Vm<'_>) -> u64 {
-    let mut hasher = std::hash::DefaultHasher::new();
-    vm.state().memory.hash(&mut hasher);
-    hasher.finish()
-}
-
-pub fn named_labels(exec: &Exec) -> Vec<&str> {
-    exec.labels
-        .iter()
-        .map(|label| label.name.as_str())
-        .filter(|name| !name.starts_with('$') && exec.function(name).is_none())
-        .collect()
-}
-
-/// What the label walk and the play walk saw.
-struct Walks {
-    all: Tally,
-    label_cuts: Cuts,
-    play: Tally,
-    play_cuts: Cuts,
-    /// Label -> the variable states the play walk entered it with.
-    reached: BTreeMap<String, BTreeSet<u64>>,
-}
-
-fn walks(exec: &Exec, labels: &[&str]) -> Result<Walks, String> {
-    let mut all = Tally::default();
-    let mut label_cuts = Cuts::default();
-    for &label in labels {
-        let mut vm = Vm::new(exec);
-        vm.start_label(label).map_err(|error| error.to_string())?;
-        let first = Branch {
-            vm,
-            natives: Natives::new(exec, Vec::new()),
-            label: label.to_owned(),
-            pass: 0,
-            clock: EffectClock::default(),
-            page: Shown::default(),
-        };
-        walk(first, exec, &mut all, &mut label_cuts, |_, _| true);
-    }
-
-    let mut play = Tally::default();
-    let mut play_cuts = Cuts::default();
-    let mut reached: BTreeMap<String, BTreeSet<u64>> = BTreeMap::new();
-    let mut capped = 0u32;
-    for f in [0, 1] {
-        let mut vm = Vm::new(exec);
-        engine::play(&mut vm, exec, title::SCENARIO, f)?;
-        let first = Branch {
-            vm,
-            natives: Natives::new(exec, Vec::new()),
-            label: title::SCENARIO.to_owned(),
-            pass: 1,
-            clock: EffectClock::default(),
-            page: played(),
-        };
-        walk(first, exec, &mut play, &mut play_cuts, |branch, label| {
-            let states = reached.entry(label.to_owned()).or_default();
-            let hash = memory_hash(&branch.vm);
-            if states.contains(&hash) {
-                return true;
-            }
-            if states.len() >= LABEL_STATES {
-                capped += 1;
-                return true;
-            }
-            states.insert(hash);
-            false
-        });
-    }
-    reached.entry(title::SCENARIO.to_owned()).or_default();
-    play_cuts
-        .ends
-        .insert("capped at the state limit".to_owned(), capped);
-    Ok(Walks {
-        all,
-        label_cuts,
-        play,
-        play_cuts,
-        reached,
-    })
-}
-
-/// Every page the walks saw, the label walk's first, then the play walk's.
-pub fn pages(exec: &Exec) -> Result<[BTreeSet<Shown>; 2], String> {
-    let walks = walks(exec, &named_labels(exec))?;
-    Ok([walks.all.pages, walks.play.pages])
 }
 
 pub fn run(data_dir: &Path, out: &Path) -> Result<(), String> {
@@ -767,12 +455,19 @@ pub fn run(data_dir: &Path, out: &Path) -> Result<(), String> {
     let labels = named_labels(&exec);
 
     let Walks {
-        all,
-        label_cuts,
-        play,
-        play_cuts,
+        labels:
+            Walk {
+                watch: all,
+                cuts: label_cuts,
+                ..
+            },
+        play: Walk {
+            watch: play,
+            cuts: play_cuts,
+            ..
+        },
         reached,
-    } = walks(&exec, &labels)?;
+    } = install::walk::walks::<Tally>(&exec)?;
     let reached_labels: BTreeSet<&str> = reached.keys().map(String::as_str).collect();
 
     let mut report = render(

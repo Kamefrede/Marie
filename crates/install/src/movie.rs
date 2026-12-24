@@ -60,6 +60,14 @@ pub struct Encoder {
 }
 
 impl Encoder {
+    /// Whether both programs start and this `FFmpeg` can encode the Vita's H.264.
+    #[must_use]
+    pub fn works(&self) -> bool {
+        let encoders = self.ffmpeg(&["-encoders"]);
+        encoders.is_ok_and(|list| String::from_utf8_lossy(&list).contains("libx264"))
+            && run_quietly(&self.ffprobe, &["-version"]).is_ok()
+    }
+
     /// Runs ffmpeg quietly, overwriting outputs, and returns its standard output.
     ///
     /// # Errors

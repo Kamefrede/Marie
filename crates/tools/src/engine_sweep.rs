@@ -1156,7 +1156,7 @@ pub fn run(data_dir: &Path, out: &Path) -> Result<(), String> {
     let started = Instant::now();
     let archives = Archives::open(data_dir)?;
     let exec = archives.script()?;
-    let labels = crate::script_sweep::named_labels(&exec);
+    let labels = install::walk::named_labels(&exec);
     panic::set_hook(Box::new(|_| {}));
     let next = AtomicUsize::new(0);
     let done = Mutex::new(BTreeMap::new());

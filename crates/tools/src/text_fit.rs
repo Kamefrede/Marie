@@ -19,7 +19,7 @@ use glyph::raster::Bitmap;
 use scene::story::{Column, Cut, Fonts, Key, Page, Placed, SHORT, Screen, Source, Style, TALL};
 use scene::text::{Align, Item, voiced_items};
 
-use crate::script_sweep::Shown;
+use install::walk::Shown;
 
 /// A box in display pixels: left, top, right, bottom.
 type Rect = [f32; 4];
@@ -550,7 +550,7 @@ pub fn run(data_dir: &Path, options: &[String]) -> Result<(), String> {
     let fonts = fresh()?;
     let mut check = Check::new(fonts, options)?;
 
-    let [all, play] = crate::script_sweep::pages(&exec)?;
+    let [all, play] = install::walk::pages(&exec)?;
     let mut frames: BTreeMap<&[u32], BTreeSet<&str>> = BTreeMap::new();
     for page in all.iter().chain(&play) {
         let known = frames.entry(&page.messages).or_default();

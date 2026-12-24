@@ -80,101 +80,71 @@ fn show(progress: install::Progress) {
 /// Writes into `folder` the folder the player copies to the Vita: `game.dat`, and the packs and movies under `install/`.
 pub fn run(steam_dir: &Path, data4: &Path, folder: &Path, options: &Options) -> Result<(), String> {
     let started = Instant::now();
-    let vfs = install::mount(steam_dir, data4)?;
     let out = &folder.join(install::INSTALL);
     let threads = std::thread::available_parallelism().map_or(1, usize::from);
-    let script = install::script(&vfs)?;
-    let pauses = crate::voice_pauses::file(&vfs, &script, threads)?;
-    let own = vec![(install::EXEC, script.to_bytes()?), pauses];
-    let game = install::game::Layout::of(vfs.index().iter(), own)?;
     let encoder = Encoder {
         ffmpeg: "ffmpeg".into(),
         ffprobe: "ffprobe".into(),
     };
     if options.list_movies {
-        return movie::list_movies(
-            &encoder,
-            &vfs,
-            &movie::movie_paths(&vfs, &options.pictures)?,
-            out,
-        );
+        let vfs = install::mount(steam_dir, data4)?;
+        let paths = movie::movie_paths(&vfs, &options.pictures)?;
+        return movie::list_movies(&encoder, &vfs, &paths, out);
     }
-    let mut jobs = install::jobs(&vfs, options.stride, &options.pictures)?;
-    let blurred = install::blur::blurred_jobs(&vfs, &options.pictures)?;
-    println!("{} blurred pictures", blurred.len());
-    jobs.extend(blurred);
+    let install = install::open(steam_dir, data4, options.stride, &options.pictures, threads)?;
     println!(
-        "mounted, {} pack jobs, {threads} threads, {:.1} s",
-        jobs.len(),
+        "opened, {} pack jobs, {threads} threads, {:.1} s",
+        install.pictures.len(),
         started.elapsed().as_secs_f64()
     );
-    let movie_paths = movie::movie_paths(&vfs, &options.pictures)?;
     if options.estimate {
-        let packs = install::estimate(&vfs, &jobs, &[], out)?;
-        let movies = install::estimate(&vfs, &[], &movie_paths, out)?;
-        let game_bytes = if game.is_written(folder) {
-            0
-        } else {
-            game.bytes()
-        };
+        let left = install.left(folder)?;
         println!(
-            "estimate: {} {game_bytes} B, packs {packs} B, movies {movies} B",
-            install::game::GAME
+            "estimate: {} {} B, packs {} B, movies {} B",
+            install::game::GAME,
+            left.game,
+            left.pictures,
+            left.movies
         );
         return Ok(());
     }
     let started = Instant::now();
-    let summary = if options.check {
-        install::check(&vfs, &jobs, out, threads, show)
-    } else {
-        install::begin(folder)?;
-        let game_bytes = if game.is_written(folder) {
-            0
+    if options.check {
+        let summary = install::check(&install.vfs, &install.pictures, out, threads, show);
+        report("checked", &summary, started);
+        for failure in &summary.failed {
+            eprintln!("{failure}");
+        }
+        return if summary.failed.is_empty() {
+            Ok(())
         } else {
-            game.bytes()
+            Err(format!("{} packs failed", summary.failed.len()))
         };
-        let bytes = install::estimate(&vfs, &jobs, &movie_paths, out)? + game_bytes;
-        install::reserve(folder, bytes)?;
-        let written = game.write(&vfs, folder, show)?;
-        println!(
-            "{}: {} B, {}",
-            install::game::GAME,
-            game.bytes(),
-            if written {
-                "written"
-            } else {
-                "kept as present"
-            }
-        );
-        install::convert(&vfs, &jobs, out, threads, show)
-    };
+    }
+    let written = install.write(folder, &encoder, threads, |_, progress| show(progress))?;
     println!(
-        "{}: {} packs ({} tiles), {} skipped as present, {} failed, {:.1} s",
-        if options.check {
-            "checked"
+        "{}: {} B, {}",
+        install::game::GAME,
+        install.game.bytes(),
+        if written.game {
+            "written"
         } else {
-            "converted"
-        },
+            "kept as present"
+        }
+    );
+    report("converted", &written.pictures, started);
+    println!("{}", written.movies);
+    println!("the folder holds {} B", written.card_bytes);
+    Ok(())
+}
+
+fn report(did: &str, summary: &install::Summary, started: Instant) {
+    println!(
+        "{did}: {} packs ({} tiles), {} skipped as present, {} failed, {:.1} s",
         summary.done,
         summary.tiles,
         summary.skipped,
         summary.failed.len(),
         started.elapsed().as_secs_f64()
     );
-    let movies = movie::movies(&encoder, &vfs, &movie_paths, out, show)?;
-    for failure in &summary.failed {
-        eprintln!("{failure}");
-    }
-    if !summary.failed.is_empty() {
-        return Err(format!(
-            "{} packs failed; no manifest written",
-            summary.failed.len()
-        ));
-    }
-    println!("{movies}");
-    if !options.check {
-        install::write_manifest(&jobs, &movie_paths, folder)?;
-        println!("{}", install::card_needs(folder)?);
-    }
-    Ok(())
 }
