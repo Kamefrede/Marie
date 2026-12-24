@@ -221,8 +221,7 @@ fn open_title(vm: &mut Vm<'_>, exec: &Exec) -> Result<Option<String>, String> {
 pub fn run(data_dir: &Path, out: &Path, max_frames: u64, inputs: &Path) -> Result<(), String> {
     let picks = read_picks(inputs)?;
     let archives = crate::archives::Archives::open(data_dir)?;
-    let exec =
-        Exec::parse(&archives.read("data/system/exec.dat")?).map_err(|error| error.to_string())?;
+    let exec = archives.script()?;
     let file = File::create(out).map_err(|error| format!("{}: {error}", out.display()))?;
     let mounted = archives.mounted.join(",");
     let data_len = exec.data.len().to_string();

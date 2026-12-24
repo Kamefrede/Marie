@@ -10,7 +10,6 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use engine::Engine;
-use format::exec::Exec;
 use gfx::TextureId;
 use trace::{Event, Sink};
 
@@ -86,8 +85,7 @@ pub fn run(dir: &Path, pages: &str, start: Option<&str>) -> Result<(), String> {
         .map_err(|_| format!("bad page count {pages}"))?;
     let start = start.unwrap_or("r_1");
     let archives = Archives::open(dir)?;
-    let exec =
-        Exec::parse(&archives.read("data/system/exec.dat")?).map_err(|error| error.to_string())?;
+    let exec = archives.script()?;
     let translation = archives.read(engine::translation::PATH).unwrap_or_default();
     let mut store = saves::slot::Memory::default();
     let mut pictures = Measure::new(&archives);

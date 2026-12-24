@@ -82,7 +82,7 @@ pub fn run(steam_dir: &Path, data4: &Path, folder: &Path, options: &Options) -> 
     let started = Instant::now();
     let vfs = install::mount(steam_dir, data4)?;
     let out = &folder.join(install::INSTALL);
-    let game = install::game::Layout::of(vfs.index().iter())?;
+    let game = install::game::Layout::of(vfs.index().iter(), &install::script(&vfs)?)?;
     let encoder = Encoder {
         ffmpeg: "ffmpeg".into(),
         ffprobe: "ffprobe".into(),

@@ -4,7 +4,8 @@ use std::fs::File;
 use std::path::Path;
 
 use format::cfi::RotateKey;
-use format::libp::{Header, IndexBuilder, MergedIndex};
+use format::exec::Exec;
+use res::{Source as _, Storage, Vfs};
 
 /// Dies irae's archives with their rotate keys: `data1`-`data3` are Amantes amentes, `data4` Acta est Fabula.
 const ARCHIVES: [(&str, RotateKey); 4] = [
@@ -14,9 +15,17 @@ const ARCHIVES: [(&str, RotateKey); 4] = [
     ("data4.dat", RotateKey::ACTA_EST_FABULA),
 ];
 
+struct Files(Vec<File>);
+
+impl Storage for Files {
+    fn read_at(&self, archive: u8, offset: u64, buf: &mut [u8]) -> Result<(), String> {
+        res::file::read_exact_at(&self.0[usize::from(archive)], buf, offset)
+            .map_err(|error| format!("archive {archive} at {offset}: {error}"))
+    }
+}
+
 pub struct Archives {
-    files: Vec<(File, RotateKey)>,
-    index: MergedIndex,
+    vfs: Vfs<Files>,
     /// The archive names found and mounted, in mount order.
     pub mounted: Vec<&'static str>,
 }
@@ -24,83 +33,64 @@ pub struct Archives {
 impl Archives {
     /// Mounts every Dies irae archive present in `dir`, skipping absent ones.
     pub fn open(dir: &Path) -> Result<Self, String> {
-        let mut builder = IndexBuilder::new();
         let mut files = Vec::new();
+        let mut keys = Vec::new();
         let mut mounted = Vec::new();
         for (name, key) in ARCHIVES {
-            let path = dir.join(name);
-            let Ok(file) = File::open(&path) else {
+            let Ok(file) = File::open(dir.join(name)) else {
                 continue;
             };
-            let mut first = [0u8; Header::LEN];
-            res::file::read_exact_at(&file, &mut first, 0)
-                .map_err(|error| format!("{}: {error}", path.display()))?;
-            key.decrypt(0, &mut first);
-            let header =
-                Header::parse(&first).map_err(|error| format!("{}: {error}", path.display()))?;
-            let len =
-                usize::try_from(header.index_read_len()).map_err(|error| error.to_string())?;
-            let mut index = vec![0; len];
-            res::file::read_exact_at(&file, &mut index, 0)
-                .map_err(|error| format!("{}: {error}", path.display()))?;
-            key.decrypt(0, &mut index);
-            builder
-                .mount(&index)
-                .map_err(|error| format!("{}: {error}", path.display()))?;
-            files.push((file, key));
+            files.push(file);
+            keys.push(key);
             mounted.push(name);
         }
         if files.is_empty() {
             return Err(format!("no data1.dat..data4.dat in {}", dir.display()));
         }
-        Ok(Self {
-            files,
-            index: builder.finish(),
-            mounted,
-        })
+        let vfs = Vfs::mount(Files(files), keys)
+            .map_err(|error| format!("{}: {error}", dir.display()))?;
+        Ok(Self { vfs, mounted })
+    }
+
+    /// The script the game plays, the Amantes amentes scenes spliced in when `data3` is there too.
+    pub fn script(&self) -> Result<Exec, String> {
+        install::script(&self.vfs)
     }
 
     /// Every path in the merged index.
     pub fn paths(&self) -> impl Iterator<Item = &str> {
-        self.index.iter().map(|(path, _)| path)
+        self.vfs.index().iter().map(|(path, _)| path)
     }
 
     /// Whether the merged index holds `path`.
     pub fn exists(&self, path: &str) -> bool {
-        self.index.lookup(path).is_some()
+        self.vfs.lookup(path).is_some()
     }
 
     /// The first `len` bytes of `path`, or all of it when shorter.
     pub fn read_head(&self, path: &str, len: usize) -> Result<Vec<u8>, String> {
         let entry = self
-            .index
+            .vfs
             .lookup(path)
             .ok_or_else(|| format!("{path} is not in the archives"))?;
-        let (file, key) = &self.files[usize::from(entry.archive)];
-        let head = u64::try_from(len)
-            .map_err(|error| error.to_string())?
-            .next_multiple_of(format::cfi::BLOCK as u64)
-            .min(entry.read_len());
-        let mut bytes = vec![0; usize::try_from(head).map_err(|error| error.to_string())?];
-        res::file::read_exact_at(file, &mut bytes, entry.offset)
+        let whole = usize::try_from(entry.read_len()).map_err(|error| error.to_string())?;
+        let head = len.next_multiple_of(format::cfi::BLOCK).min(whole);
+        let mut bytes = self
+            .vfs
+            .read(entry, 0, head)
             .map_err(|error| format!("{path}: {error}"))?;
-        key.decrypt(entry.offset, &mut bytes);
-        bytes.truncate(len.min(entry.size as usize));
+        bytes.truncate(len);
         Ok(bytes)
     }
 
     pub fn read(&self, path: &str) -> Result<Vec<u8>, String> {
         let entry = self
-            .index
+            .vfs
             .lookup(path)
             .ok_or_else(|| format!("{path} is not in the archives"))?;
-        let (file, key) = &self.files[usize::from(entry.archive)];
-        let mut bytes =
-            vec![0; usize::try_from(entry.read_len()).map_err(|error| error.to_string())?];
-        res::file::read_exact_at(file, &mut bytes, entry.offset)
-            .map_err(|error| format!("{path}: {error}"))?;
-        key.decrypt(entry.offset, &mut bytes);
-        bytes.truncate(entry.size as usize);
-        Ok(bytes)
+        let len = usize::try_from(entry.read_len()).map_err(|error| error.to_string())?;
+        self.vfs
+            .read(entry, 0, len)
+            .map_err(|error| format!("{path}: {error}"))
     }
 }

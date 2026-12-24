@@ -759,8 +759,7 @@ pub fn pages(exec: &Exec) -> Result<[BTreeSet<Shown>; 2], String> {
 
 pub fn run(data_dir: &Path, out: &Path) -> Result<(), String> {
     let archives = crate::archives::Archives::open(data_dir)?;
-    let exec =
-        Exec::parse(&archives.read("data/system/exec.dat")?).map_err(|error| error.to_string())?;
+    let exec = archives.script()?;
     let labels = named_labels(&exec);
 
     let Walks {

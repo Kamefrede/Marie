@@ -174,8 +174,7 @@ fn set_globals(globals: &[(String, Vec<u8>)]) -> String {
 
 pub fn run(dir: &Path, start: &str, picks: &str, labels: &[String]) -> Result<(), String> {
     let archives = Archives::open(dir)?;
-    let exec =
-        Exec::parse(&archives.read("data/system/exec.dat")?).map_err(|error| error.to_string())?;
+    let exec = archives.script()?;
     let global = start_global(start)?;
     let picks = if picks == "-" {
         Vec::new()
@@ -222,8 +221,7 @@ const LABEL_FORKS: usize = 32;
 /// label, and each choice's enabled options are each taken once, the choices before it taking their first.
 pub fn choices(dir: &Path, start: &str) -> Result<(), String> {
     let archives = Archives::open(dir)?;
-    let exec =
-        Exec::parse(&archives.read("data/system/exec.dat")?).map_err(|error| error.to_string())?;
+    let exec = archives.script()?;
     let global = start_global(start)?;
     for label in crate::script_sweep::named_labels(&exec) {
         if h_label(label) {

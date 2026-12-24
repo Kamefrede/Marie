@@ -10,6 +10,7 @@ use std::io::{BufWriter, Write as _};
 use std::path::Path;
 use std::time::Instant;
 
+use format::exec::Exec;
 use format::libp::{Entry, Header};
 use res::{Source, Storage, Vfs};
 use sha2::{Digest, Sha256};
@@ -58,10 +59,19 @@ pub fn kept(path: &str) -> Kept {
     }
 }
 
-/// One file of `game.dat`: its path, where its bytes come from (`None` for [`SOURCE`]), its size and its offset.
+/// Where a file's bytes come from.
+enum From {
+    Archives(Entry),
+    /// The spliced script, in place of the archives' own.
+    Script(Vec<u8>),
+    /// [`SOURCE`]'s hash.
+    Source,
+}
+
+/// One file of `game.dat`: its path, where its bytes come from, its size and its offset.
 struct Placed {
     path: String,
-    from: Option<Entry>,
+    from: From,
     size: u32,
     offset: u64,
 }
@@ -91,11 +101,16 @@ fn record(name: &str) -> Result<[u8; RECORD], String> {
 }
 
 impl Layout {
-    /// `game.dat` for `index`, the merged index's files in path order.
+    /// `game.dat` for `index`, the merged index's files in path order, with `script` ([`crate::script`]) as its
+    /// [`crate::EXEC`].
     ///
     /// # Errors
     /// When a path's folder or name does not fit an index record, or the archive passes what LIBP addresses.
-    pub fn of<'a>(index: impl IntoIterator<Item = (&'a str, Entry)>) -> Result<Self, String> {
+    pub fn of<'a>(
+        index: impl IntoIterator<Item = (&'a str, Entry)>,
+        script: &Exec,
+    ) -> Result<Self, String> {
+        let mut script = Some(script.to_bytes()?);
         let mut source = Sha256::new();
         let mut files = Vec::new();
         for (path, entry) in index {
@@ -103,6 +118,18 @@ impl Layout {
                 "{path}\0{}\0{}\0{}\n",
                 entry.archive, entry.offset, entry.size
             ));
+            if path == crate::EXEC
+                && let Some(script) = script.take()
+            {
+                source.update(Sha256::digest(&script));
+                files.push(Placed {
+                    path: path.to_owned(),
+                    size: u32::try_from(script.len()).map_err(|_| "script too large")?,
+                    from: From::Script(script),
+                    offset: 0,
+                });
+                continue;
+            }
             let size = match kept(path) {
                 Kept::Whole => entry.size,
                 Kept::Name => 0,
@@ -110,7 +137,7 @@ impl Layout {
             };
             files.push(Placed {
                 path: path.to_owned(),
-                from: Some(entry),
+                from: From::Archives(entry),
                 size,
                 offset: 0,
             });
@@ -118,7 +145,7 @@ impl Layout {
         let source: [u8; 32] = source.finalize().into();
         files.push(Placed {
             path: SOURCE.to_owned(),
-            from: None,
+            from: From::Source,
             size: 32,
             offset: 0,
         });
@@ -204,7 +231,11 @@ impl Layout {
         if file.metadata().map(|meta| meta.len()).ok() != Some(self.len) {
             return false;
         }
-        let Some(placed) = self.files.iter().find(|file| file.from.is_none()) else {
+        let Some(placed) = self
+            .files
+            .iter()
+            .find(|file| matches!(file.from, From::Source))
+        else {
             return false;
         };
         let mut index = vec![0; self.index.len()];
@@ -244,10 +275,11 @@ impl Layout {
         let started = Instant::now();
         let mut shown = Instant::now();
         for (done, placed) in self.files.iter().enumerate() {
-            let mut bytes = match placed.from {
-                None => self.source.to_vec(),
-                Some(_) if placed.size == 0 => Vec::new(),
-                Some(entry) => {
+            let mut bytes = match &placed.from {
+                From::Source => self.source.to_vec(),
+                From::Script(script) => script.clone(),
+                From::Archives(_) if placed.size == 0 => Vec::new(),
+                &From::Archives(entry) => {
                     let len = usize::try_from(entry.read_len()).map_err(|_| "file too large")?;
                     archives
                         .read(entry, 0, len)
@@ -286,6 +318,7 @@ pub fn mount(folder: &Path) -> Result<Vfs<impl Storage + use<>>, String> {
 
 #[cfg(test)]
 mod tests {
+    use format::exec::Exec;
     use format::libp::Entry;
 
     use super::{Kept, Layout, kept};
@@ -332,8 +365,22 @@ mod tests {
         )
     }
 
+    fn script(memory_size: u32) -> Exec {
+        Exec {
+            variables: Vec::new(),
+            memory_size,
+            functions: Vec::new(),
+            labels: Vec::new(),
+            data: Vec::new(),
+            code: vec![5],
+            message_index: Vec::new(),
+            messages: Vec::new(),
+        }
+    }
+
     /// Written from made-up archives and mounted back: every kept file reads as in the archives, a movie's name is
-    /// there with no bytes, a tile is gone; a rerun keeps it, and one from other archives is rewritten.
+    /// there with no bytes, a tile is gone and the script is the spliced one; a rerun keeps it, and one from other archives or with another
+    /// script is rewritten.
     #[test]
     fn game_dat_holds_what_the_vita_reads_and_a_rerun_keeps_it_only_from_the_same_archives() {
         use res::Source as _;
@@ -348,10 +395,14 @@ mod tests {
             ("data/system/exec.dat", vec![1_u8; 3000]),
         ];
         let (index, archives) = made(&files);
-        let layout = Layout::of(index.iter().copied()).unwrap();
+        let layout = Layout::of(index.iter().copied(), &script(4)).unwrap();
         assert!(layout.write(&archives, &dir, |_| {}).unwrap());
         let game = super::mount(&dir).unwrap();
-        for (path, bytes) in [&files[0], &files[3], &files[4]] {
+        for (path, bytes) in [
+            &files[0],
+            &files[3],
+            &("data/system/exec.dat", script(4).to_bytes().unwrap()),
+        ] {
             let entry = game.lookup(path).unwrap();
             let read = game
                 .read(entry, 0, usize::try_from(entry.read_len()).unwrap())
@@ -364,9 +415,12 @@ mod tests {
         assert_eq!(len, layout.bytes());
         assert!(!layout.write(&archives, &dir, |_| {}).unwrap());
 
+        let respliced = Layout::of(index.iter().copied(), &script(8)).unwrap();
+        assert!(respliced.write(&archives, &dir, |_| {}).unwrap());
+
         let (mut other, _) = made(&files);
         other[3].1.size = 4999;
-        let layout = Layout::of(other.iter().copied()).unwrap();
+        let layout = Layout::of(other.iter().copied(), &script(4)).unwrap();
         assert!(layout.write(&archives, &dir, |_| {}).unwrap());
         let game = super::mount(&dir).unwrap();
         assert_eq!(game.lookup("data/sound/bgm/1.ogg").unwrap().size, 4999);

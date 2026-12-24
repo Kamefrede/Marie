@@ -123,8 +123,7 @@ fn message_places(exec: &Exec) -> BTreeMap<u32, (String, usize)> {
 
 pub fn places(data_dir: &Path, messages: &[String]) -> Result<(), String> {
     let archives = crate::archives::Archives::open(data_dir)?;
-    let exec =
-        Exec::parse(&archives.read("data/system/exec.dat")?).map_err(|error| error.to_string())?;
+    let exec = archives.script()?;
     let places = message_places(&exec);
     for message in messages {
         let index: u32 = message
@@ -160,8 +159,7 @@ pub fn places(data_dir: &Path, messages: &[String]) -> Result<(), String> {
 
 pub fn run(data_dir: &Path) -> Result<(), String> {
     let archives = crate::archives::Archives::open(data_dir)?;
-    let exec =
-        Exec::parse(&archives.read("data/system/exec.dat")?).map_err(|error| error.to_string())?;
+    let exec = archives.script()?;
     let places = message_places(&exec);
     println!(
         "messages: {}, placed in a label by the code scan: {}",

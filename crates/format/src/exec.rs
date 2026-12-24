@@ -9,6 +9,10 @@ use std::ops::Range;
 
 /// A type-chain kind whose value is an array count (`path` is 128 of a 4-byte element).
 const ARRAY: u32 = 18;
+/// A type-chain kind whose value is an element's bytes, a scalar's 4 among them.
+const ELEMENT: u32 = 6;
+/// The bit of a name's length that marks UTF-16LE.
+const UTF16: u32 = 0x8000_0000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
@@ -162,6 +166,47 @@ impl Exec {
         })
     }
 
+    /// The file [`Exec::parse`] reads back as this. A variable's type chain is written as one element of its whole size,
+    /// and the words `parse` skips as 0.
+    ///
+    /// # Errors
+    /// When a table or section passes 4 GiB.
+    pub fn to_bytes(&self) -> Result<Vec<u8>, String> {
+        let mut out = Writer(Vec::new());
+        out.len(self.variables.len())?;
+        for variable in &self.variables {
+            out.name(&variable.name)?;
+            out.words(&[
+                ELEMENT,
+                variable.size,
+                0,
+                variable.class,
+                0,
+                variable.address,
+                variable.convention,
+            ]);
+        }
+        out.words(&[self.memory_size]);
+        out.len(self.functions.len())?;
+        for function in &self.functions {
+            out.name(&function.name)?;
+            out.words(&[function.id, 0, function.offset]);
+        }
+        out.len(self.labels.len())?;
+        for label in &self.labels {
+            out.name(&label.name)?;
+            out.words(&[label.offset]);
+        }
+        out.sized(&self.data)?;
+        out.sized(&self.code)?;
+        out.len(self.message_index.len())?;
+        for range in &self.message_index {
+            out.words(&[range.start, range.end - range.start]);
+        }
+        out.sized(&self.messages)?;
+        Ok(out.0)
+    }
+
     #[must_use]
     pub fn function(&self, name: &str) -> Option<&Function> {
         self.functions.iter().find(|function| function.name == name)
@@ -199,6 +244,39 @@ fn units_le(bytes: &[u8]) -> impl Iterator<Item = u16> + '_ {
         .map(|&pair| u16::from_le_bytes(pair))
 }
 
+struct Writer(Vec<u8>);
+
+impl Writer {
+    fn words(&mut self, words: &[u32]) {
+        self.0
+            .extend(words.iter().flat_map(|word| word.to_le_bytes()));
+    }
+
+    fn len(&mut self, len: usize) -> Result<(), String> {
+        let len = u32::try_from(len).map_err(|_| "exec.dat: a section passes 4 GiB")?;
+        self.words(&[len]);
+        Ok(())
+    }
+
+    fn sized(&mut self, bytes: &[u8]) -> Result<(), String> {
+        self.len(bytes.len())?;
+        self.0.extend_from_slice(bytes);
+        Ok(())
+    }
+
+    fn name(&mut self, name: &str) -> Result<(), String> {
+        let bytes: Vec<u8> = name
+            .encode_utf16()
+            .chain([0])
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let len = u32::try_from(bytes.len()).map_err(|_| "exec.dat: a name passes 4 GiB")?;
+        self.words(&[len | UTF16]);
+        self.0.extend_from_slice(&bytes);
+        Ok(())
+    }
+}
+
 struct Reader<'a> {
     bytes: &'a [u8],
     at: usize,
@@ -226,7 +304,6 @@ impl<'a> Reader<'a> {
     }
 
     fn name(&mut self, section: &'static str) -> Result<String, Error> {
-        const UTF16: u32 = 0x8000_0000;
         let len = self.u32(section)?;
         let bytes = self.take((len & !UTF16) as usize, section)?;
         if len & UTF16 == 0 {
@@ -293,6 +370,7 @@ mod tests {
         assert_eq!(exec.data, [0x11, 0x22]);
         assert_eq!(exec.code, [0x0e]);
         assert_eq!(exec.message_utf16(0).unwrap(), [u16::from(b'a'), 0]);
+        assert_eq!(Exec::parse(&exec.to_bytes().unwrap()).unwrap(), exec);
     }
 
     #[test]

@@ -57,6 +57,12 @@ fn every_path_the_vita_asks_for_resolves_in_game_dat_as_in_the_archives() {
             Kept::Name => assert_eq!(found.map(|entry| entry.size), Some(0), "path {n}"),
             Kept::Whole => {
                 let found = found.unwrap_or_else(|| panic!("path {n} is missing from game.dat"));
+                if path == install::EXEC {
+                    let script = install::script(&archives).unwrap().to_bytes().unwrap();
+                    assert!(read(&game, found) == script, "not the spliced script");
+                    kinds[kept as usize] += 1;
+                    continue;
+                }
                 assert_eq!(found.size, entry.size, "path {n}");
                 if n % 50 == 0 {
                     assert!(

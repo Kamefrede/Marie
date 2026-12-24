@@ -867,8 +867,7 @@ pub fn run(data_dir: &Path, seed: &str, runs: &str, out: &Path) -> Result<(), St
         .map_err(|error| format!("runs {runs}: {error}"))?;
     let started = Instant::now();
     let archives = Archives::open(data_dir)?;
-    let exec =
-        Exec::parse(&archives.read("data/system/exec.dat")?).map_err(|error| error.to_string())?;
+    let exec = archives.script()?;
     let labels = crate::script_sweep::named_labels(&exec);
     panic::set_hook(Box::new(|_| {}));
     let workers = thread::available_parallelism().map_or(4, std::num::NonZero::get);

@@ -54,6 +54,8 @@ const SAVE_EVERY: usize = 10;
 const SAVE_PAGES: usize = 10;
 /// The end of the engine's error for a character whose dress no command has set yet.
 const NO_DRESS: &str = ": no dress yet";
+/// The label a finished route returns to.
+const TITLE: &str = "main@title";
 /// The Vita's picture budget.
 const BUDGET: usize = 192 << 20;
 /// The display's own size, the size an SVG or movie is counted at.
@@ -309,11 +311,27 @@ pub struct Log {
     missing: BTreeMap<(String, String), u64>,
     /// Prints each tag's name and attribute names, and each wait, to stderr: labels and names only.
     pub debug: bool,
+    /// Whether a run goes on through other labels to the title, not only to the next label.
+    pub through: bool,
+    /// The labels entered after the target, in order.
+    pub labels: Vec<String>,
+    /// FNV-1a over each message's hash, each tag and each wait, in order: two runs that show the same thing agree.
+    pub digest: u64,
 }
 
 impl Sink for Log {
     fn event(&mut self, event: &Event<'_>) {
         self.events += 1;
+        let part = match event {
+            Event::Msg { hash, .. } => Some(hash.to_string()),
+            Event::Tag { .. } | Event::Wait { .. } | Event::Label { .. } | Event::Choice { .. } => {
+                Some(format!("{event:?}"))
+            }
+            _ => None,
+        };
+        if let Some(part) = part {
+            self.digest = trace::fnv1a64(format!("{}{part}", self.digest).as_bytes());
+        }
         if self.debug {
             match event {
                 Event::Tag { name, attrs } => {
@@ -330,7 +348,11 @@ impl Sink for Log {
                 if *name == self.target {
                     self.entered = true;
                 } else if self.entered && self.crossed.is_none() {
-                    self.crossed = Some((*name).to_owned());
+                    if self.through && *name != TITLE {
+                        self.labels.push((*name).to_owned());
+                    } else {
+                        self.crossed = Some((*name).to_owned());
+                    }
                 }
                 "label"
             }
@@ -421,6 +443,12 @@ struct Outcome {
     peak_quads: usize,
     peak_layers: usize,
     longest_page: usize,
+    /// Sound files the run asked for that the archives lack.
+    sounds_missing: BTreeSet<String>,
+    sounds: usize,
+    digest: u64,
+    /// The labels a run to the title entered on its way.
+    labels: Vec<String>,
     /// Text pages shown before the run ended: how long a PC run of the label takes.
     pages: usize,
 }
@@ -449,6 +477,19 @@ pub fn start<'a>(
         engine.set_config("SkipSpeedHigh", "TRUE".to_owned());
     }
     engine.run.jump = Some(label.to_owned());
+    Ok(engine)
+}
+
+/// [`start`] with the global flags of a run to the title set.
+fn start_with<'a>(
+    exec: &'a Exec,
+    archives: &Archives,
+    label: &str,
+    skip: bool,
+    through: Option<&[String]>,
+) -> Result<Engine<'a>, String> {
+    let mut engine = start(exec, archives, label, skip)?;
+    engine.load_global(&crate::global_save::flags(through.unwrap_or_default()))?;
     Ok(engine)
 }
 
@@ -522,8 +563,19 @@ fn quads(list: &DrawList) -> usize {
 }
 
 fn run_label(exec: &Exec, archives: &Archives, label: &str, picks: &[u32]) -> Outcome {
+    run_label_on(exec, archives, label, picks, None)
+}
+
+fn run_label_on(
+    exec: &Exec,
+    archives: &Archives,
+    label: &str,
+    picks: &[u32],
+    through: Option<&[String]>,
+) -> Outcome {
     let mut log = Log {
         target: label.to_owned(),
+        through: through.is_some(),
         ..Log::default()
     };
     let mut outcome = Outcome {
@@ -542,9 +594,21 @@ fn run_label(exec: &Exec, archives: &Archives, label: &str, picks: &[u32]) -> Ou
         pages: 0,
         peak_layers: 0,
         longest_page: 0,
+        sounds_missing: BTreeSet::new(),
+        sounds: 0,
+        digest: 0,
+        labels: Vec::new(),
     };
     let result = panic::catch_unwind(AssertUnwindSafe(|| {
-        step_label(exec, archives, label, picks, &mut log, &mut outcome)
+        step_label(
+            exec,
+            archives,
+            label,
+            picks,
+            through,
+            &mut log,
+            &mut outcome,
+        )
     }));
     outcome.ending = match result {
         Ok(Ok(ending)) => ending,
@@ -562,6 +626,8 @@ fn run_label(exec: &Exec, archives: &Archives, label: &str, picks: &[u32]) -> Ou
         ),
     };
     outcome.crossed = log.crossed;
+    outcome.digest = log.digest;
+    outcome.labels = log.labels;
     outcome.unknown = log.unknown;
     outcome.missing = log.missing;
     outcome
@@ -572,10 +638,11 @@ fn step_label(
     archives: &Archives,
     label: &str,
     picks: &[u32],
+    through: Option<&[String]>,
     log: &mut Log,
     outcome: &mut Outcome,
 ) -> Result<Ending, String> {
-    let mut engine = start(exec, archives, label, true)?;
+    let mut engine = start_with(exec, archives, label, true, through)?;
     let mut pictures = Measure::new(archives);
     let mut store = saves::slot::Memory::default();
     let mut answered = 0;
@@ -615,6 +682,22 @@ fn step_label(
         engine.skip.held = log.entered;
         let list = engine.step(log, &mut pictures)?;
         engine.file_io(&mut store, &mut pictures)?;
+        for request in &engine.audio {
+            let path = match request {
+                engine::Audio::Se { src, .. } => Some(format!("data/se/{src}.ogg")),
+                engine::Audio::Music { src: Some(src), .. } => Some(format!("data/bgm/{src}.ogg")),
+                engine::Audio::Voice { name, .. } => name
+                    .get(2..4)
+                    .map(|folder| format!("data/voice/{folder}/{name}.ogg")),
+                _ => None,
+            };
+            if let Some(path) = path {
+                outcome.sounds += 1;
+                if !archives.exists(&path) {
+                    outcome.sounds_missing.insert(path);
+                }
+            }
+        }
         engine.audio.clear();
         for (page, _, _) in engine.pages.drain(..) {
             outcome.pages += 1;
@@ -651,8 +734,15 @@ fn step_label(
 }
 
 /// The save check: `None` when the draw lists after the load equal the unbroken run's, else why not.
-fn check_save(exec: &Exec, archives: &Archives, label: &str) -> Option<String> {
-    let result = panic::catch_unwind(AssertUnwindSafe(|| save_lists(exec, archives, label)));
+fn check_save(
+    exec: &Exec,
+    archives: &Archives,
+    label: &str,
+    through: Option<&[String]>,
+) -> Option<String> {
+    let result = panic::catch_unwind(AssertUnwindSafe(|| {
+        save_lists(exec, archives, label, through)
+    }));
     match result {
         Ok(Ok(None)) => None,
         Ok(Ok(Some(differs))) => Some(differs),
@@ -827,13 +917,20 @@ struct Check<'a> {
 /// The save check: at every [`SAVE_EVERY`]th stop and at every choice, save, read the bytes back into a fresh engine
 /// and walk both on: their draw lists over [`SAVE_FRAMES`] after the load's settle, then what a save holds at each of
 /// the next [`SAVE_PAGES`] stops. `None` when all agree, else the first difference.
-fn save_lists(exec: &Exec, archives: &Archives, label: &str) -> Result<Option<String>, String> {
+#[allow(clippy::too_many_lines, reason = "one walk with its checks")]
+fn save_lists(
+    exec: &Exec,
+    archives: &Archives,
+    label: &str,
+    through: Option<&[String]>,
+) -> Result<Option<String>, String> {
     let mut store = saves::slot::Memory::default();
     let mut unbroken = Walk {
-        engine: start(exec, archives, label, false)?,
+        engine: start_with(exec, archives, label, false, through)?,
         pictures: Measure::new(archives),
         log: Log {
             target: label.to_owned(),
+            through: through.is_some(),
             ..Log::default()
         },
         held: 0,
@@ -861,11 +958,12 @@ fn save_lists(exec: &Exec, archives: &Archives, label: &str) -> Result<Option<St
                 print_standing(label, unbroken.stops, &save);
                 let bytes = save.to_bytes()?;
                 let mut walk = Walk {
-                    engine: start(exec, archives, label, false)?,
+                    engine: start_with(exec, archives, label, false, through)?,
                     pictures: Measure::new(archives),
                     log: Log {
                         target: label.to_owned(),
                         entered: true,
+                        through: through.is_some(),
                         ..Log::default()
                     },
                     held: 0,
@@ -1018,15 +1116,47 @@ fn sweep_label(exec: &Exec, archives: &Archives, label: &str) -> Label {
         }
         runs.push((picks, outcome));
     }
-    let save = check_save(exec, archives, label);
+    let save = check_save(exec, archives, label, None);
     Label { runs, capped, save }
+}
+
+/// `tools engine-sweep --through <data-dir> <flags> <label>...`: runs each label with the skip held on to the title,
+/// the comma-separated global flags set (`-` for none), and prints how it ended, the labels it entered, what it
+/// missed, its digest and its save check.
+pub fn run_through(data_dir: &Path, flags: &str, labels: &[String]) -> Result<(), String> {
+    let archives = Archives::open(data_dir)?;
+    let exec = archives.script()?;
+    let flags: Vec<String> = flags
+        .split(',')
+        .filter(|flag| *flag != "-")
+        .map(str::to_owned)
+        .collect();
+    let through = Some(flags.as_slice());
+    for label in labels {
+        let outcome = run_label_on(&exec, &archives, label, &[], through);
+        println!(
+            "{label}: {} ({}), {} frames, {} pages, digest {:016x}, save check {:?}, through {:?} to {:?}, missing {:?}, sounds {} missing {:?}, unknown {:?}",
+            outcome.ending.kind(),
+            outcome.ending.fault().unwrap_or_default(),
+            outcome.frames,
+            outcome.pages,
+            outcome.digest,
+            check_save(&exec, &archives, label, through),
+            outcome.labels,
+            outcome.crossed,
+            outcome.missing.keys().collect::<Vec<_>>(),
+            outcome.sounds,
+            outcome.sounds_missing,
+            outcome.unknown.keys().collect::<Vec<_>>(),
+        );
+    }
+    Ok(())
 }
 
 pub fn run(data_dir: &Path, out: &Path) -> Result<(), String> {
     let started = Instant::now();
     let archives = Archives::open(data_dir)?;
-    let exec =
-        Exec::parse(&archives.read("data/system/exec.dat")?).map_err(|error| error.to_string())?;
+    let exec = archives.script()?;
     let labels = crate::script_sweep::named_labels(&exec);
     panic::set_hook(Box::new(|_| {}));
     let next = AtomicUsize::new(0);
@@ -1052,16 +1182,17 @@ pub fn run(data_dir: &Path, out: &Path) -> Result<(), String> {
     let done = done
         .into_inner()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut runs = String::from("label\tpicks\tending\tframes\tcrossed into\tpages\n");
+    let mut runs = String::from("label\tpicks\tending\tframes\tcrossed into\tpages\tdigest\n");
     for (name, label) in done.values() {
         for (picks, outcome) in &label.runs {
             let _ = writeln!(
                 runs,
-                "{name}\t{picks:?}\t{}\t{}\t{}\t{}",
+                "{name}\t{picks:?}\t{}\t{}\t{}\t{}\t{:016x}",
                 outcome.ending.kind(),
                 outcome.frames,
                 outcome.crossed.as_deref().unwrap_or("-"),
-                outcome.pages
+                outcome.pages,
+                outcome.digest
             );
         }
     }

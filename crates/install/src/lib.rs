@@ -468,14 +468,27 @@ fn io_error(path: &Path, error: &std::io::Error) -> String {
     format!("{}: {error}", path.display())
 }
 
-const EXEC: &str = "data/system/exec.dat";
+/// The script's path in the archives.
+pub const EXEC: &str = "data/system/exec.dat";
 
-fn exec(vfs: &Vfs<impl Storage>) -> Result<Exec, String> {
-    let entry = vfs
+/// The script the game plays: the 18+ `data4`'s with the Amantes amentes scenes of the `data3` copy under it spliced
+/// in ([`format::splice`]). The installer writes it into [`game::GAME`]; the desktop, which reads the player's own
+/// archives, makes it as it opens them. With no copy under the winning one, it is that one.
+///
+/// # Errors
+/// When a script cannot be read or parsed, or the two do not splice.
+pub fn script(vfs: &Vfs<impl Storage>) -> Result<Exec, String> {
+    let parse = |entry| Exec::parse(&read(vfs, entry)?).map_err(|error| format!("{EXEC}: {error}"));
+    let winning = vfs
         .lookup(EXEC)
         .ok_or_else(|| format!("{EXEC}: not in the archives"))?;
-    let len = usize::try_from(entry.read_len()).map_err(|_| format!("{EXEC}: too large"))?;
-    Exec::parse(&vfs.read(entry, 0, len)?).map_err(|error| format!("{EXEC}: {error}"))
+    let exec = parse(winning)?;
+    let Some(hidden) = vfs.hidden_by(winning, EXEC)? else {
+        return Ok(exec);
+    };
+    format::splice::splice(exec, &parse(hidden)?).map_err(|error| {
+        format!("data3.dat and data4.dat hold scripts this converter cannot join ({error}). Check that both are the English release's.")
+    })
 }
 
 /// Bytes an estimated pack takes per texel of its DZI, ordinary then exact (RGBA8). Fitted to release-1's full

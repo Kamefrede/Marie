@@ -536,8 +536,7 @@ impl Check {
 
 pub fn run(data_dir: &Path, options: &[String]) -> Result<(), String> {
     let archives = crate::archives::Archives::open(data_dir)?;
-    let exec =
-        Exec::parse(&archives.read("data/system/exec.dat")?).map_err(|error| error.to_string())?;
+    let exec = archives.script()?;
     let symbols: Arc<[u8]> = archives.read(scene::text::FONT)?.into();
     let pictures = scene::text::pictures(|path| {
         let file = archives.read(&format!("data/{path}")).ok()?;

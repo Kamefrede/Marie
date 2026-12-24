@@ -20,7 +20,7 @@ use crate::Job;
 /// When the script cannot be read, or a blurred picture cannot be read or is not one picture.
 pub fn blurred_jobs(vfs: &Vfs<impl Storage>, pictures: &[String]) -> Result<Vec<Job>, String> {
     let mut jobs = Vec::new();
-    for (name, amount) in blur_pairs(&crate::exec(vfs)?) {
+    for (name, amount) in blur_pairs(&crate::script(vfs)?) {
         let Some((path, dzi)) = blurred_dzi(vfs, &name)? else {
             continue;
         };

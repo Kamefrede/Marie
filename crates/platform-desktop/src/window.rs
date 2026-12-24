@@ -88,8 +88,7 @@ pub fn run(
 ) -> Result<(), String> {
     let saves = saves_dir::pick(saves, game)?;
     let vfs = Arc::new(archives::mount(&game.join("data4.dat"), Some(game))?);
-    let exec =
-        Exec::parse(&read(&vfs, "data/system/exec.dat")?).map_err(|error| error.to_string())?;
+    let exec = install::script(&vfs)?;
 
     let (mut event_loop, mut host, window) = open_window()?;
     let size: [u32; 2] = window.inner_size().into();

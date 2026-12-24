@@ -48,12 +48,17 @@ impl Options {
 }
 
 pub fn bytes(g_pro: bool) -> Vec<u8> {
-    let set = 1u32.to_le_bytes();
-    let mut records = vec![record("g_ex", &set)];
-    if g_pro {
-        records.push(record("g_pro", &set));
-    }
-    let count = u32::try_from(records.len()).expect("two records at most");
+    let names: &[&str] = if g_pro { &["g_ex", "g_pro"] } else { &["g_ex"] };
+    flags(names)
+}
+
+/// A global save with each of `names` set to 1.
+pub fn flags(names: &[impl AsRef<str>]) -> Vec<u8> {
+    let records: Vec<Vec<u8>> = names
+        .iter()
+        .map(|name| record(name.as_ref(), &1u32.to_le_bytes()))
+        .collect();
+    let count = u32::try_from(records.len()).expect("a few records");
     [count.to_le_bytes().to_vec(), records.concat()].concat()
 }
 

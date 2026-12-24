@@ -119,7 +119,7 @@ pub fn movie_paths(vfs: &Vfs<impl Storage>, pictures: &[String]) -> Result<Vec<S
             .collect();
         return Ok(listed.into_iter().collect());
     }
-    let exec = crate::exec(vfs)?;
+    let exec = crate::script(vfs)?;
     let mut paths = BTreeSet::new();
     let list = engine::extra::MOVIE_LIST;
     let entry = vfs

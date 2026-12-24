@@ -10,6 +10,7 @@ pub mod libp;
 pub mod mp4;
 pub mod pack;
 pub mod screen;
+pub mod splice;
 pub mod svg;
 pub mod tf;
 

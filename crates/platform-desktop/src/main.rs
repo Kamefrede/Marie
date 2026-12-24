@@ -1101,8 +1101,7 @@ fn run(
     let vfs = Arc::new(archives::mount(data4, pc)?);
     let mut renderer = render_wgpu::Renderer::headless(options.grid())?;
     let white = renderer.upload(1, 1, &[255; 4])?;
-    let exec =
-        Exec::parse(&read(&vfs, "data/system/exec.dat")?).map_err(|error| error.to_string())?;
+    let exec = install::script(&vfs)?;
     fs::create_dir_all(out).map_err(|error| format!("{}: {error}", out.display()))?;
     let text_out = Box::new(create(&out.join("text.jsonl"))?);
     let mut loader = Loader::start(&vfs, packs, renderer);

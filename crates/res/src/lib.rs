@@ -50,17 +50,8 @@ impl<S: Storage> Vfs<S> {
     pub fn mount(storage: S, keys: Vec<RotateKey>) -> Result<Self, String> {
         let mut builder = IndexBuilder::new();
         for (archive, key) in (0..).zip(&keys) {
-            let mut header = [0; Header::LEN];
-            storage.read_at(archive, 0, &mut header)?;
-            key.decrypt(0, &mut header);
-            let header =
-                Header::parse(&header).map_err(|error| format!("archive {archive}: {error}"))?;
-            let len = usize::try_from(header.index_read_len()).map_err(|_| "index too large")?;
-            let mut index = vec![0; len];
-            storage.read_at(archive, 0, &mut index)?;
-            key.decrypt(0, &mut index);
             builder
-                .mount(&index)
+                .mount(&read_index(&storage, archive, key)?)
                 .map_err(|error| format!("archive {archive}: {error}"))?;
         }
         Ok(Self {
@@ -75,10 +66,40 @@ impl<S: Storage> Vfs<S> {
         self.index.lookup(path)
     }
 
+    /// The copy of `path` that `entry`, the winning one, hides: the last mounted before it. It reads the indexes of the
+    /// archives under `entry`'s again, since the merged index keeps winners only.
+    ///
+    /// # Errors
+    /// When an index cannot be read or is malformed.
+    pub fn hidden_by(&self, entry: Entry, path: &str) -> Result<Option<Entry>, String> {
+        for (archive, key) in (0..entry.archive).zip(&self.keys).rev() {
+            let mut builder = IndexBuilder::new();
+            builder
+                .mount(&read_index(&self.storage, archive, key)?)
+                .map_err(|error| format!("archive {archive}: {error}"))?;
+            if let Some(found) = builder.finish().lookup(path) {
+                return Ok(Some(Entry { archive, ..found }));
+            }
+        }
+        Ok(None)
+    }
+
     #[must_use]
     pub const fn index(&self) -> &MergedIndex {
         &self.index
     }
+}
+
+fn read_index(storage: &impl Storage, archive: u8, key: &RotateKey) -> Result<Vec<u8>, String> {
+    let mut header = [0; Header::LEN];
+    storage.read_at(archive, 0, &mut header)?;
+    key.decrypt(0, &mut header);
+    let header = Header::parse(&header).map_err(|error| format!("archive {archive}: {error}"))?;
+    let len = usize::try_from(header.index_read_len()).map_err(|_| "index too large")?;
+    let mut index = vec![0; len];
+    storage.read_at(archive, 0, &mut index)?;
+    key.decrypt(0, &mut index);
+    Ok(index)
 }
 
 impl<S: Storage> Source for Vfs<S> {
