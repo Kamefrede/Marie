@@ -65,16 +65,26 @@ impl Slow {
         let number: String = name.chars().filter(char::is_ascii_digit).collect();
         let kind = u32::from(name.as_bytes()[0]) * 1000;
         let texture = kind + number.parse::<u32>().unwrap();
+        let tile = Tile {
+            texture: TextureId(texture),
+            x: 0,
+            y: 0,
+            width: 100,
+            height: 100,
+            shown: [100, 100],
+            border: 0,
+        };
         Some(Layer {
-            content: Content::Picture(vec![Tile {
-                texture: TextureId(texture),
-                x: 0,
-                y: 0,
-                width: 100,
-                height: 100,
-                shown: [100, 100],
-                border: 0,
-            }]),
+            content: if name.starts_with('m') {
+                Content::Movie {
+                    tile,
+                    start: 0,
+                    length: 333_333,
+                    once: false,
+                }
+            } else {
+                Content::Picture(vec![tile])
+            },
             scale: [1.0; 2],
             turn: 0.0,
             offset: [10.0, 20.0],
@@ -137,12 +147,83 @@ fn tags(page: u32) -> Vec<String> {
     tags
 }
 
-/// [`PAGES`] pages behind [`tags`], then a choice.
 fn exec() -> Exec {
+    script(false)
+}
+
+fn text(data: &mut Vec<u8>, text: &str) -> u32 {
+    let offset = u32::try_from(data.len()).unwrap();
+    data.extend(text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
+    vm::DATA_BASE + offset
+}
+
+/// What `mixed` puts before page `page`: a label every eight, a script flag, a masked and a blocked `<cg>`, the filters
+/// of the picture and the characters, a camera and a movie.
+fn mix(page: u32, code: &mut Vec<u8>, data: &mut Vec<u8>) {
+    if page > 0 && page.is_multiple_of(8) {
+        let name = text(data, &format!("part{}", page / 8));
+        call(code, SEND_MESSAGE, &[0, 250, 0, name]);
+    }
+    code.push(0x0D);
+    code.extend((page + 1).to_le_bytes());
+    code.push(0x0D);
+    code.extend((4 * (page % 3)).to_le_bytes());
+    code.extend([0x07, 0x0E]);
+    let filter = |on: bool| if on { "inv 100" } else { "" };
+    let mut tag = |text: &str| {
+        let offset = u16::try_from(data.len()).unwrap();
+        data.extend(text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
+        code.push(0x0A);
+        code.extend(offset.to_le_bytes());
+        code.extend([0x04, TAG, 1, 0x0E]);
+    };
+    match page % 8 {
+        1 => tag(&format!("<cg src='q{page}' mask='m' time='500ms'>")),
+        3 => {
+            tag("<imgblk>");
+            tag(&format!("<cg src='q{page}' time='500ms'>"));
+            tag("</imgblk>");
+        }
+        5 => tag("<layercamera zoom='2' time='0'>"),
+        6 => tag("<layercamera zoom='1' time='0'>"),
+        _ => {}
+    }
+    match page % 8 {
+        2 | 4 => {
+            let set = text(data, filter(page % 8 == 2));
+            call(code, SEND_MESSAGE, &[0, 190, 0, set]);
+        }
+        5 | 7 => {
+            let set = text(data, filter(page % 8 == 5));
+            call(code, SEND_MESSAGE, &[0, 191, 0, set]);
+        }
+        _ => {}
+    }
+    if page == 13 {
+        let movie = text(data, "m1");
+        call(code, SEND_MESSAGE, &[0, 240, 0, movie]);
+    }
+}
+
+/// [`PAGES`] pages behind [`tags`], and [`mix`] when `mixed`, then a choice.
+fn script(mixed: bool) -> Exec {
     let mut data: Vec<u8> = "main\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
     let mut code = Vec::new();
     call(&mut code, SEND_MESSAGE, &[0, 250, 0, vm::DATA_BASE]);
+    let mut labels = vec![Label {
+        name: "main".into(),
+        offset: 0,
+    }];
     for page in 0..PAGES {
+        if mixed {
+            if page > 0 && page.is_multiple_of(8) {
+                labels.push(Label {
+                    name: format!("part{}", page / 8).into(),
+                    offset: u32::try_from(code.len()).unwrap(),
+                });
+            }
+            mix(page, &mut code, &mut data);
+        }
         for tag in tags(page) {
             let offset = u16::try_from(data.len()).unwrap();
             data.extend(tag.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
@@ -175,10 +256,7 @@ fn exec() -> Exec {
             function("tag", TAG),
             function("System_GetResult", GET_RESULT),
         ],
-        labels: vec![Label {
-            name: "main".into(),
-            offset: 0,
-        }],
+        labels,
         data,
         code,
         message_index: Vec::new(),
@@ -331,6 +409,33 @@ fn the_jump_to_the_next_choice_asks_only_for_the_pictures_it_ends_on() {
         slow.asked
     );
     assert!(slow.asked.len() <= 5, "{:?}", slow.asked);
+}
+
+/// Characters, layers, filters, masks, a block, a camera, a movie and script flags over three labels: at each stop and
+/// at both speeds, a skip with slow loads leaves what one with instant loads does.
+#[test]
+fn a_skip_over_labels_with_everything_in_them_leaves_the_same_saves() {
+    let exec = script(true);
+    for high in ["TRUE", "FALSE"] {
+        let whole = skip(&exec, high, 0);
+        for delay in [1, 6, 11] {
+            assert_same(&skip(&exec, high, delay), &whole);
+        }
+    }
+}
+
+/// A picture a skip passed and never showed is seen in the gallery, as on the PC, which shows each within its frame.
+#[test]
+fn a_picture_a_skip_passes_counts_as_seen() {
+    let exec = exec();
+    let skipped = skip(&exec, "TRUE", 6);
+    assert!(!skipped.asked.contains("p8"), "{:?}", skipped.asked);
+    let system = saves::system::System::from_bytes(&skipped.system).unwrap();
+    assert!(
+        system.seen.iter().any(|seen| seen.contains("p8")),
+        "{:?}",
+        system.seen
+    );
 }
 
 /// What a frame shows: the story's textures and the page's messages.
