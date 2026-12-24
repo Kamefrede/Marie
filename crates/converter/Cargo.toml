@@ -1,0 +1,20 @@
+[package]
+name = "converter"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# The program a player runs on a PC: it finds the game, asks for what it cannot find, and calls `install`.
+[[bin]]
+name = "marie-converter"
+path = "src/main.rs"
+
+[dependencies]
+install = { path = "../install" }
+rfd = { version = "0.17.2", default-features = false, features = ["xdg-portal"] }
+
+[dev-dependencies]
+format = { path = "../format" }
+
+[lints]
+workspace = true
