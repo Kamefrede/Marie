@@ -29,7 +29,7 @@ enum Pace {
 }
 
 /// The most a frame may do: what 1,000 pages from each of `r_1`, `r_1_1_d`, `re_12_12_e` and `ma_13_13_r2`, and 160 from
-/// `ka_13_13_m`, took on 2026-12-24. A glyph baked costs about a millisecond on the Vita (an estimate from counts).
+/// `ka_13_13_m` and `r_1_1_b`, whose choice stands on page 144, took on 2026-12-24. A glyph baked costs about a millisecond on the Vita (an estimate from counts).
 const BUDGETS: [(Pace, Work); 2] = [
     (
         Pace::Read,
@@ -227,8 +227,14 @@ mod tests {
         let data4 = PathBuf::from(std::env::var_os("MARIE_DATA4").expect("set MARIE_DATA4"));
         let dir = data4.parent().unwrap();
         std::thread::scope(|scope| {
-            for label in ["r_1", "r_1_1_d", "re_12_12_e", "ma_13_13_r2", "ka_13_13_m"] {
-                scope.spawn(move || super::run(dir, "100", &[label.to_owned()]).unwrap());
+            let choice = ("r_1_1_b", "160");
+            let labels = ["r_1", "r_1_1_d", "re_12_12_e", "ma_13_13_r2", "ka_13_13_m"];
+            for (label, pages) in labels
+                .map(|label| (label, "100"))
+                .into_iter()
+                .chain([choice])
+            {
+                scope.spawn(move || super::run(dir, pages, &[label.to_owned()]).unwrap());
             }
         });
     }

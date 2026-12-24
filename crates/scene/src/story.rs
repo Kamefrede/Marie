@@ -592,6 +592,13 @@ impl Fonts {
         self.each_place(characters, PPEM, false)
     }
 
+    /// The characters the script's options use at their size, at each place across a pixel. A character past them bakes on
+    /// the frame that shows its choice: `tools frame-work` fails on one.
+    pub(crate) fn option_stock(&mut self) -> Vec<Key> {
+        let characters = " !&\u{2019}',.?ACDEGHIKLMNRSTWYZabcdefghijklmnoprstuvwxy";
+        self.each_place(characters, OPTION_STYLE.ppem, false)
+    }
+
     /// The small letters in italics and at the readings' size, which the pages past [`Self::stock`] take most of. No more:
     /// both whole alphabets fill the sheet, and a sheet started over bakes a page's 100 glyphs in one frame.
     pub(crate) fn spare(&mut self) -> Vec<Key> {

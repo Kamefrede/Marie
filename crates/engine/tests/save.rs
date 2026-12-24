@@ -236,7 +236,7 @@ fn round_trip(nth: usize, at_choice: bool) {
     assert_eq!(unbroken.align, Align::from_flags(0x10));
     let (save, events, ahead, reveal) = saves.swap_remove(nth);
     assert_eq!(save.natives.unanswered.is_some(), at_choice);
-    assert!(at_choice || !ahead.pages.is_empty());
+    assert!(at_choice || !ahead.is_empty());
 
     let mut loaded = Engine::new(&exec, Vec::new(), WHITE).unwrap();
     loaded
@@ -246,11 +246,7 @@ fn round_trip(nth: usize, at_choice: bool) {
         )
         .unwrap();
     assert_eq!(loaded.frame, save.frame);
-    assert_eq!(
-        (&loaded.ahead.pages, loaded.ahead.before_choice),
-        (&ahead.pages, ahead.before_choice),
-        "the lookahead runs again on a load"
-    );
+    assert_eq!(loaded.ahead, ahead, "the lookahead runs again on a load");
     assert_eq!(
         loaded.reveal(),
         scene::text::Reveal {

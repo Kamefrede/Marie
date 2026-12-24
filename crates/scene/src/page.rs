@@ -24,6 +24,8 @@ use crate::text::{
 
 /// The sheet's side in texels, 4 MiB: it fills up twice over the whole script (`tools text-atlas`).
 pub const SHEET_SIZE: u32 = 1024;
+/// The option texts' sheet's side, 1 MiB: [`Fonts::option_stock`] takes little over half of it.
+pub const OPTION_SHEET_SIZE: u32 = 512;
 /// Glyphs baked a frame ahead of their page. One costs about a millisecond on the Vita (an estimate from counts), so a
 /// frame's stay within a few.
 pub const BAKES_AHEAD: usize = 2;
@@ -122,6 +124,7 @@ fn glyphs(placed: Vec<Placed>) -> Vec<Glyph> {
 
 /// The baked glyphs: where each lies on the texture.
 struct Sheet {
+    side: u32,
     textures: [Option<TextureId>; 2],
     front: usize,
     shelves: Shelves,
@@ -129,14 +132,15 @@ struct Sheet {
 }
 
 impl Sheet {
-    fn new<R: gfx::Renderer>(renderer: &mut R) -> Result<Self, String>
+    fn new<R: gfx::Renderer>(side: u32, renderer: &mut R) -> Result<Self, String>
     where
         R::Error: core::fmt::Debug,
     {
         Ok(Self {
-            textures: [Some(empty_texture(renderer)?), None],
+            side,
+            textures: [Some(empty_texture(side, renderer)?), None],
             front: 0,
-            shelves: Shelves::new(SHEET_SIZE),
+            shelves: Shelves::new(side),
             cells: HashMap::new(),
         })
     }
@@ -181,6 +185,36 @@ impl Sheet {
         Ok(true)
     }
 
+    /// Bakes those of `needed` the sheet lacks, on the frame that draws them: how many, and whether the sheet was full and
+    /// started over with `needed` alone.
+    fn bake_late<R: gfx::Renderer>(
+        &mut self,
+        fonts: &mut Fonts,
+        needed: &[Key],
+        renderer: &mut R,
+    ) -> Result<(usize, bool), String>
+    where
+        R::Error: core::fmt::Debug,
+    {
+        let mut late = 0;
+        for &key in needed {
+            if self.cells.contains_key(&key) {
+                continue;
+            }
+            late += 1;
+            if self.bake(fonts, key, renderer)? {
+                continue;
+            }
+            self.turn(renderer)?;
+            // The frame's own glyphs alone: they fit an empty sheet.
+            for &key in needed {
+                self.bake(fonts, key, renderer)?;
+            }
+            return Ok((late + needed.len(), true));
+        }
+        Ok((late, false))
+    }
+
     /// Starts over on the other texture.
     fn turn<R: gfx::Renderer>(&mut self, renderer: &mut R) -> Result<(), String>
     where
@@ -188,9 +222,9 @@ impl Sheet {
     {
         self.front = 1 - self.front;
         if self.textures[self.front].is_none() {
-            self.textures[self.front] = Some(empty_texture(renderer)?);
+            self.textures[self.front] = Some(empty_texture(self.side, renderer)?);
         }
-        self.shelves = Shelves::new(SHEET_SIZE);
+        self.shelves = Shelves::new(self.side);
         self.cells.clear();
         Ok(())
     }
@@ -207,9 +241,9 @@ impl Sheet {
                     [left, top, left + width, top + height].map(pixels);
                 Quad {
                     source: Source::Texture(self.texture()),
-                    uv: cell.texels.map(|texel| {
-                        pixels(texel.cast_signed()) / pixels(SHEET_SIZE.cast_signed())
-                    }),
+                    uv: cell
+                        .texels
+                        .map(|texel| pixels(texel.cast_signed()) / pixels(self.side.cast_signed())),
                     corners: crate::rect(left, top, right, bottom),
                     colour: [1.0; 4],
                     program: Program::Texture,
@@ -221,13 +255,13 @@ impl Sheet {
     }
 }
 
-fn empty_texture<R: gfx::Renderer>(renderer: &mut R) -> Result<TextureId, String>
+fn empty_texture<R: gfx::Renderer>(side: u32, renderer: &mut R) -> Result<TextureId, String>
 where
     R::Error: core::fmt::Debug,
 {
-    let texels = vec![0; (SHEET_SIZE * SHEET_SIZE * 4) as usize];
+    let texels = vec![0; (side * side * 4) as usize];
     renderer
-        .upload(SHEET_SIZE, SHEET_SIZE, &texels)
+        .upload(side, side, &texels)
         .map_err(|error| format!("glyph sheet: {error:?}"))
 }
 
@@ -258,8 +292,6 @@ struct Entry {
 struct Options {
     texts: Vec<(String, [f32; 4])>,
     glyphs: Vec<Vec<Glyph>>,
-    /// The glyphs still to bake, the next one last.
-    queue: Vec<Key>,
 }
 
 impl Options {
@@ -274,18 +306,6 @@ impl Options {
                         && button.map(f32::to_bits) == option.button.map(f32::to_bits)
                 })
     }
-}
-
-/// The pages and the choice the script comes to, as the engine's lookahead found them.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Coming {
-    /// The page on show, then the pages after it, every branch's in order. A page stands once for each segment that adds
-    /// messages to it.
-    pub pages: Vec<Shown>,
-    /// The option texts of the choice ahead, none without one.
-    pub options: Vec<OptionText>,
-    /// How many of `pages` come before the choice.
-    pub before_choice: usize,
 }
 
 /// A coming page laid out ahead.
@@ -342,6 +362,9 @@ pub struct Story {
     /// The coming pages laid out so far.
     laid: Vec<Laid>,
     options: Options,
+    /// The options' glyphs, apart from the pages': [`Self::sheet`] starts over as it fills, and a skip comes to a choice
+    /// faster than its letters bake again.
+    option_sheet: Sheet,
     log: Vec<Entry>,
     /// The backlog's glyphs still to bake.
     queue: Vec<Key>,
@@ -356,7 +379,7 @@ pub struct Story {
 }
 
 impl Story {
-    /// The drawer with the characters every page draws baked: about 400 glyphs, for the boot's own wait.
+    /// The drawer with the characters every page and every choice draws baked: about 600 glyphs, for the boot's own wait.
     ///
     /// # Errors
     /// When FreeType rejects a font, a glyph fails to draw, or `renderer` cannot hold the sheet.
@@ -369,9 +392,13 @@ impl Story {
         R::Error: core::fmt::Debug,
     {
         let mut fonts = Fonts::new(symbols, pictures).map_err(|error| error.to_string())?;
-        let mut sheet = Sheet::new(renderer)?;
+        let mut sheet = Sheet::new(SHEET_SIZE, renderer)?;
         for key in fonts.stock() {
             sheet.bake(&mut fonts, key, renderer)?;
+        }
+        let mut option_sheet = Sheet::new(OPTION_SHEET_SIZE, renderer)?;
+        for key in fonts.option_stock() {
+            option_sheet.bake(&mut fonts, key, renderer)?;
         }
         let mut spare = fonts.spare();
         spare.reverse();
@@ -385,6 +412,7 @@ impl Story {
             name: Vec::new(),
             laid: Vec::new(),
             options: Options::default(),
+            option_sheet,
             queue: Vec::new(),
             spare,
             log: Vec::new(),
@@ -486,57 +514,40 @@ impl Story {
     where
         R::Error: core::fmt::Debug,
     {
-        let mut late = 0;
-        for &key in needed {
-            if self.sheet.cells.contains_key(&key) {
-                continue;
-            }
-            late += 1;
-            if self.sheet.bake(&mut self.fonts, key, renderer)? {
-                continue;
-            }
-            self.turn(renderer)?;
-            // The frame's own glyphs alone: they fit an empty sheet.
-            for &key in needed {
-                self.sheet.bake(&mut self.fonts, key, renderer)?;
-            }
-            late += needed.len();
-            break;
+        let (late, turned) = self.sheet.bake_late(&mut self.fonts, needed, renderer)?;
+        self.count_late(late);
+        if turned {
+            self.forget();
         }
-        self.bakes.late += late;
-        self.bakes.worst = self.bakes.worst.max(late);
         Ok(())
     }
 
-    /// Starts the sheet over: every text's glyphs are to bake again.
-    fn turn<R: gfx::Renderer>(&mut self, renderer: &mut R) -> Result<(), String>
-    where
-        R::Error: core::fmt::Debug,
-    {
-        self.sheet.turn(renderer)?;
+    fn count_late(&mut self, late: usize) {
+        self.bakes.late += late;
+        self.bakes.worst = self.bakes.worst.max(late);
+    }
+
+    /// Notes that the sheet started over: every text's glyphs but the options' are to bake again.
+    fn forget(&mut self) {
         self.bakes.turns += 1;
         self.laid.clear();
         self.queue.clear();
         self.log.iter_mut().for_each(|entry| entry.baked = false);
-        self.options.queue.clear();
         let entries = self.log.iter_mut().flat_map(|entry| &mut entry.glyphs);
-        let options = self.options.glyphs.iter_mut().flatten();
-        let texts = self.page.iter_mut().chain(&mut self.name);
-        for glyph in texts.chain(entries).chain(options) {
+        for glyph in self.page.iter_mut().chain(&mut self.name).chain(entries) {
             glyph.ink = Ink::Unbaked;
         }
-        Ok(())
     }
 
-    /// One frame's work ahead of what is `coming`, in the script's order: lays out at most one page, the choice's options
-    /// or one backlog entry of `log`, and bakes up to `budget` glyphs.
+    /// One frame's work ahead of the pages `coming`, the shown one first: lays out at most one, or one backlog entry of
+    /// `log`, and bakes up to `budget` glyphs.
     ///
     /// # Errors
     /// When a message is not in the table, a glyph fails to draw, or `renderer` to write it.
     pub fn prepare<'a, R: gfx::Renderer>(
         &mut self,
         exec: &Exec,
-        coming: &Coming,
+        coming: &[Shown],
         log: impl ExactSizeIterator<Item = Logged<'a>> + Clone,
         budget: usize,
         renderer: &mut R,
@@ -544,14 +555,25 @@ impl Story {
     where
         R::Error: core::fmt::Debug,
     {
-        self.laid.retain(|laid| coming.pages.contains(&laid.shown));
-        let before_choice = coming.before_choice.min(coming.pages.len());
-        let (before, after) = coming.pages.split_at(before_choice);
-        if self.prepare_pages(exec, before, budget, renderer)?
-            || self.prepare_options(&coming.options, budget, renderer)?
-            || self.prepare_pages(exec, after, budget, renderer)?
-        {
-            return Ok(());
+        self.laid.retain(|laid| coming.contains(&laid.shown));
+        for shown in coming {
+            match self.laid.iter().position(|laid| laid.shown == *shown) {
+                Some(at) if self.laid[at].queue.is_empty() => {}
+                Some(at) => {
+                    let mut queue = core::mem::take(&mut self.laid[at].queue);
+                    let fits = self.bake_ahead(&mut queue, budget, renderer)?;
+                    if fits {
+                        self.laid[at].queue = queue;
+                    }
+                    return Ok(());
+                }
+                None => {
+                    let mut laid = self.lay(exec, shown)?;
+                    self.bake_ahead(&mut laid.queue, budget, renderer)?;
+                    self.laid.push(laid);
+                    return Ok(());
+                }
+            }
         }
         if self.queue.is_empty() {
             self.file(exec, log, 1)?;
@@ -574,60 +596,6 @@ impl Story {
         Ok(())
     }
 
-    /// [`Self::prepare`]'s frame on `pages`. False when they need nothing more.
-    fn prepare_pages<R: gfx::Renderer>(
-        &mut self,
-        exec: &Exec,
-        pages: &[Shown],
-        budget: usize,
-        renderer: &mut R,
-    ) -> Result<bool, String>
-    where
-        R::Error: core::fmt::Debug,
-    {
-        for shown in pages {
-            match self.laid.iter().position(|laid| laid.shown == *shown) {
-                Some(at) if self.laid[at].queue.is_empty() => {}
-                Some(at) => {
-                    let mut queue = core::mem::take(&mut self.laid[at].queue);
-                    let fits = self.bake_ahead(&mut queue, budget, renderer)?;
-                    if fits {
-                        self.laid[at].queue = queue;
-                    }
-                    return Ok(true);
-                }
-                None => {
-                    let mut laid = self.lay(exec, shown)?;
-                    self.bake_ahead(&mut laid.queue, budget, renderer)?;
-                    self.laid.push(laid);
-                    return Ok(true);
-                }
-            }
-        }
-        Ok(false)
-    }
-
-    /// [`Self::prepare`]'s frame on a choice's `options`. False when they need nothing more.
-    fn prepare_options<R: gfx::Renderer>(
-        &mut self,
-        options: &[OptionText],
-        budget: usize,
-        renderer: &mut R,
-    ) -> Result<bool, String>
-    where
-        R::Error: core::fmt::Debug,
-    {
-        if options.is_empty() {
-            return Ok(false);
-        }
-        self.lay_options(options);
-        let mut queue = core::mem::take(&mut self.options.queue);
-        let bakes = !queue.is_empty();
-        self.bake_ahead(&mut queue, budget, renderer)?;
-        self.options.queue = queue;
-        Ok(bakes)
-    }
-
     /// Lays out `options`, unless they stand already.
     fn lay_options(&mut self, options: &[OptionText]) {
         if self.options.hold(options) {
@@ -640,15 +608,12 @@ impl Story {
                     .place_option(&option.text, option.button, OPTION_STYLE)
             })
             .collect();
-        let mut queue = self.unbaked(placed.iter().flatten().map(|one| one.key).collect());
-        queue.reverse();
         self.options = Options {
             texts: options
                 .iter()
                 .map(|option| (option.text.clone(), option.button))
                 .collect(),
             glyphs: placed.into_iter().map(glyphs).collect(),
-            queue,
         };
     }
 
@@ -662,10 +627,13 @@ impl Story {
     {
         self.lay_options(options);
         let needed = missing(self.options.glyphs.iter().flatten());
-        self.bake_late(&needed, renderer)?;
+        let (late, _) = self
+            .option_sheet
+            .bake_late(&mut self.fonts, &needed, renderer)?;
+        self.count_late(late);
         for glyph in self.options.glyphs.iter_mut().flatten() {
             if glyph.unbaked() {
-                glyph.ink = self.sheet.ink(&glyph.placed);
+                glyph.ink = self.option_sheet.ink(&glyph.placed);
             }
         }
         Ok(())

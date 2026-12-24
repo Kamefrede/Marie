@@ -518,19 +518,10 @@ pub trait Pictures {
     }
 }
 
-/// What a lookahead found.
-struct LookedAhead {
-    /// Its pages: the options are still to place.
-    coming: scene::page::Coming,
-    options: Vec<String>,
-    /// The tiles a filter set among them draws ([`Engine::filters_ahead`]).
-    bakes: Vec<(TextureId, gfx::Filter)>,
-}
-
 /// Where a lookahead run stopped.
 enum Ahead {
-    /// At an unanswered choice, with its enabled options and their texts.
-    Choice(Vec<u32>, Vec<String>),
+    /// At an unanswered choice, with its enabled options.
+    Choice(Vec<u32>),
     /// Where the title dialog opens: at it, or at the scenario's end, which returns to it.
     Title,
     Other,
@@ -1317,10 +1308,9 @@ pub struct Engine<'a> {
     bgm_duck: BgmDuck,
     /// Pages cleared since the platform last took them, each with the alignment and the boxes it showed with.
     pub pages: Vec<(Vec<u32>, scene::text::Align, scene::text::Boxes)>,
-    /// What the last lookahead ran past, so the platform can prepare its text.
-    pub ahead: scene::page::Coming,
-    /// The option texts of the choice the last lookahead stopped at, until [`Self::ahead`] has them placed.
-    options_ahead: Vec<String>,
+    /// The page on show as the last lookahead found it, then the pages it ran past, every branch's in order, so the platform
+    /// can prepare their text. A page stands once for each segment that adds messages to it.
+    pub ahead: Vec<scene::page::Shown>,
     /// Audio commands since the platform last took them, in script order.
     pub audio: Vec<Audio>,
     /// A load's rising starts and when they play: see [`save::LOAD_START_MS`].
@@ -2163,8 +2153,7 @@ impl<'a> Engine<'a> {
             voice_slot: None,
             bgm_duck: BgmDuck::default(),
             pages: Vec::new(),
-            ahead: scene::page::Coming::default(),
-            options_ahead: Vec::new(),
+            ahead: Vec::new(),
             audio: Vec::new(),
             load_rises: None,
             load_black: None,
@@ -5007,7 +4996,6 @@ impl<'a> Engine<'a> {
         self.parts.titled = self.scene.layers.len() - self.parts.staged;
         self.draw_title(time, pictures);
         self.play_extra_music(time, sink);
-        self.place_options_ahead(pictures);
         // PC main-15 `fade`: the options draw under the menu's bar, its yes/no boxes and the quick load's black.
         // reader-6, `hide7`: the options' plates and texts stop drawing on the frame of the player's hide at a choice
         // and draw again on the frame it ends, with no fade.
@@ -5804,8 +5792,12 @@ impl<'a> Engine<'a> {
 
     /// At a message wait or the scenario start, requests the pictures the script names over the next messages, and at
     /// a choice over every branch's next messages, so they are resident before the change (architecture §3.4).
-    fn look_ahead(&self, pictures: &mut impl Pictures) -> LookedAhead {
-        let (runs, options, title) = self.ahead_commands();
+    /// Returns the pages it ran past ([`Self::ahead`]) and the tiles a filter set among them draws ([`Engine::filters_ahead`]).
+    fn look_ahead(
+        &self,
+        pictures: &mut impl Pictures,
+    ) -> (Vec<scene::page::Shown>, Vec<(TextureId, gfx::Filter)>) {
+        let (runs, title) = self.ahead_commands();
         let commands = self.shown_ahead(&runs);
         let mut dresses = self.held_dresses();
         let (mut shown, mut blur) = self.held_cg();
@@ -5899,16 +5891,11 @@ impl<'a> Engine<'a> {
         }
         let bakes = self.filters_ahead(&commands, pictures);
         pictures.look_ahead(false);
-        LookedAhead {
-            coming: self.pages_ahead(&runs),
-            options,
-            bakes,
-        }
+        (self.pages_ahead(&runs), bakes)
     }
 
-    /// The page on show once the held commands apply, then each page `runs` go through, as the window will lay it out, and
-    /// how many of them come before the choice the first run ends at.
-    fn pages_ahead(&self, runs: &[Vec<Command>]) -> scene::page::Coming {
+    /// The page on show once the held commands apply, then each page `runs` go through, as the window will lay it out.
+    fn pages_ahead(&self, runs: &[Vec<Command>]) -> Vec<scene::page::Shown> {
         let mut standing = PageAhead {
             messages: self.page.clone(),
             window: self.window.clone(),
@@ -5921,20 +5908,14 @@ impl<'a> Engine<'a> {
             standing.take(command, &mut pages);
         }
         standing.show(&mut pages);
-        let mut before_choice = None;
         for run in runs {
             let mut standing = standing.clone();
             for command in run {
                 standing.take(command, &mut pages);
             }
             standing.show(&mut pages);
-            before_choice.get_or_insert(pages.len());
         }
-        scene::page::Coming {
-            before_choice: before_choice.unwrap_or(pages.len()),
-            pages,
-            options: Vec::new(),
-        }
+        pages
     }
 
     /// The picture tiles a filter the script sets over the next messages will draw through: the charas or the `<cg>`
@@ -5998,25 +5979,11 @@ impl<'a> Engine<'a> {
         bakes
     }
 
-    /// Places the coming choice's option texts, once `select.svg` has loaded.
-    fn place_options_ahead(&mut self, pictures: &mut impl Pictures) {
-        if self.options_ahead.is_empty() {
-            return;
-        }
-        // A failure is reported when the choice draws.
-        let placed = self.choice_screen.ahead(&self.options_ahead, pictures);
-        if let Some(options) = placed.unwrap_or_else(|_| Some(Vec::new())) {
-            self.ahead.options = options;
-            self.options_ahead.clear();
-        }
-    }
-
     /// Runs the lookahead: keeps the messages it ran past and queues the tiles not offered before.
     fn look_ahead_now(&mut self, pictures: &mut impl Pictures) {
-        let ahead = self.look_ahead(pictures);
-        self.ahead = ahead.coming;
-        self.options_ahead = ahead.options;
-        for bake in ahead.bakes {
+        let bakes;
+        (self.ahead, bakes) = self.look_ahead(pictures);
+        for bake in bakes {
             if self.bakes.offered.insert(bake) {
                 self.bakes.queue.push_back(bake);
             }
@@ -6029,23 +5996,21 @@ impl<'a> Engine<'a> {
         self.bakes.queue.pop_front()
     }
 
-    /// The scene commands the script issues over the next messages, one run for each branch at a choice, the choice's
-    /// option texts, and whether one path returns to the title.
-    fn ahead_commands(&self) -> (Vec<Vec<Command>>, Vec<String>, bool) {
+    /// The scene commands the script issues over the next messages, one run for each branch at a choice, and whether one
+    /// path returns to the title.
+    fn ahead_commands(&self) -> (Vec<Vec<Command>>, bool) {
         let mut commands = Vec::new();
         let first = self.run_ahead(Vec::new(), &mut commands);
         let mut runs = vec![commands];
         let mut title = matches!(first, Ahead::Title);
-        let mut options = Vec::new();
-        if let Ahead::Choice(picks, texts) = first {
-            options = texts;
-            for pick in picks {
+        if let Ahead::Choice(options) = first {
+            for pick in options {
                 let mut commands = Vec::new();
                 title |= matches!(self.run_ahead(vec![pick], &mut commands), Ahead::Title);
                 runs.push(commands);
             }
         }
-        (runs, options, title)
+        (runs, title)
     }
 
     /// Each character's dress once the held commands apply.
@@ -6227,10 +6192,10 @@ impl<'a> Engine<'a> {
                 ) => {}
                 Stop::Wait(Wait::Key) if messages + 1 < LOOKAHEAD_MESSAGES => messages += 1,
                 Stop::Wait(Wait::Unanswered) => {
-                    let texts = natives.unanswered_texts();
-                    let texts = texts.into_iter().map(str::to_owned).collect();
-                    let picks = natives.unanswered.take();
-                    return picks.map_or(Ahead::Other, |picks| Ahead::Choice(picks, texts));
+                    return natives
+                        .unanswered
+                        .take()
+                        .map_or(Ahead::Other, Ahead::Choice);
                 }
                 Stop::Wait(Wait::Dialog(TITLE_DIALOG) | Wait::ScenarioEnd) => return Ahead::Title,
                 Stop::Wait(Wait::Key | Wait::Dialog(_) | Wait::TitlePoint)

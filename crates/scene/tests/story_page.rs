@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use format::exec::Exec;
 use gfx::{DrawList, Pass, Quad, Target, TextureId};
-use scene::page::{BAKES_AHEAD, Coming, Logged, Shown, Story};
+use scene::page::{BAKES_AHEAD, Logged, OPTION_SHEET_SIZE, Shown, Story};
 use scene::story::{OptionText, SHORT, Style};
 use scene::text::{Align, FONT_SIZE, Labels, Reveal};
 use scene::{Mark, Text};
@@ -93,14 +93,6 @@ fn story() -> (Story, Labels) {
         Story::new(Arc::clone(&font), Arc::new([]), &mut Writes::default()).unwrap(),
         Labels::new(font, &mut Writes::default()).unwrap(),
     )
-}
-
-fn coming(pages: &[Shown]) -> Coming {
-    Coming {
-        pages: pages.to_vec(),
-        before_choice: pages.len(),
-        options: Vec::new(),
-    }
 }
 
 /// The quads `text` draws on a frame.
@@ -233,7 +225,7 @@ fn a_page_prepared_ahead_bakes_nothing_on_the_frame_that_shows_it() {
         text.0
             .prepare(
                 &exec,
-                &coming(std::slice::from_ref(&page)),
+                std::slice::from_ref(&page),
                 std::iter::empty(),
                 BAKES_AHEAD,
                 &mut renderer,
@@ -262,7 +254,7 @@ fn a_turned_page_leaves_the_pages_after_it_laid_out() {
     let prepare = |text: &mut Story, coming: &[Shown]| {
         text.prepare(
             &exec,
-            &self::coming(coming),
+            coming,
             std::iter::empty(),
             BAKES_AHEAD,
             &mut Writes::default(),
@@ -294,7 +286,7 @@ fn a_page_of_italics_skipped_to_after_idle_frames_bakes_nothing() {
         text.0
             .prepare(
                 &exec,
-                &Coming::default(),
+                &[],
                 std::iter::empty(),
                 BAKES_AHEAD,
                 &mut Writes::default(),
@@ -326,7 +318,7 @@ fn a_turn_keeps_what_a_coming_page_still_has_to_bake() {
         text.0
             .prepare(
                 &exec,
-                &self::coming(&coming[from..]),
+                &coming[from..],
                 std::iter::empty(),
                 BAKES_AHEAD,
                 &mut Writes::default(),
@@ -366,9 +358,8 @@ fn a_choices_options_are_drawn_with_the_story_texts_glyphs() {
     let expected = [(black, left), (white, left), (black, stay), (read, stay)];
     let expected = expected.map(|(colour, count)| vec![colour; count]).concat();
     assert_eq!(colours, expected);
-    let (_, side, _) = text.0.letters();
     #[expect(clippy::cast_precision_loss, reason = "a sheet's side")]
-    let side = side as f32;
+    let side = OPTION_SHEET_SIZE as f32;
     for quad in &quads {
         let ([left, top], [right, bottom]) = (quad.corners[0], quad.corners[3]);
         let [from_x, from_y, to_x, to_y] = quad.uv.map(|part| part * side);
@@ -387,24 +378,25 @@ fn a_choices_options_are_drawn_with_the_story_texts_glyphs() {
     assert!((middle - 450.5).abs() <= 1.5, "{middle}");
 }
 
+/// A held skip shows a choice whole on a frame nothing prepared.
 #[test]
-fn a_choice_prepared_ahead_bakes_nothing_on_the_frame_that_shows_it() {
-    let exec = exec(&["one two"]);
-    let options = vec![option("Quiet, zebra!", [1.0; 3]), option("Jump?", [1.0; 3])];
-    let coming = Coming {
-        options: options.clone(),
-        ..coming(&[shown(None)])
-    };
+fn a_choice_on_the_first_frame_bakes_nothing() {
     let mut text = story();
-    for _ in 0..60 {
-        let log = std::iter::empty();
-        text.0
-            .prepare(&exec, &coming, log, BAKES_AHEAD, &mut Writes::default())
-            .unwrap();
-    }
+    let options = vec![
+        option("Stay, then?", [1.0; 3]),
+        option("Don't go!", [1.0; 3]),
+    ];
     let quads = draw(&mut text, Text::Options(options), WHOLE);
-    assert_eq!(quads.len(), 2 * "Quiet,zebra!Jump?".len());
+    assert_eq!(quads.len(), 2 * "Stay,then?Don'tgo!".len());
     assert_eq!(text.0.bakes.late, 0);
+}
+
+#[test]
+fn an_option_with_letters_no_other_has_still_shows_whole() {
+    let mut text = story();
+    let options = Text::Options(vec![option("Quiz 7", [1.0; 3])]);
+    assert_eq!(draw(&mut text, options, WHOLE).len(), 2 * "Quiz7".len());
+    assert!(text.0.bakes.late > 0);
 }
 
 #[test]

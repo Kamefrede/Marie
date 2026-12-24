@@ -15,7 +15,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use engine::choice_screen::ChoiceScreen;
+use engine::choice_screen::{ChoiceOption, ChoiceScreen};
 use format::exec::Exec;
 use glyph::raster::Bitmap;
 use scene::story::{
@@ -708,10 +708,17 @@ pub fn run(data_dir: &Path, options: &[String]) -> Result<(), String> {
     let choices: BTreeSet<_> = walks.labels.choices.union(&walks.play.choices).collect();
     let mut screen = ChoiceScreen::default();
     for (id, texts) in (0..).zip(choices) {
-        let options = screen
-            .ahead(texts, &mut Screens(&archives))?
-            .ok_or("the choice screen did not load")?;
-        check.choice(id, &options)?;
+        let options = texts.iter().map(|text| ChoiceOption {
+            text: text.clone(),
+            marked: false,
+        });
+        let options: Vec<ChoiceOption> = options.collect();
+        let mut missing = Vec::new();
+        screen.draw(0, &options, None, &mut Screens(&archives), &mut missing);
+        if screen.texts.len() != options.len() {
+            return Err(format!("the choice screen did not draw: {missing:?}"));
+        }
+        check.choice(id, &screen.texts)?;
     }
     println!(
         "pages {} (label walk {}, play walk {}), frame unknown {unknown}, speakers {}",

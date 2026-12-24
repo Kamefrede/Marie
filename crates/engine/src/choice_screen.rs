@@ -97,32 +97,6 @@ impl ChoiceScreen {
             .collect()
     }
 
-    /// The option texts of the choice ahead, `texts`, where [`Self::draw`] will place them: `None` while `select.svg`
-    /// loads.
-    ///
-    /// # Errors
-    /// When `select.svg` failed to load.
-    pub fn ahead(
-        &mut self,
-        texts: &[String],
-        pictures: &mut impl Pictures,
-    ) -> Result<Option<Vec<OptionText>>, String> {
-        if self.dialog.is_none() {
-            self.dialog = Dialog::load(pictures, SVG)?;
-        }
-        let Some(dialog) = &self.dialog else {
-            return Ok(None);
-        };
-        let placed = texts.iter().zip(buttons(dialog, texts.len()));
-        let placed = placed.map(|(text, button)| OptionText {
-            text: text.clone(),
-            button,
-            colour: [1.0; 3],
-            opacity: 1.0,
-        });
-        Ok(Some(placed.collect()))
-    }
-
     /// The layers frame `frame` shows for a choice of `options` with option `focus` focused, if any, top last. Pictures still
     /// loading are left out; failures join `missing` once.
     pub fn draw(
@@ -296,11 +270,6 @@ impl ChoiceScreen {
                 .is_some()
         })
     }
-}
-
-/// The buttons of a choice of `count` options, each its box in display pixels.
-fn buttons(dialog: &Dialog, count: usize) -> impl Iterator<Item = [f32; 4]> {
-    (0..count).filter_map(move |index| dialog.button_box(place(dialog.size(), index, count), 0))
 }
 
 /// The options' alpha `seconds` into their fade in.

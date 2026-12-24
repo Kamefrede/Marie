@@ -99,7 +99,7 @@ fn the_title_dialog_looks_ahead_to_the_first_page() {
 
     assert_eq!(engine.page, []);
     assert_eq!(
-        engine.ahead.pages,
+        engine.ahead,
         [Shown {
             messages: vec![FIRST_MESSAGE],
             column: SHORT,

@@ -119,16 +119,10 @@ fn tag(code: &mut Vec<u8>, data: &mut Vec<u8>, text: &str) {
 /// `main`: a three-option choice whose first option is disabled, then `<one>` when option 1 is picked and `<two>`
 /// otherwise.
 fn exec() -> Exec {
-    exec_with(|_| {})
-}
-
-/// [`exec`] with `before` the choice.
-fn exec_with(before: impl FnOnce(&mut Vec<u8>)) -> Exec {
     let mut code = Vec::new();
     let mut data = Vec::new();
     // main@title's title point, which a return to the title resumes after.
     send(&mut code, 157, 0);
-    before(&mut code);
     send(&mut code, 115, 0);
     for (word, text) in [
         (0, "a"),
@@ -791,27 +785,6 @@ fn an_option_picked_before_is_marked_in_a_new_game_and_after_a_load() {
     next.set_config("EnableReadColor", "FALSE".to_owned());
     next.step(&mut Log::default(), &mut None_).unwrap();
     assert_eq!(option_colours(&next), [WHITE, WHITE], "off");
-}
-
-/// The lookahead hands the platform the options' texts where the choice will draw them, so none is baked late.
-#[test]
-fn the_lookahead_places_the_options_where_the_choice_draws_them() {
-    let exec = exec_with(|code| send(code, 220, 0));
-    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
-    while engine.ahead.options.is_empty() {
-        engine.step(&mut Log::default(), &mut None_).unwrap();
-        assert!(engine.frame < 30, "the lookahead places the options");
-    }
-    assert_eq!(engine.choice(), None, "the page before still waits");
-    engine.input(Input::Confirm, &mut Log::default()).unwrap();
-    let ahead = engine.ahead.options.clone();
-    open_choice(&mut engine);
-    let places = |texts: &[scene::story::OptionText]| -> Vec<_> {
-        let places = texts.iter().map(|one| (one.text.clone(), one.button));
-        places.collect()
-    };
-    assert_eq!(ahead.len(), 2);
-    assert_eq!(places(&ahead), places(&engine.choice_screen.texts));
 }
 
 /// Skip and auto stop at a choice, so neither picks nor marks an option.
