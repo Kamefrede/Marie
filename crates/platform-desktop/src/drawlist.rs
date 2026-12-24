@@ -227,6 +227,9 @@ pub struct Pages {
     released: bool,
     /// When the page last called is clicked on, once the skip has let go.
     click_at: Option<Micros>,
+    /// Whether the frame before showed its screen whole: a page too long for the window types on over further screens,
+    /// each turned by its own click and none by a page call.
+    was_revealed: bool,
 }
 
 /// Each PC `page` record's key and the `t_us` from it to the record after it.
@@ -327,6 +330,7 @@ impl Pages {
             skip_until,
             released: false,
             click_at: None,
+            was_revealed: false,
         })
     }
 
@@ -385,7 +389,9 @@ impl Pages {
         if let Some(until) = &self.skip_until {
             self.released |= called.iter().any(|(_, key)| key == until);
         }
-        if self.released && !called.is_empty() {
+        let was_revealed = std::mem::replace(&mut self.was_revealed, revealed);
+        let screen_ended = revealed && !was_revealed;
+        if self.released && (screen_ended || !called.is_empty()) {
             self.click_at = Some(engine::frame_time(frame) + CLICK_AFTER);
         }
         let shown = std::mem::replace(&mut self.shown, called);
@@ -523,6 +529,35 @@ mod tests {
             (false, true),
             "the next page's click"
         );
+        drop(pages);
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// Ours' larger text cuts a long page into screens the PC has not: after its one page call each further screen
+    /// needs a click too (main-43: `ma_10_m_10f` stayed on 23011's second screen).
+    #[test]
+    fn after_the_release_each_further_screen_of_a_page_is_clicked_on_too() {
+        let path = std::env::temp_dir().join(format!("marie-screens-{}.jsonl", std::process::id()));
+        let until = Key::new("l".to_owned(), 2, 0);
+        let mut pages =
+            Pages::new(&path, HashMap::new(), true, Some(300), Some(until.clone())).unwrap();
+        let mut skip = engine::Skip::default();
+        pages.calls.push(("_ms_page", until));
+        let clicks: Vec<u64> = (30..140)
+            .filter(|&frame| {
+                let types_the_second_screen = (61..80).contains(&frame);
+                pages
+                    .frame(
+                        frame,
+                        &DrawList::default(),
+                        !types_the_second_screen,
+                        |_| None,
+                    )
+                    .unwrap();
+                pages.steer(&mut skip, frame + 1)
+            })
+            .collect();
+        assert_eq!(clicks, [59, 109], "1 s after each screen shows whole");
         drop(pages);
         let _ = std::fs::remove_file(path);
     }
