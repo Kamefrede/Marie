@@ -1,5 +1,5 @@
-//! The file the game remembers itself by across boots, beside the slots: the script's globals by name, and the read
-//! marks by label name.
+//! The file the game remembers itself by across boots, beside the slots: the script's globals by name, the read
+//! marks by label name, and the choice options picked.
 //!
 //! The format is ours, little-endian: `MSYS`, a `u32` version, the CRC-32 of every byte after it, then named sections,
 //! each a `u16`-length name and a `u32`-length body. It is versioned apart from [`crate::VERSION`], so a new slot format keeps it. A reader keeps the
@@ -16,6 +16,9 @@ pub const VERSION: u32 = 2;
 const GLOBALS: &str = "globals";
 /// The section of the read marks: a `u32` count, then each label's name and its mark.
 const READ: &str = "read";
+/// The section of the choice options picked: a `u32` count, then each option's label name, its choice's bytes past the
+/// label's start and its place among the choice's options.
+const PICKED: &str = "picked";
 /// The section of the Config items: a `u32` count, then each key, by the PC's registry name, and its value as the PC's
 /// registry holds it, a string.
 const CONFIG: &str = "config";
@@ -33,6 +36,9 @@ pub struct System {
     pub globals: Vec<(String, Vec<u8>)>,
     /// Per label name, the highest message index the reader passed shown whole: the label's text up to it is read.
     pub read: Vec<(String, u32)>,
+    /// Each choice option the player ever picked: the label, its choice's bytes past the label's start, and the option's
+    /// place in the choice.
+    pub picked: Vec<(String, u32, u32)>,
     /// Each Config item the player set, by the PC's key name, with its value as the PC's registry string.
     pub config: Vec<(String, String)>,
     /// The gallery names the player has seen, in the order first seen: only names the PC's table lists.
@@ -75,6 +81,13 @@ impl System {
             put_name(&mut read, name);
             read.extend(mark.to_le_bytes());
         }
+        let mut picked = Vec::new();
+        put_len(&mut picked, self.picked.len());
+        for (label, offset, option) in &self.picked {
+            put_name(&mut picked, label);
+            picked.extend(offset.to_le_bytes());
+            picked.extend(option.to_le_bytes());
+        }
         let mut config = Vec::new();
         put_len(&mut config, self.config.len());
         for (key, value) in &self.config {
@@ -87,6 +100,7 @@ impl System {
         let known = [
             (GLOBALS, globals.as_slice()),
             (READ, read.as_slice()),
+            (PICKED, picked.as_slice()),
             (CONFIG, config.as_slice()),
             (SEEN, seen.as_slice()),
             (SCENES, scenes.as_slice()),
@@ -135,6 +149,15 @@ impl System {
                 for _ in 0..marks.len()? {
                     let label = marks.name()?;
                     system.read.push((label, marks.u32()?));
+                }
+                continue;
+            }
+            if name == PICKED {
+                let mut options = Reader(body);
+                for _ in 0..options.len()? {
+                    let label = options.name()?;
+                    let offset = options.u32()?;
+                    system.picked.push((label, offset, options.u32()?));
                 }
                 continue;
             }
@@ -289,6 +312,7 @@ mod tests {
                 ("g_cv01".into(), vec![0; 8]),
             ],
             read: vec![("start".into(), 12)],
+            picked: vec![("start".into(), 40, 1)],
             config: vec![("MessageSpeed".into(), "7".into())],
             seen: vec!["mv_101".into(), "ev_01a".into()],
             scenes: vec!["first".into()],

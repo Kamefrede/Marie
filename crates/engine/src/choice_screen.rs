@@ -8,6 +8,7 @@ use scene::text::Label;
 use scene::{Layer, Tween};
 
 use crate::Pictures;
+use crate::config::READ_COLOUR;
 use crate::dialog::{Buttons, Dialog, SCALE, TOP};
 
 const SVG: &str = "screen/select/select.svg";
@@ -30,6 +31,14 @@ const PC_PASS_SECONDS: f32 = 1.0 / 60.0;
 /// [`crate::frame_time`]'s rate.
 const FPS: f32 = 30.0;
 
+/// An enabled option as the screen draws it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChoiceOption {
+    pub text: String,
+    /// Its text takes [`READ_COLOUR`] until focused: the player picked it before.
+    pub marked: bool,
+}
+
 pub struct ChoiceScreen {
     /// `select.svg`, loaded once.
     dialog: Option<Dialog>,
@@ -43,8 +52,8 @@ pub struct ChoiceScreen {
     whole: bool,
     /// `select.svg` was still loading at the last draw, so no option showed.
     loading: bool,
-    /// The answered choice's option texts, the picked option and the frame of the pick; its fade out runs from there.
-    answered: Option<(Vec<String>, usize, u64)>,
+    /// The answered choice's options, the picked option and the frame of the pick; its fade out runs from there.
+    answered: Option<(Vec<ChoiceOption>, usize, u64)>,
     /// What failed to load, reported once each.
     reported: Vec<String>,
     /// The layers last drawn, so their textures stay resident.
@@ -87,19 +96,19 @@ impl ChoiceScreen {
             .collect()
     }
 
-    /// The layers frame `frame` shows for a choice of `texts` with option `focus` focused, if any, top last. Pictures still
+    /// The layers frame `frame` shows for a choice of `options` with option `focus` focused, if any, top last. Pictures still
     /// loading are left out; failures join `missing` once.
     pub fn draw(
         &mut self,
         frame: u64,
-        texts: &[&str],
+        options: &[ChoiceOption],
         focus: Option<usize>,
         pictures: &mut impl Pictures,
         missing: &mut Vec<(u64, String)>,
     ) -> &[Layer] {
         self.layers.clear();
         self.labels.clear();
-        self.buttons.resize(0..texts.len(), frame);
+        self.buttons.resize(0..options.len(), frame);
         self.buttons.set(frame, focus, self.over);
         let mut report = |reported: &mut Vec<String>, error: String| {
             if !reported.contains(&error) {
@@ -125,13 +134,14 @@ impl ChoiceScreen {
             fade_in(to_f32(frame + 1 - shown) / FPS)
         };
         let opacity = shown_in * self.fade_out(frame);
-        for (index, &text) in texts.iter().enumerate() {
-            let [x, y] = place(dialog.size(), index, texts.len());
+        for (index, option) in options.iter().enumerate() {
+            let [x, y] = place(dialog.size(), index, options.len());
             let (state, since) = self.buttons.state(index, frame, true);
             // As the show fade, a state's animates run from the tween pass before the frame it entered on: the PC's
             // hover fade drew alpha 0x3d, 0x88, 0xc5, 0xff at 120, 268, 388 and 508 ms past that pass (choice-opacity
             // run 2), `button_over`'s linear 0.5 s.
             let seconds = to_f32(since + 1) / FPS;
+            let focused = focus == Some(index);
             let mut colour = None;
             for placed in dialog.resolve(|_| (state, seconds)) {
                 let href = match placed.paint {
@@ -139,8 +149,17 @@ impl ChoiceScreen {
                     scene::screen::Paint::Text {
                         colour: text, size, ..
                     } => {
-                        colour =
-                            text.map(|text| (text.map(|value| f32::from(value) / 255.0), size));
+                        colour = text.map(|text| {
+                            let own = text.map(|value| f32::from(value) / 255.0);
+                            let [red, green, blue] = READ_COLOUR;
+                            let marked = option.marked && !focused;
+                            let colour = if marked {
+                                [red, green, blue, own[3]]
+                            } else {
+                                own
+                            };
+                            (colour, size)
+                        });
                         continue;
                     }
                     scene::screen::Paint::Fill(_) => continue,
@@ -172,7 +191,7 @@ impl ChoiceScreen {
             self.shown.get_or_insert(frame);
             if let (Some((colour, size)), Some(rect)) = (colour, dialog.button_box([x, y], 0)) {
                 self.labels.push(Label {
-                    text: text.to_owned(),
+                    text: option.text.clone(),
                     size,
                     rect,
                     shift: [0.0; 2],
@@ -225,16 +244,16 @@ impl ChoiceScreen {
         self.labels.clear();
     }
 
-    /// Starts the fade out of a choice of `texts` answered with option `picked` on `frame`.
-    pub fn answer(&mut self, texts: Vec<String>, picked: usize, frame: u64) {
-        self.answered = Some((texts, picked, frame));
+    /// Starts the fade out of a choice of `options` answered with option `picked` on `frame`.
+    pub fn answer(&mut self, options: Vec<ChoiceOption>, picked: usize, frame: u64) {
+        self.answered = Some((options, picked, frame));
     }
 
-    /// The answered choice's texts and picked option while its fade out runs on `frame`.
+    /// The answered choice's options and picked option while its fade out runs on `frame`.
     #[must_use]
-    pub fn closing(&self, frame: u64) -> Option<(Vec<String>, usize)> {
-        let (texts, picked, at) = self.answered.as_ref()?;
-        (frame < at + ANSWER_FADE_FRAMES).then(|| (texts.clone(), *picked))
+    pub fn closing(&self, frame: u64) -> Option<(Vec<ChoiceOption>, usize)> {
+        let (options, picked, at) = self.answered.as_ref()?;
+        (frame < at + ANSWER_FADE_FRAMES).then(|| (options.clone(), *picked))
     }
 
     /// The options' alpha factor on `frame` from the answer's fade out, 1 before any answer. The fade runs from one PC
@@ -304,7 +323,7 @@ mod tests {
     #[test]
     fn answered_options_fade_out_on_the_pcs_out_expo() {
         let mut screen = ChoiceScreen::default();
-        screen.answer(vec!["a".into(), "b".into()], 1, 100);
+        screen.answer(Vec::new(), 1, 100);
         // PC frame 4481: every option window at 0.7576, 20 ms into the fade.
         let pc = 1.0 - fade_in(0.020);
         assert!((pc - 0.7576).abs() < 1e-3, "{pc}");

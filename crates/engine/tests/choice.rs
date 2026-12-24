@@ -738,3 +738,54 @@ fn the_menus_title_at_an_open_choice_clears_it() {
     engine.input(Input::Confirm, &mut log).unwrap();
     assert!(log.0.is_empty(), "no pick during the return: {:?}", log.0);
 }
+
+/// Steps to the open choice's first drawn frame.
+fn open_choice(engine: &mut Engine<'_>) {
+    while engine.choice_screen.labels.is_empty() {
+        engine.step(&mut Log::default(), &mut None_).unwrap();
+        assert!(engine.frame < 30, "the choice shows");
+    }
+}
+
+fn option_colours(engine: &Engine<'_>) -> Vec<[f32; 3]> {
+    let labels = &engine.choice_screen.labels;
+    labels
+        .iter()
+        .map(|label| [label.colour[0], label.colour[1], label.colour[2]])
+        .collect()
+}
+
+/// Under Config's `EnableReadColor` an option picked in an earlier playthrough shows in the read colour at rest, and
+/// in the art's own red focused. Loading a save made before the pick leaves the mark.
+#[test]
+fn an_option_picked_before_is_marked_in_a_new_game_and_after_a_load() {
+    const WHITE: [f32; 3] = [1.0; 3];
+    const RED: [f32; 3] = [1.0, 0.0, 0.0];
+    let exec = exec();
+    let mut store = saves::slot::Memory::default();
+    let mut first = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    first.set_config("EnableReadColor", "TRUE".to_owned());
+    open_choice(&mut first);
+    assert_eq!(option_colours(&first), [WHITE, WHITE], "none picked yet");
+    let before = first.save().unwrap().to_bytes().unwrap();
+    first.answer(2, &mut Log::default()).unwrap();
+    first.store_system(&mut store).unwrap();
+
+    let mut next = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    next.load_system(&mut store).unwrap();
+    open_choice(&mut next);
+    assert_eq!(option_colours(&next), [WHITE, engine::config::READ_COLOUR]);
+    next.choice_focus = Some(1);
+    next.step(&mut Log::default(), &mut None_).unwrap();
+    assert_eq!(option_colours(&next), [WHITE, RED], "focused");
+
+    next.load(saves::Save::from_bytes(&before).unwrap(), &mut None_)
+        .unwrap();
+    next.choice_screen.labels.clear();
+    open_choice(&mut next);
+    assert_eq!(option_colours(&next), [WHITE, engine::config::READ_COLOUR]);
+
+    next.set_config("EnableReadColor", "FALSE".to_owned());
+    next.step(&mut Log::default(), &mut None_).unwrap();
+    assert_eq!(option_colours(&next), [WHITE, WHITE], "off");
+}

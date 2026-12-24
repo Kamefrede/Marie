@@ -36,7 +36,7 @@ use std::time::{Duration, Instant};
 
 pub use camera::Camera;
 pub use changes::Changes;
-use choice_screen::ChoiceScreen;
+use choice_screen::{ChoiceOption, ChoiceScreen};
 use file_screen::FileScreen;
 use format::exec::Exec;
 use format::screen::{self, Screen};
@@ -2394,12 +2394,8 @@ impl<'a> Engine<'a> {
         let index = self
             .choice()
             .and_then(|enabled| enabled.iter().position(|&option| option == picked));
-        let texts = self
-            .natives
-            .unanswered_texts()
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
+        let options = self.choice_options();
+        let place = self.choice_place();
         if matches!(self.quick, Some(Quick::Auto { .. })) {
             match self.save() {
                 Ok(save) => {
@@ -2412,11 +2408,51 @@ impl<'a> Engine<'a> {
         }
         let value = self.natives.answer(picked, sink)?;
         if let Some(index) = index {
-            self.choice_screen.answer(texts, index, self.frame);
+            self.choice_screen.answer(options, index, self.frame);
+        }
+        if let Some((label, offset)) = place {
+            let option = (label, offset, picked);
+            let known = &mut self.run.system.picked;
+            if !known.contains(&option) {
+                known.push(option);
+            }
         }
         self.choice_focus = None;
         self.choice_screen.over = None;
         self.vm.set_result(value).map_err(|error| error.to_string())
+    }
+
+    /// The open choice's place in the script: its label and its bytes past the label's start, which stand when a splice
+    /// moves the label.
+    fn choice_place(&self) -> Option<(String, u32)> {
+        let label = self.label()?;
+        Some((label.name.clone(), self.vm.ip() - label.offset))
+    }
+
+    /// The open choice's enabled options as the screen draws them, those picked before marked under Config's
+    /// `EnableReadColor`.
+    fn choice_options(&self) -> Vec<ChoiceOption> {
+        let place = config::flag(&self.run.system, "EnableReadColor")
+            .then(|| self.choice_place())
+            .flatten();
+        let picked_before = |option: u32| {
+            place.as_ref().is_some_and(|(label, offset)| {
+                self.run
+                    .system
+                    .picked
+                    .iter()
+                    .any(|known| (&known.0, known.1, known.2) == (label, *offset, option))
+            })
+        };
+        self.choice()
+            .unwrap_or_default()
+            .iter()
+            .zip(self.natives.unanswered_texts())
+            .map(|(&option, text)| ChoiceOption {
+                text: text.to_owned(),
+                marked: picked_before(option),
+            })
+            .collect()
     }
 
     /// A speaker button's press (`0x580040`): it first stops the preview playing (`0x581410`), and a press on the movie
@@ -4937,19 +4973,19 @@ impl<'a> Engine<'a> {
             self.choice_screen.labels.clear();
         } else if self.choice().is_some() {
             self.choice_screen.skip_fade_in(self.skip.held_on());
+            let options = self.choice_options();
             let shown = self.choice_screen.draw(
                 self.frame,
-                &self.natives.unanswered_texts(),
+                &options,
                 self.choice_focus,
                 pictures,
                 &mut self.run.missing,
             );
             self.scene.layers.extend_from_slice(shown);
-        } else if let Some((texts, picked)) = self.choice_screen.closing(self.frame) {
-            let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+        } else if let Some((options, picked)) = self.choice_screen.closing(self.frame) {
             let shown = self.choice_screen.draw(
                 self.frame,
-                &texts,
+                &options,
                 Some(picked),
                 pictures,
                 &mut self.run.missing,
