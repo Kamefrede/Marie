@@ -274,7 +274,7 @@ fn confirm_card(card: &Path) -> bool {
 }
 
 fn pick_out() -> Option<PathBuf> {
-    println!("Choose a folder to write the converted game into. It needs about 4.3 GB free.");
+    println!("Choose a folder to write the converted game into. It needs about 4.6 GB free.");
     FileDialog::new()
         .set_title("Choose a folder for the converted game")
         .pick_folder()

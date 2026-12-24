@@ -8,7 +8,7 @@ on a PC and copy them to the Vita.
 - **The game on Steam:** Dies irae ~Amantes amentes~, installed on a PC.
 - **The free English 18+ patch.** It adds the file `data4.dat`, which the Steam version does not have.
 - **A PS Vita with HENkaku** (or another homebrew enabler) and VitaShell.
-- **A memory card of 8 GB or more**, with **4.3 GB free**. A 4 GB card is too small.
+- **A memory card of 8 GB or more**, with **4.6 GB free**. A 4 GB card is too small.
 - **A PC** to run the converter, and a USB cable or FTP to copy files to the Vita.
 
 ## Steps
@@ -19,15 +19,15 @@ on a PC and copy them to the Vita.
    - With the Vita connected through VitaShell's USB, it offers to write straight to the memory card. Step 3 is then done.
    - Otherwise it asks for a folder on the PC. You can stop it at any time: the next start goes on from there.
 3. Copy the folder `data` and the file `Dies irae.vpk` it wrote to the top of the memory card (`ux0:`), with VitaShell's USB or
-   FTP connection. The game is then in `ux0:data/marie/dies-irae/`. The copy takes from 4 to 15 minutes.
+   FTP connection. The game is then in `ux0:data/marie/dies-irae/`. The copy takes from 4 to 16 minutes.
 4. On the Vita, open `ux0:` in VitaShell and press X on `Dies irae.vpk` to install it. You can delete that file afterwards.
 5. Start Dies irae from the home screen. Its pictures there are made from your own game files.
 
 On Linux the converter needs a desktop and the program zenity to ask for folders. `marie-converter --help` lists the options
 that run it without windows.
 
-When a file is missing or cut short, Marie says so at start and asks you to run the converter again. A second run only writes
-what is missing.
+When a file is missing or cut short, Marie says so at start and asks you to run the converter again. That run writes only
+what is missing or cut short. Then copy the folder `data` again.
 
 ## Your saves
 

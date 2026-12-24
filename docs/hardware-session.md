@@ -26,7 +26,7 @@ The Vita's earlier sessions: hw1 (2026-12-18/19, `art-bench`), the prototype and
 | The PS button in a movie and in the story | 60, 98 | press it, wait 10 s, come back; `frames.csv`, `tty.txt` | the movie or the page goes on where it stood, its sound with it, no error; nothing has ever run this, Vita3K included |
 | A system overlay | 98 | the volume bar, a notification or the battery warning over a page with a running fade | the game goes on under it, no frame passes 33.3 ms, no input leaks through |
 | The first check of a new copy | R10 | the message past 1 s, `log.txt` | the busy message shows and closes, the title follows |
-| The copy to the card | R8 | a clock | the time of 4.3 GB, for the README |
+| The copy to the card | R8 | a clock | the time of 4.6 GB, for the README |
 
 Scripts are in `~/.cache/marie/evidence/`.
 
