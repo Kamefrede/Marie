@@ -7314,6 +7314,11 @@ impl<'a> Engine<'a> {
         Some(command)
     }
 
+    fn pop_applied(&mut self, command: &Command) {
+        self.times.count(command);
+        self.held.pop_front();
+    }
+
     /// Applies the first held command; false while it waits for its pictures or none is held.
     fn apply_one(
         &mut self,
@@ -7407,14 +7412,13 @@ impl<'a> Engine<'a> {
             self.passing.held_since.get_or_insert(self.frame);
             return false;
         }
-        self.times.count(&command);
         if self.restoring == 0 {
             self.mark_seen(&command);
         }
         self.skip_owes_picture(&command);
         self.keep_standing(&command, time);
         self.trace_missing(counts, sink);
-        self.held.pop_front();
+        self.pop_applied(&command);
         let Some(since) = self.passing.held_since.take() else {
             return true;
         };
