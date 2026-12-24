@@ -148,7 +148,7 @@ The flick classifier (`0x7586c`) takes the dominant axis of the motion between d
 | Square | hide the window, press again to bring it back | none | `'H'` |
 | Triangle | system menu | none (dialogs ignore `VK_APPS`) | `VK_APPS` `0x5d` |
 | L | backlog | route/shop page back | `VK_PRIOR` |
-| R | skip toggle | none | `VK_F8` |
+| R | skip toggle; held 0.5 s or more it skips until let go | next page | `VK_F8` |
 | D-pad Up / Down | choice cursor. Otherwise Up opens the backlog and Down advances | move focus | arrows |
 | D-pad Left / Right | menu / skip toggle (engine defaults) | move focus | arrows |
 | Start | auto toggle | none | `'A'` |
