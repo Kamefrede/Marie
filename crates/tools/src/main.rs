@@ -50,7 +50,7 @@
 //! `tools texture-compare <steam-data-dir> <data4.dat> <pictures.txt> <out.csv>` compares candidate texture formats
 //! decoded texels with each listed DZI's source, per picture (`texture_compare`).
 //! `tools vita-install [--every <n>] [--picture <dzi>]... [--pictures <list>] [--check] <steam-data-dir> <data4.dat> <out-dir>` writes the folder the player copies to
-//! `ux0:data/marie/`: `game.dat`, the one archive the Vita reads, and under `install/` the picture packs, one per DZI level,
+//! `ux0:data/marie/dies-irae/`: `game.dat`, the one archive the Vita reads, and under `install/` the picture packs, one per DZI level,
 //! and the movies; last, when nothing failed, the manifest of every file written with its SHA-256 and size, and the
 //! card space the folder needs; a rerun removes the manifest first and keeps `game.dat`, packs and movies already written. `--every <n>` takes every n-th
 //! DZI only; `--picture <dzi>` (repeatable) takes only those DZIs. `--estimate` prints the bytes still to write and converts nothing; a converting run first checks the disk has them free (`install::reserve`). `--check` instead decodes each pack and compares it byte for byte with the source encoded and decoded without a pack.

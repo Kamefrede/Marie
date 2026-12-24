@@ -9,13 +9,13 @@
 # stays at ~/.cache/marie/evidence/vita-game/game.dat (`tools vita-install` writes it there). The run
 # ends when the app writes out/done.txt there or after TIMEOUT_S seconds (default 120); the app's outputs,
 # ux0:data/marie-bench/out/, are then copied to ROOT/out/.
-# MARIE_VITA3K_PLAYER=1: a player's run instead: DATA_DIR's files go into ux0:data/marie/, there is no `bench` file, and the
-# run is meant to last until TIMEOUT_S, which then counts as its end.
+# MARIE_VITA3K_PLAYER=1: a player's run instead: DATA_DIR's files go into ux0:data/marie/dies-irae/, there is no `bench`
+# file, and the run is meant to last until TIMEOUT_S, which then counts as its end.
 # MARIE_VITA3K_SEED: a folder holding pref/{os0,vs0,sa0} (default ~/.cache/marie/vita3k-seed).
 # VITA3K_APPRUN: the Vita3K binary (default the shared build).
 # MARIE_VITA3K_GALLIUM: Mesa's OpenGL driver, d3d12 (default: the host GPU through D3D12, needs Mesa 26.2.6 or newer) or llvmpipe
 # (Mesa's CPU rasteriser). The run fails when Vita3K's logged GPU is not the chosen driver, as Mesa falls back to llvmpipe silently.
-# MARIE_VITA3K_SAVES: a folder copied into ux0:data/marie/saves/ before the run, as a system file `marie` wrote.
+# MARIE_VITA3K_SAVES: a folder copied into ux0:data/marie/dies-irae/saves/ before the run, as a system file `marie` wrote.
 # MARIE_VITA3K_AUDIO=1: record the emulator's mixed output, at full volume, to ROOT/audio.wav through SDL's disk driver. The
 # driver paces itself by the clock, not by a sound card, so the file is the samples in order, not a wall-clock record.
 set -euo pipefail
@@ -41,7 +41,7 @@ bench="$pref/ux0/data/marie-bench"
 mkdir -p "$pref/ux0/app/$title_id" "$bench" "$root/config/Vita3K" "$root/cache/Vita3K" "$root/data"
 cp -a "$seed/pref/os0" "$seed/pref/vs0" "$seed/pref/sa0" "$pref/"
 unzip -q "$vpk" -d "$pref/ux0/app/$title_id"
-player="$pref/ux0/data/marie"
+player="$pref/ux0/data/marie/dies-irae"
 if [[ "${MARIE_VITA3K_PLAYER:-}" == 1 ]]; then
     mkdir -p "$player"
     cp -a "$data/." "$player/"
@@ -50,8 +50,8 @@ else
     touch "$bench/bench"
 fi
 if [[ -n "${MARIE_VITA3K_SAVES:-}" ]]; then
-    mkdir -p "$pref/ux0/data/marie/saves"
-    cp -a "$MARIE_VITA3K_SAVES/." "$pref/ux0/data/marie/saves/"
+    mkdir -p "$pref/ux0/data/marie/dies-irae/saves"
+    cp -a "$MARIE_VITA3K_SAVES/." "$pref/ux0/data/marie/dies-irae/saves/"
 fi
 
 # Keys from Vita3K's config.h; the rest keep their defaults. Asynchronous compilation is off because Vita3K drops

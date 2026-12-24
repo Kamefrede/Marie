@@ -4,7 +4,8 @@
 //! clock, within half a frame ([`engine::pace`]): an early frame waits, and frames the clock has passed are stepped without
 //! drawing. Each flip stays two vblanks, so the 59.94 Hz display sets the pace between those catch-ups.
 //!
-//! A player's run reads `ux0:data/marie/`, runs until the player leaves it, and reads and writes nothing else but saves.
+//! A player's run reads `ux0:data/marie/dies-irae/`, runs until the player leaves it, and reads and writes nothing else but
+//! saves.
 //! A benchmark run is one whose `ux0:data/marie-bench/` holds a file `bench`: it reads that folder instead, with the
 //! control files below, ends after 3,000 frames unless `frames.txt` says otherwise, and writes its logs to `out/`.
 //!
@@ -15,12 +16,12 @@
 //! going to the error log. The run ends when the player closes the box.
 //!
 //! Errors a player would report (a panic, the error that ended the run, no sound, no pad) go to
-//! `ux0:data/marie/log.txt`, one line each with the app's version; a clean run writes nothing there. Past 64 KiB the
+//! `ux0:data/marie/dies-irae/log.txt`, one line each with the app's version; a clean run writes nothing there. Past 64 KiB the
 //! next line starts the file over. A fatal error after boot shows a message box pointing at that file; a panic only
 //! writes its line.
 //!
 //! It reads `game.dat` (exec.dat, the SVGs, DZIs, PNG pictures, the masks and the sound), and the picture packs and
-//! movies `tools vita-install` wrote under `install/`. It writes into `out/`: the trace (`trace.jsonl`), the frame each
+//! movies the converter wrote under `install/`. It writes into `out/`: the trace (`trace.jsonl`), the frame each
 //! picture change ends on (`change-N.ppm`, with `compare.txt`), the frame times (`frames.csv`) and `done.txt` last. `frames.txt`, when
 //! present, holds the frame limit. Sound plays from `game.dat`; `frames.csv` counts the mixer's underrun frames so far, and `underruns.csv` gives each
 //! frame and channel that starved; `movies.csv` gives, per frame and playing movie, the packet count its clock asks for,
@@ -88,21 +89,21 @@ mod vita {
     use crate::one_player::{OnePlayer, Turn};
     use crate::spool::{Spool, Spooled};
 
-    /// The player's folder: the converter's output.
-    const PLAYER_DIR: &str = "ux0:data/marie";
+    /// The player's folder for this game: the converter's output.
+    const PLAYER_DIR: &str = "ux0:data/marie/dies-irae";
     /// The benchmark's folder, used in place of [`PLAYER_DIR`] when it holds [`BENCH_MARKER`].
     const BENCH_DIR: &str = "ux0:data/marie-bench";
     const BENCH_MARKER: &str = "ux0:data/marie-bench/bench";
     const OUT: &str = "ux0:data/marie-bench/out";
-    const SAVES: &str = "ux0:data/marie/saves";
+    const SAVES: &str = "ux0:data/marie/dies-irae/saves";
     const DEFAULT_FRAMES: u64 = 3000;
     static BENCH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     /// The errors a player can send: one line each, written only when something went wrong.
-    const ERROR_LOG: &str = "ux0:data/marie/log.txt";
+    const ERROR_LOG: &str = "ux0:data/marie/dies-irae/log.txt";
     /// Past this size the next line starts [`ERROR_LOG`] over, so it never holds more than 64 KiB and one line.
     const ERROR_LOG_CAP: u64 = 64 * 1024;
     const VERSION: &str = env!("CARGO_PKG_VERSION");
-    const FATAL: &str = "The game stopped on an error.\nIts details are in ux0:data/marie/log.txt.";
+    const FATAL: &str = "The game stopped on an error.\nIts details are in ux0:data/marie/dies-irae/log.txt.";
     const LEVEL: usize = 0;
     /// Architecture §3.1: the frame thread on core 0 above every worker, the I/O thread on core 1.
     const CORE_0: i32 = 0x10000;

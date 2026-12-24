@@ -31,7 +31,7 @@ Scripts are in `~/.cache/marie/evidence/`.
 | The first check of a new copy | R10 | the message past 1 s, `log.txt` | the busy message shows and closes, the title follows |
 | The copy to the card | R8 | a clock | the time of 4.6 GB, for the README |
 
-A player's run writes no `out/` files. For the numbers above the run needs the file `bench` in `ux0:data/marie-bench/`, which also moves the data folder there
+A player's run reads `ux0:data/marie/dies-irae/` and writes no `out/` files. For the numbers above the run needs the file `bench` in `ux0:data/marie-bench/`, which also moves the data folder there
 (`vita-app`'s header): play the first chapter that way, the rest as a player does.
 
 ## The one step only the owner can do: a suspend

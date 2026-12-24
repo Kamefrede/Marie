@@ -1,6 +1,6 @@
 # Saves across releases
 
-A player's saves live in `ux0:data/marie/saves` (Vita) and survive a reinstall. They must also survive an update.
+A player's saves live in `ux0:data/marie/dies-irae/saves` (Vita) and survive a reinstall. They must also survive an update.
 
 ## What is frozen at a release
 
