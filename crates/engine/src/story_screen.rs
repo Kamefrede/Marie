@@ -226,14 +226,16 @@ impl StoryScreen {
         (None, Some(Command::Play(row)))
     }
 
-    /// The nearest unlocked story past the focused one, stopping at the list's ends.
+    /// The next unlocked story past the focused one, wrapping at the list's ends: the PC's list steps a horizontal row
+    /// modulo its count (`0x66e760`, `0x66e772`), as `align='horizontal'` clears its flags (`0x648d35`).
     fn beside_focus(&self, right: bool) -> Option<usize> {
         let focus = self.focus?;
         let open = |row: &usize| self.is_open(*row);
         if right {
-            (focus + 1..self.open.len()).find(open)
+            (focus + 1..self.open.len()).chain(0..focus).find(open)
         } else {
-            (0..focus).rev().find(open)
+            let before = (0..focus).rev();
+            before.chain((focus + 1..self.open.len()).rev()).find(open)
         }
     }
 
@@ -319,4 +321,27 @@ fn item(row: usize) -> [f32; 4] {
 )]
 const fn seconds(micros: Micros) -> f32 {
     (micros / 1_000) as f32 / 1_000.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_arrows_wrap_at_the_ends_and_skip_locked_stories() {
+        let mut screen = StoryScreen::new(0, vec![false, true, false, true, false]);
+        assert_eq!(screen.focus, Some(1));
+        for (key, row) in [
+            (Input::Right, 3),
+            (Input::Right, 1),
+            (Input::Left, 3),
+            (Input::Left, 1),
+        ] {
+            assert_eq!(screen.input(0, key), (Some(SystemSe::Focus), None));
+            assert_eq!(screen.focus, Some(row));
+        }
+        let mut alone = StoryScreen::new(0, vec![false, true]);
+        assert_eq!(alone.input(0, Input::Right), (None, None));
+        assert_eq!(alone.focus, Some(1));
+    }
 }
