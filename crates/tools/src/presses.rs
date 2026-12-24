@@ -259,6 +259,9 @@ fn start_at<'a>(
     label: Option<&str>,
 ) -> Result<Engine<'a>, String> {
     let mut engine = start(exec, archives, label.unwrap_or_default(), false)?;
+    if std::env::var_os("PRESSES_VITA").is_some() {
+        engine.pad = engine::Pad::Vita;
+    }
     let (gallery, errors) =
         engine::extra::Gallery::read(|path| archives.exists(path), |path| archives.read(path));
     if let Some(error) = errors.into_iter().next() {
@@ -420,7 +423,7 @@ fn play_acts(
 ) -> Result<Option<Find>, String> {
     let mut engine = start_at(exec, archives, label)?;
     let mut pictures = Measure::new(archives);
-    let mut store = saves::slot::Memory::default();
+    let mut store = crate::audit_probe::store();
     let mut log = Log::default();
     label.unwrap_or_default().clone_into(&mut log.target);
     log.debug = debug;

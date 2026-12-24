@@ -454,6 +454,17 @@ struct Outcome {
 }
 
 /// The engine as `marie --play --label <label>` starts it, with `g_ex` 1 and the skip's settings.
+pub fn fonts(archives: &Archives) -> Result<scene::story::Fonts, String> {
+    let symbols: std::sync::Arc<[u8]> = archives.read(scene::text::FONT)?.into();
+    let pictures = scene::text::pictures(|path| {
+        let file = archives.read(&format!("data/{path}")).ok()?;
+        let mut rgba = Vec::new();
+        let image = codec::decode_png(&file, &mut rgba).ok()?;
+        Some(scene::text::picture(image.width, image.height, &rgba))
+    });
+    scene::story::Fonts::new(symbols, pictures).map_err(|error| error.to_string())
+}
+
 pub fn start<'a>(
     exec: &'a Exec,
     archives: &Archives,
@@ -461,6 +472,7 @@ pub fn start<'a>(
     skip: bool,
 ) -> Result<Engine<'a>, String> {
     let mut engine = Engine::new(exec, Vec::new(), TextureId(0))?;
+    engine.run.fonts = Some(fonts(archives)?);
     if let Ok(table) = archives.read(engine::translation::PATH) {
         engine.run.translation = table;
     }

@@ -86,6 +86,7 @@
 //! edge band.
 
 mod archives;
+mod audit_probe;
 mod bench_prep;
 mod chapter_sweep;
 mod copy_check;
@@ -206,6 +207,7 @@ fn main() -> ExitCode {
             engine_sweep::run_through(dir.as_ref(), flags, labels)
         }
         Some((command, rest)) if command == "page-fold" => page_fold::main(rest),
+        Some((command, [dir, labels @ ..])) if command == "audit-probe" => audit_probe::run(dir.as_ref(), labels),
         Some((command, [dir])) if command == "story-check" => story_check::run(dir.as_ref()),
         Some((command, [dir])) if command == "route-check" => story_check::run_routes(dir.as_ref()),
         Some((command, [dir, out])) if command == "engine-sweep" => engine_sweep::run(dir.as_ref(), out.as_ref()),

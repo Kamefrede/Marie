@@ -102,6 +102,7 @@ pub fn run(dir: &Path, pages: &str, start: Option<&str>) -> Result<(), String> {
         let mut engine = Engine::new(&exec, Vec::new(), TextureId(0))?;
         engine.run.translation.clone_from(&translation);
         engine.run.mode = engine::Mode::Play;
+        engine.run.fonts = Some(crate::engine_sweep::fonts(&archives)?);
         engine.load_global(&0u32.to_le_bytes())?;
         engine.load_system(&mut store)?;
         engine.set_config("SkipMode", "all".to_owned());
