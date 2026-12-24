@@ -466,7 +466,8 @@ impl Decoder {
         let Some(path) = path else {
             return Ok(());
         };
-        self.open(channel, &path, looping)
+        self.open(channel, &path, looping);
+        Ok(())
     }
 
     /// Sets aside what `channel` plays when `path` starts over it, and hands a voice's own volumes to the mixer.
@@ -547,14 +548,13 @@ impl Decoder {
         Ok(bytes)
     }
 
-    /// Starts file `path` on `channel`, streamed from its first sample.
-    fn open(&mut self, channel: Channel, path: &str, looping: bool) -> Result<(), String> {
-        let entry = self
-            .vfs
-            .lookup(path)
-            .ok_or_else(|| format!("{path} is not mounted"))?;
-        self.start_stream(channel, path, Source::Archive(entry), looping);
-        Ok(())
+    /// Starts file `path` on `channel`, streamed from its first sample. The script names an effect no archive holds
+    /// (`<se src='400'>`, `r_3v2_h01`): the PC finds none either and plays nothing.
+    fn open(&mut self, channel: Channel, path: &str, looping: bool) {
+        match self.vfs.lookup(path) {
+            Some(entry) => self.start_stream(channel, path, Source::Archive(entry), looping),
+            None => log(&format!("marie: sound: {path} is in no archive")),
+        }
     }
 
     /// Starts `source` on `channel`, streamed from its first sample.
