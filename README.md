@@ -54,6 +54,8 @@ On a Vita that confirms with Circle, Cross and Circle change places.
 By touch, while reading: tap for the next page, flick left for auto, right for skip, up for the pages you have read, down for
 the menu. Holding a finger still for a second also starts auto. Touch with three fingers to hide the text.
 
+The Voice tab of the settings has an "18+ scenes" switch: No plays the all-ages version of each scene, or passes it.
+
 Skip passes only text you have read, unless you choose otherwise in the settings. The story you have not reached stays locked
 until you get there: the Other Story button, the pictures under Extra, and the list of routes on New Game.
 

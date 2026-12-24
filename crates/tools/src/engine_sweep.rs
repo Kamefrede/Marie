@@ -1200,11 +1200,15 @@ fn parse_part(text: &str) -> Result<(usize, usize), String> {
         .ok_or_else(|| format!("not a part, as 2/6: {text}"))
 }
 
-pub fn run(data_dir: &Path, out: &Path, part: Option<&str>) -> Result<(), String> {
+/// With `all_ages`, every run plays the versions of the 18+ switch turned off.
+pub fn run(data_dir: &Path, out: &Path, part: Option<&str>, all_ages: bool) -> Result<(), String> {
     let started = Instant::now();
     let (part, parts) = parse_part(part.unwrap_or("1/1"))?;
     let archives = Archives::open(data_dir)?;
-    let exec = archives.script()?;
+    let mut exec = archives.script()?;
+    if all_ages {
+        exec = crate::all_ages::reversed(&exec)?;
+    }
     let labels: Vec<&str> = install::walk::named_labels(&exec)
         .into_iter()
         .skip(part - 1)

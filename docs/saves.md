@@ -42,3 +42,10 @@ Nothing is frozen yet. Until the release, a change bumps `VERSION` and re-record
 ```
 MARIE_RECORD_SAVE=1 cargo test -p saves --test layout
 ```
+
+## The 18+ switch
+
+- The switch is the script global `g_all_ages`: 0, the default, shows the 18+ scenes. The system file keeps it, and a slot's load leaves it.
+- A slot saved inside one version plays that version to its way out. A turned switch counts from the next cut.
+- Read marks: in a label that holds 18+ pages, the plain name marks those alone. `<label>#shared` marks the pages both ways show, `<label>#all-ages` the version played instead. An older file's plain mark still counts for shared pages.
+- With the switch off, a slot whose label holds 18+ pages shows black for its thumbnail. The file is not changed. Pages both ways show in such a label are covered too.

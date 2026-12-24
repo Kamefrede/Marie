@@ -262,7 +262,7 @@ fn differences(adult: &Page, other: &Page) -> Vec<String> {
 
 /// The script with the switch's tests reversed, so that a run with no flag set plays the all-ages versions: the save
 /// check starts its engines so.
-fn reversed(exec: &Exec) -> Result<Exec, String> {
+pub fn reversed(exec: &Exec) -> Result<Exec, String> {
     let address = exec.variable(ALL_AGES).ok_or("no switch")?.address;
     let mut test = vec![0x0D];
     test.extend(address.to_le_bytes());
