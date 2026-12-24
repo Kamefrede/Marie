@@ -168,6 +168,10 @@ Quick save and quick load stay on the menu's `qsave_btn` and `qload_btn`. Front 
   Escape brings it back as Space and a click do. The right click after it opened the menu (its `auto_*` options
   loaded, `check.ogg`): the window was shown by then, so the right click while hidden is still unread, as are the
   wheel (the proxy has no wheel input), a sounding voice, what hides with the window and where hiding is refused.
+  By reading (fix-4): nothing in the command's own path refuses it. The frame's handler `0x650290` passes `0x3ec` on by
+  `0x6217a0` to `GAME_SCREEN`'s proc `0x53c810`, whose case (`0x53cd0a`) calls `0x53d540`: that opens `PSP_HIDE`'s own
+  message loop (`0x53fd90`, sound 6) at once, with no test of a film, a choice or a shown window. The cases beside it
+  do test (config `0x64ebb0`, another `0x652820`). Whether a key reaches `GAME_SCREEN` during a film is unread.
   Ours (`Input::Hide`, Square on the Vita, `hide` in an inputs file): hides at a page wait only (`at_page_wait`:
   no reveal, choice, movie, script lock or title), `check` both ways over the window's 300 ms easeOutSine; hidden,
   a hide, confirm, tap or cancel brings it back and does nothing more, every other input does nothing
