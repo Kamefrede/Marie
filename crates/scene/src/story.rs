@@ -91,8 +91,9 @@ pub const OPTION_STYLE: Style = Style {
     pitch: PITCH,
 };
 
-/// How far below its button's middle an option's line stands, as in the picture the owner picked: its baseline 12 px down.
-const OPTION_DROP: i32 = 5;
+/// How far below the middle of its button's hit box an option's line stands. The box's middle is 7 px above the drawn
+/// button's, and the picture the owner picked has the baseline 12 px below that one.
+const OPTION_DROP: i32 = 12;
 
 /// A choice option's text, one line centred on its button.
 #[derive(Clone, Debug, PartialEq)]
