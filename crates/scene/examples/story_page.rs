@@ -209,8 +209,7 @@ fn main() -> Result<(), String> {
     let mut studio = Studio {
         exec: exec()?,
         story: Story::new(Arc::clone(&symbols), Arc::new([]), &mut sheets)?,
-        labels: Labels::new(Arc::clone(&symbols), &mut sheets)
-            .map_err(|error| error.to_string())?,
+        labels: Labels::new(Arc::clone(&symbols), &mut sheets)?,
         sheets,
         out: Path::new(out),
     };

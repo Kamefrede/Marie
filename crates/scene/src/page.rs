@@ -78,10 +78,36 @@ struct Cell {
 /// A baked glyph's shadow and letter: neither for a space.
 type Cells = Option<[Cell; 2]>;
 
-/// A glyph of a laid-out text, and its shadow's and its letter's quads once it is baked.
+/// What a glyph is drawn by.
+#[derive(Clone, Copy)]
+enum Ink {
+    /// The sheet has not been asked for it yet.
+    Unbaked,
+    /// A space.
+    Blank,
+    /// Its shadow's and its letter's quads.
+    Quads([Quad; 2]),
+}
+
+impl Ink {
+    const fn quads(self) -> Option<[Quad; 2]> {
+        match self {
+            Self::Quads(quads) => Some(quads),
+            Self::Unbaked | Self::Blank => None,
+        }
+    }
+}
+
+/// A glyph of a laid-out text.
 struct Glyph {
     placed: Placed,
-    quads: Option<Option<[Quad; 2]>>,
+    ink: Ink,
+}
+
+impl Glyph {
+    const fn unbaked(&self) -> bool {
+        matches!(self.ink, Ink::Unbaked)
+    }
 }
 
 fn glyphs(placed: Vec<Placed>) -> Vec<Glyph> {
@@ -89,7 +115,7 @@ fn glyphs(placed: Vec<Placed>) -> Vec<Glyph> {
         .into_iter()
         .map(|placed| Glyph {
             placed,
-            quads: None,
+            ink: Ink::Unbaked,
         })
         .collect()
 }
@@ -169,10 +195,11 @@ impl Sheet {
         Ok(())
     }
 
-    fn quads(&self, placed: &Placed) -> Option<Option<[Quad; 2]>> {
-        let cells = self.cells.get(&placed.key)?;
-        Some(cells.map(|cells| {
-            cells.map(|cell| {
+    fn ink(&self, placed: &Placed) -> Ink {
+        match self.cells.get(&placed.key) {
+            None => Ink::Unbaked,
+            Some(None) => Ink::Blank,
+            Some(Some(cells)) => Ink::Quads(cells.map(|cell| {
                 let [left, top] = [0, 1].map(|axis| placed.origin[axis] + cell.offset[axis]);
                 let [from_x, from_y, to_x, to_y] = cell.texels;
                 let [width, height] = [to_x - from_x, to_y - from_y].map(u32::cast_signed);
@@ -189,8 +216,8 @@ impl Sheet {
                     blend: Blend::Alpha,
                     pc_texels: None,
                 }
-            })
-        }))
+            })),
+        }
     }
 }
 
@@ -354,10 +381,10 @@ impl Story {
             .iter()
             .filter(|glyph| reveal.alpha(glyph.placed.record) > 0.0);
         let needed = missing(page.chain(&self.name));
-        self.bake_late(needed, renderer)?;
+        self.bake_late(&needed, renderer)?;
         for glyph in self.page.iter_mut().chain(&mut self.name) {
-            if glyph.quads.is_none() {
-                glyph.quads = self.sheet.quads(&glyph.placed);
+            if glyph.unbaked() {
+                glyph.ink = self.sheet.ink(&glyph.placed);
             }
         }
         Ok(())
@@ -366,14 +393,14 @@ impl Story {
     /// Bakes `needed` now, on the frame that draws them.
     fn bake_late<R: gfx::Renderer>(
         &mut self,
-        needed: Vec<Key>,
+        needed: &[Key],
         renderer: &mut R,
     ) -> Result<(), String>
     where
         R::Error: core::fmt::Debug,
     {
         let mut late = 0;
-        for &key in &needed {
+        for &key in needed {
             if self.sheet.cells.contains_key(&key) {
                 continue;
             }
@@ -383,7 +410,7 @@ impl Story {
             }
             self.turn(renderer)?;
             // The frame's own glyphs alone: they fit an empty sheet.
-            for &key in &needed {
+            for &key in needed {
                 self.sheet.bake(&mut self.fonts, key, renderer)?;
             }
             break;
@@ -405,7 +432,7 @@ impl Story {
         self.log.iter_mut().for_each(|entry| entry.baked = false);
         let entries = self.log.iter_mut().flat_map(|entry| &mut entry.glyphs);
         for glyph in self.page.iter_mut().chain(&mut self.name).chain(entries) {
-            glyph.quads = None;
+            glyph.ink = Ink::Unbaked;
         }
         Ok(())
     }
@@ -558,13 +585,13 @@ impl Story {
                 .iter()
                 .flat_map(|entry| &entry.glyphs),
         );
-        self.bake_late(needed, renderer)?;
+        self.bake_late(&needed, renderer)?;
         for glyph in self.log[shown]
             .iter_mut()
             .flat_map(|entry| &mut entry.glyphs)
         {
-            if glyph.quads.is_none() {
-                glyph.quads = self.sheet.quads(&glyph.placed);
+            if glyph.unbaked() {
+                glyph.ink = self.sheet.ink(&glyph.placed);
             }
         }
         Ok(())
@@ -582,7 +609,11 @@ impl Story {
             .chain(name)
             .filter_map(|(glyph, alpha)| {
                 let alpha = crate::pc_alpha(alpha);
-                Some((glyph.quads??, alpha)).filter(|_| alpha > 0.0)
+                glyph
+                    .ink
+                    .quads()
+                    .filter(|_| alpha > 0.0)
+                    .map(|quads| (quads, alpha))
             })
             .collect();
         self.push(display, &glyphs, self.colour);
@@ -619,7 +650,7 @@ impl Story {
         let mut top = shift.round();
         let mut glyphs = Vec::new();
         for entry in self.log.iter().take(entries.end).skip(entries.start) {
-            for quads in entry.glyphs.iter().filter_map(|glyph| glyph.quads?) {
+            for quads in entry.glyphs.iter().filter_map(|glyph| glyph.ink.quads()) {
                 let quads = quads.map(|quad| Quad {
                     corners: quad.corners.map(|[x, y]| [x, y + top]),
                     ..quad
@@ -725,7 +756,7 @@ impl Story {
 fn missing<'a>(glyphs: impl Iterator<Item = &'a Glyph>) -> Vec<Key> {
     let mut seen = HashSet::new();
     glyphs
-        .filter(|glyph| glyph.quads.is_none())
+        .filter(|glyph| glyph.unbaked())
         .map(|glyph| glyph.placed.key)
         .filter(|&key| seen.insert(key))
         .collect()

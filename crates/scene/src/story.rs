@@ -55,8 +55,10 @@ pub const TALL: Column = Column {
     height: 455,
 };
 
-/// The speaker's name, one line centred across the `normal` frame's name box, the SVG's 203 and 288 wide. Its capitals, rows
-/// 345 to 360, stand in the middle of the plate: under its line, rows 338 to 341, down to the end of the panel's, row 363.
+/// The speaker's name, one line centred across the `normal` frame's name box, the SVG's 203 and 288 wide.
+///
+/// Its capitals, rows 345 to 360, stand in the middle of the plate: under its line, rows 338 to 341, down to the end of the
+/// panel's, row 363.
 pub const NAME: Column = Column {
     left: 152.25,
     top: 334,
@@ -840,6 +842,8 @@ fn place(
         reason = "a place on the display"
     )]
     let quarters = (x * PLACES as f32).round() as i32;
+    #[expect(clippy::cast_possible_truncation, reason = "a place on the display")]
+    let pen = [x, x + metrics.advance].map(|x| x.round() as i32);
     let (whole, quarter) = (quarters.div_euclid(PLACES), quarters.rem_euclid(PLACES));
     let rise = Style { ppem, pitch: 0 }.at(PICTURE_RISE);
     Placed {
@@ -854,7 +858,7 @@ fn place(
         line,
         reading: false,
         record: letter.record,
-        pen: [x, x + metrics.advance].map(|x| x.round() as i32),
+        pen,
         missing: metrics.missing,
     }
 }

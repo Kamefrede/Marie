@@ -114,12 +114,8 @@ pub fn run(
     let mut store = saves::dir::Dir::new(saves);
     let mut engine = start(&exec, white, options, &mut loader)?;
     engine.run.mode = engine::Mode::Play;
-    let mut text = TextLog::new(
-        &vfs,
-        Box::new(std::io::sink()),
-        &mut engine,
-        &mut loader.renderer,
-    )?;
+    let sink = Box::new(std::io::sink());
+    let mut text = TextLog::new(&vfs, sink, &mut engine, &mut loader.renderer)?;
     load_system(&mut engine, &mut store, options)?;
     while !engine::boot_ready(&mut loader)? {
         std::thread::sleep(Duration::from_millis(1));

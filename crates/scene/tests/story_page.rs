@@ -227,7 +227,8 @@ fn a_page_prepared_ahead_bakes_nothing_on_the_frame_that_shows_it() {
     }
 
     text.0.show(&exec, &page, 0..usize::MAX).unwrap();
-    assert!(!draw(&mut text, Text::Page, WHOLE).is_empty());
+    let glyphs = "Thequickbrownfoxjumpsoverthelazydog.".len() + NAME.len();
+    assert_eq!(draw(&mut text, Text::Page, WHOLE).len(), 2 * glyphs);
 
     assert_eq!(text.0.bakes.late, 0);
 }

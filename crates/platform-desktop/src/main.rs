@@ -1104,7 +1104,7 @@ fn run(
     let exec =
         Exec::parse(&read(&vfs, "data/system/exec.dat")?).map_err(|error| error.to_string())?;
     fs::create_dir_all(out).map_err(|error| format!("{}: {error}", out.display()))?;
-    let text_out = create(&out.join("text.jsonl"))?;
+    let text_out = Box::new(create(&out.join("text.jsonl"))?);
     let mut loader = Loader::start(&vfs, packs, renderer);
     let mut recorder = options
         .drawlist
@@ -1114,7 +1114,7 @@ fn run(
     let mut pages = at_pages(options)?;
     let mut writer = trace_writer(&exec, out, &start_point(options))?;
     let mut engine = start(&exec, white, options, &mut loader)?;
-    let mut text = TextLog::new(&vfs, Box::new(text_out), &mut engine, &mut loader.renderer)?;
+    let mut text = TextLog::new(&vfs, text_out, &mut engine, &mut loader.renderer)?;
     let mut save_at = options.save_at.clone();
     let mut frames = frames_csv(out)?;
     let mut sound = sound::Sound::new(out, Arc::clone(&vfs))?;
@@ -1193,10 +1193,7 @@ fn run(
     recorder.map(drawlist::Recorder::finish).transpose()?;
     pages.map(drawlist::Pages::finish).transpose()?;
     frames.flush().map_err(|error| error.to_string())?;
-    println!(
-        "{} text pages in text.jsonl, {:?}",
-        text.pages, text.story.bakes
-    );
+    println!("{text}");
     sound.finish()?;
     summarise(&engine, &end);
     write_pictures(out, &loader.stop())
@@ -1566,6 +1563,13 @@ struct TextLog {
     out: Box<dyn std::io::Write>,
     pages: u32,
     reveal: reveal::RevealLog,
+}
+
+impl std::fmt::Display for TextLog {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (pages, bakes) = (self.pages, self.story.bakes);
+        write!(f, "{pages} text pages in text.jsonl, {bakes:?}")
+    }
 }
 
 impl TextLog {
