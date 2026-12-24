@@ -88,7 +88,7 @@ fn show(progress: install::Progress) {
 /// The cuts our split makes in the pages of `exec` that one voice reads, each with its pause: a page whose frame the
 /// script walks do not tell is split in both boxes.
 fn voice_pauses(
-    vfs: &Vfs<impl Storage + Sync>,
+    vfs: &Vfs<impl Storage>,
     exec: &format::exec::Exec,
     threads: usize,
 ) -> Result<Vec<Found>, String> {

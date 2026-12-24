@@ -29,12 +29,13 @@ pub struct Found {
 }
 
 /// Looks for the pauses at the cuts of `pages`, each a message with its one voice's name, over `threads` threads.
+///
 /// Ordered by message and cut. A voice whose file is missing is left out, as the game plays none.
 ///
 /// # Errors
 /// When a voice's file cannot be read or decoded.
 pub fn find(
-    vfs: &Vfs<impl Storage + Sync>,
+    vfs: &Vfs<impl Storage>,
     pages: &BTreeMap<u32, (String, Vec<Cut>)>,
     threads: usize,
 ) -> Result<Vec<Found>, String> {
