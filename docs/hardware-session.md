@@ -1,6 +1,7 @@
 # Session 4: the full playthrough, when the release is ready
 
-There is no hardware session before this one. The owner plays the release build on a retail Vita, and the build writes down what
+An unattended session comes first: `tools/hw-session.sh stage` and `run MARIE0001` play scripted runs on the release and read the numbers
+below (run book: `~/.cache/marie/evidence/session-4-prep/runbook.md`). What it cannot settle is the owner's. The owner plays the release build on a retail Vita, and the build writes down what
 it measures. This sheet lists what that playthrough settles by itself, with the number that passes. What it lists has only been
 measured in Vita3K, on the desktop, or on paper.
 
