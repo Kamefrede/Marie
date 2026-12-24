@@ -399,16 +399,19 @@ mod vita {
                 }))
             };
             self.cut.run(cell, |at, tile| {
-                self.memory
-                    .lock()
-                    .map_err(|error| error.to_string())?
-                    .bytes()
-                    .get_mut(at..at + tile.len())
-                    .ok_or("the exact tiles do not fit their texture memory")?
-                    .copy_from_slice(tile);
-                Ok(())
+                let mut memory = self.memory.lock().map_err(|error| error.to_string())?;
+                put_tile(&mut memory, at, tile)
             })
         }
+    }
+
+    fn put_tile(memory: &mut TextureMemory, at: usize, tile: &[u8]) -> Result<(), String> {
+        memory
+            .bytes()
+            .get_mut(at..at + tile.len())
+            .ok_or("the exact tiles do not fit their texture memory")?
+            .copy_from_slice(tile);
+        Ok(())
     }
 
     /// The exact worker's helper threads, one per core of [`EXACT_CORES`] after the worker's own. They live as long as
@@ -2115,17 +2118,17 @@ mod vita {
                 blit(&mut picture, at, &tile, size);
             }
             codec::blur(&mut picture.rgba, picture.width as usize, amount);
-            let (texels, tiles) = codec::tiles::exact_tiles(&picture);
+            let (cut, tiles) = codec::tiles::ExactCut::new(
+                [picture.width, picture.height],
+                picture.width.div_ceil(codec::tiles::SOURCE),
+                &job.kept,
+                job.bytes,
+            )?;
+            cut.run_joined(&picture, |at, tile| put_tile(&mut memory, at, tile))?;
             log(&format!(
-                "marie: exact {dzi}: blurred, joined, heap peak {} B",
+                "marie: exact {dzi}: blurred, joined, heap {} B with it held",
                 heap_used()
             ));
-            drop(picture);
-            memory
-                .bytes()
-                .get_mut(..texels.len())
-                .ok_or("the exact tiles do not fit their texture memory")?
-                .copy_from_slice(&texels);
             tiles
         } else {
             let started = process_time_us();

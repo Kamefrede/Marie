@@ -341,7 +341,20 @@ mod tests {
         let picture = picture();
         let (file, _) = encode(&picture, true).unwrap();
         let pack = Pack::parse(&file, file.len()).unwrap();
-        let (bytes, layouts) = tiles::exact_tiles(&picture);
+        let kept: Vec<bool> = pack.grid.iter().map(|&slot| slot != EMPTY).collect();
+        let mut bytes = vec![0; 1 << 20];
+        let (cut, layouts) = tiles::ExactCut::new(
+            [picture.width, picture.height],
+            picture.width.div_ceil(tiles::SOURCE),
+            &kept,
+            bytes.len(),
+        )
+        .unwrap();
+        cut.run_joined(&picture, |at, tile| {
+            bytes[at..at + tile.len()].copy_from_slice(tile);
+            Ok(())
+        })
+        .unwrap();
 
         assert!(pack.grid.contains(&EMPTY), "the fixture has an empty tile");
         assert_eq!(layouts.len(), pack.tiles.len());

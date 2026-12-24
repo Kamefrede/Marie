@@ -172,33 +172,6 @@ pub fn is_empty(level: &Level) -> bool {
 /// An exact tile's offset in its texture memory and its level 0's width and height.
 pub type ExactTile = (usize, u32, u32);
 
-/// `picture`'s exact tiles as GXM samples them, one per slot of the picture's BC pack.
-///
-/// Each tile of [`cut`] that is not [`is_empty`], in order: both levels as swizzled A8B8G8R8, each tile 16-byte
-/// aligned. Returns the bytes and each tile's offset and level-0 width and height.
-#[must_use]
-pub fn exact_tiles(picture: &Level) -> (Vec<u8>, Vec<ExactTile>) {
-    let mut bytes = Vec::new();
-    let mut layouts = Vec::new();
-    for tile in cut(picture)
-        .iter()
-        .filter(|tile| !is_empty(&tile.levels[0]))
-    {
-        let [level0, _] = &tile.levels;
-        layouts.push((bytes.len(), level0.width, level0.height));
-        for level in &tile.levels {
-            bytes.extend(swizzle_blocks(
-                &level.rgba,
-                4,
-                level.width as usize,
-                level.height as usize,
-            ));
-        }
-        bytes.resize(bytes.len().next_multiple_of(16), 0);
-    }
-    (bytes, layouts)
-}
-
 /// A DZI source cell's side and pitch in texels.
 pub const SOURCE: u32 = 256;
 
@@ -212,8 +185,10 @@ struct Cell {
 /// A tile left to cut: its picture texel origin and its offset in the texture memory.
 type ToCut = ((u32, u32), usize);
 
-/// [`exact_tiles`] of a picture straight from its DZI source cells, cut by as many threads as call [`ExactCut::run`],
-/// without joining the whole picture.
+/// A picture's exact tiles as GXM samples them, cut by as many threads as call [`ExactCut::run`].
+///
+/// One for each slot of the picture's BC pack: each tile of [`cut`] that is not [`is_empty`], in order, both levels as
+/// swizzled A8B8G8R8, each tile 16-byte aligned.
 ///
 /// Each source cell (row-major, `cols` per row, [`SOURCE`] texels apart) is decoded once, when the first tile that
 /// reads it is cut, and dropped once the last one is: about a row of cells and two more per thread are held at once.
@@ -319,6 +294,24 @@ impl ExactCut {
             }
         }
         Ok(())
+    }
+
+    /// [`ExactCut::run`] on a `picture` that is joined already, as one blurred across its cells is.
+    ///
+    /// # Errors
+    /// When `put` fails.
+    pub fn run_joined(
+        &self,
+        picture: &Level,
+        put: impl FnMut(usize, &[u8]) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let cell = |n: usize| {
+            let n = u32::try_from(n).map_err(|error| error.to_string())?;
+            let [x, y] = [n % self.cols, n / self.cols].map(|at| at * SOURCE);
+            let size = [picture.width - x, picture.height - y].map(|left| left.min(SOURCE));
+            Ok(Some(window(picture, [x, y].map(i64::from), size)))
+        };
+        self.run(cell, put)
     }
 
     /// The most source cells held at once.
@@ -489,8 +482,31 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::{
-        ExactCut, Level, SOURCE, cut, exact_tiles, is_empty, swizzle_blocks, unswizzle_blocks,
+        ExactCut, ExactTile, Level, SOURCE, cut, is_empty, swizzle_blocks, unswizzle_blocks,
     };
+
+    /// The tiles [`ExactCut`] makes, from the whole picture: their bytes, and each one's offset and level-0 size.
+    fn exact_tiles(picture: &Level) -> (Vec<u8>, Vec<ExactTile>) {
+        let mut bytes = Vec::new();
+        let mut layouts = Vec::new();
+        for tile in cut(picture)
+            .iter()
+            .filter(|tile| !is_empty(&tile.levels[0]))
+        {
+            let [level0, _] = &tile.levels;
+            layouts.push((bytes.len(), level0.width, level0.height));
+            for level in &tile.levels {
+                bytes.extend(swizzle_blocks(
+                    &level.rgba,
+                    4,
+                    level.width as usize,
+                    level.height as usize,
+                ));
+            }
+            bytes.resize(bytes.len().next_multiple_of(16), 0);
+        }
+        (bytes, layouts)
+    }
 
     #[test]
     fn exact_tiles_from_source_cells_equal_the_joined_picture_s() {
@@ -541,6 +557,15 @@ mod tests {
                 .iter()
                 .map(|tile| !is_empty(&tile.levels[0]))
                 .collect();
+            let mut joined = vec![0; expected.len()];
+            let (exact, _) = ExactCut::new([width, height], cols, &kept, expected.len()).unwrap();
+            exact
+                .run_joined(&picture, |at, tile| {
+                    joined[at..at + tile.len()].copy_from_slice(tile);
+                    Ok(())
+                })
+                .unwrap();
+            assert!(joined == expected, "{width}x{height} joined");
             for threads in [1, 3] {
                 decoded.store(0, Ordering::Relaxed);
                 let out = Mutex::new(vec![0; expected.len()]);
