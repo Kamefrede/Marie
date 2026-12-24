@@ -2,7 +2,7 @@
 
 use format::tf::Aspect;
 use gfx::{CaptureSlot, Program, Quad, Target, TextureId};
-use scene::{Content, Layer, Mask, Micros, Reframe, Scene, Tween};
+use scene::{Content, Crossfade, Layer, Mask, Micros, Reframe, Scene, Tile, Tween};
 
 const MS: Micros = 1000;
 
@@ -78,6 +78,58 @@ fn the_bars_cover_the_stage_and_nothing_above_it() {
     scene.layers.push(page());
     let quads = display(&scene, 0);
     assert_boxes(&quads, &[PAGE, LEFT_BAR, RIGHT_BAR, WIDE_PAGE, WIDE_PAGE]);
+}
+
+/// The stage's pictures, alone, inside a crossfade and in a change's capture, read a quarter of their full-size level in
+/// 4:3; the window's and a screen's do not, and none does in 16:9.
+#[test]
+fn the_4_3_stage_alone_leans_on_the_full_size_level() {
+    let picture = || Layer {
+        content: Content::Picture(vec![Tile {
+            texture: TextureId(1),
+            x: 0,
+            y: 0,
+            width: 800,
+            height: 600,
+            shown: [800, 600],
+            border: 0,
+        }]),
+        ..page()
+    };
+    let crossfade = Layer {
+        content: Content::Crossfade(Crossfade {
+            old: vec![picture()],
+            new: vec![picture()],
+            progress: Tween::constant(0.5),
+            slot: CaptureSlot(1),
+            rule: None,
+        }),
+        offset: [0.0; 2],
+        scale: [1.0; 2],
+        ..page()
+    };
+    let biases = |quads: &[Quad]| -> Vec<i8> {
+        let pictures = quads.iter().filter(|quad| quad.pc_texels.is_some());
+        pictures.map(Quad::bias_eighths).collect()
+    };
+    for (aspect, stage) in [(Aspect::Wide, 0), (Aspect::Standard, -3)] {
+        let mut scene = staged(vec![picture(), crossfade.clone()], aspect);
+        scene.window = vec![picture()];
+        scene.layers.push(picture());
+        let [slot, shown] = &scene.frame(0).passes[..] else {
+            panic!("a slot and the display");
+        };
+        assert_eq!(biases(&slot.quads), [stage; 2]);
+        assert_eq!(biases(&shown.quads), [stage, 0, 0]);
+
+        scene.begin_overlap(0, 0, 1000 * MS, CaptureSlot(0), None);
+        scene.layers = vec![picture()];
+        let changing = scene.frame(0);
+        let old = Target::Capture(CaptureSlot(0));
+        let capture = changing.passes.iter().find(|pass| pass.target == old);
+        assert_eq!(biases(&capture.unwrap().quads)[0], stage);
+        assert_eq!(biases(&changing.passes.last().unwrap().quads), [0, 0]);
+    }
 }
 
 /// A picture whose `.tf` lines differ takes the other one at once, under the turn and the zoom it had.

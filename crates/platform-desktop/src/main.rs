@@ -15,7 +15,7 @@
 //! with `g_pro` set the title waits for a press instead of playing the prologue. `--shots <frame,...>` writes those frames as `shot-<frame>.ppm`. `--inputs <file>` gives
 //! the player's input, one `<frame> <input>` line each, taken before that frame's step: `confirm`, `back`, `forward`,
 //! `hover <x> <y>` or `tap <x> <y>` in display pixels; `text <words>` answers the comment box's ask for a text as
-//! the Vita's keyboard does, and a bare `text` closes it with none. `--config <key>=<value>` sets a Config item over the system file's, and `--skip-from <frame>` holds the skip button from that frame on, and `--skip-after-page <ms>` from that long after the first `_ms_page` or `_ms_pause` call (with `--at-pages` or `--at-frames`), and `--skip-until <label> <message> <segment>` lets it go at that page's call, then clicks each page 1 s after its call. `--play` runs in play mode: key waits hold until an input
+//! the Vita's keyboard does, and a bare `text` closes it with none; `r down` holds the skip button from its frame until an `r up`, as the Vita's `inputs.txt`. `--config <key>=<value>` sets a Config item over the system file's, and `--skip-from <frame>` holds the skip button from that frame on, and `--skip-after-page <ms>` from that long after the first `_ms_page` or `_ms_pause` call (with `--at-pages` or `--at-frames`), and `--skip-until <label> <message> <segment>` lets it go at that page's call, then clicks each page 1 s after its call. `--play` runs in play mode: key waits hold until an input
 //! advances them, and an open choice takes its cursor and pick from the inputs instead of stopping the run.
 //! `--save-at <frame> <file>` writes a save (`saves`) at the first key wait or open choice at or after that frame, or
 //! at the unanswered choice the run stops at before it; `--load <file>` starts from one instead of first boot.
@@ -1941,9 +1941,15 @@ fn take_input(
         }
     }
     let frame = engine.frame;
-    engine.skip.held = options.skip_from.is_some_and(|from| frame >= from);
-    for (_, input) in options.inputs.iter().filter(|(at, _)| *at == frame) {
-        engine.input(*input, writer)?;
+    let hold = options.holds.iter().rfind(|(at, _)| *at <= frame);
+    engine.skip.held =
+        options.skip_from.is_some_and(|from| frame >= from) || hold.is_some_and(|&(_, down)| down);
+    let pressed = options.holds.contains(&(frame, true));
+    let press = pressed.then_some(engine::r_hold::R_PRESS);
+    let scripted = options.inputs.iter().filter(|(at, _)| *at == frame);
+    let scripted = scripted.map(|&(_, input)| input);
+    for input in scripted.chain(press.into_iter().flatten()) {
+        engine.input(input, writer)?;
     }
     for (_, text) in options.texts.iter().filter(|(at, _)| *at == frame) {
         engine.give_text(text.clone());
@@ -1965,6 +1971,8 @@ struct Options {
     /// `--at-shots`: draw each `--at-ms` time's list and write the frame.
     at_shots: bool,
     inputs: Vec<(u64, Input)>,
+    /// The inputs file's `<frame> r down` and `<frame> r up` lines: the skip button's hold, as the Vita's script has it.
+    holds: Vec<(u64, bool)>,
     /// The inputs file's `<frame> text [<words>]` lines: the text the platform hands the comment box, or none.
     texts: Vec<(u64, Option<String>)>,
     play: bool,
@@ -2025,8 +2033,13 @@ fn parse_count(value: &str, flag: &str) -> Result<usize, String> {
         .ok_or_else(|| format!("{flag} takes a count above 0"))
 }
 
-/// The inputs file's input lines and its `text` lines.
-type Script = (Vec<(u64, Input)>, Vec<(u64, Option<String>)>);
+/// What an inputs file holds, each line at its frame.
+#[derive(Debug)]
+struct Script {
+    inputs: Vec<(u64, Input)>,
+    texts: Vec<(u64, Option<String>)>,
+    holds: Vec<(u64, bool)>,
+}
 
 fn parse_inputs(path: &str) -> Result<Script, String> {
     let text = fs::read_to_string(path).map_err(|error| format!("{path}: {error}"))?;
@@ -2034,6 +2047,7 @@ fn parse_inputs(path: &str) -> Result<Script, String> {
 }
 
 fn parse_script(text: &str) -> Result<Script, String> {
+    let (text, holds) = engine::r_hold::split(text)?;
     let mut inputs = String::new();
     let mut texts = Vec::new();
     for line in text.lines() {
@@ -2049,7 +2063,11 @@ fn parse_script(text: &str) -> Result<Script, String> {
         let words: Vec<&str> = words.collect();
         texts.push((frame, (!words.is_empty()).then(|| words.join(" "))));
     }
-    Ok((Input::parse_script(&inputs)?, texts))
+    Ok(Script {
+        inputs: Input::parse_script(&inputs)?,
+        texts,
+        holds,
+    })
 }
 
 fn main() -> ExitCode {
@@ -2180,7 +2198,9 @@ fn cli(all: &[String]) -> Result<(), String> {
                 args = rest;
             }
             [flag, path, rest @ ..] if flag == "--inputs" => {
-                (options.inputs, options.texts) = parse_inputs(path)?;
+                let script = parse_inputs(path)?;
+                (options.inputs, options.texts, options.holds) =
+                    (script.inputs, script.texts, script.holds);
                 args = rest;
             }
             [flag, frame, path, rest @ ..] if flag == "--save-at" => {
@@ -2320,10 +2340,12 @@ mod tests {
     }
 
     #[test]
-    fn a_text_line_gives_its_words_and_a_bare_one_none() {
-        let (inputs, texts) = parse_script("3 confirm\n4 text ab 12\n\n9 text\n").unwrap();
-        assert_eq!(inputs, [(3, Input::Confirm)]);
-        assert_eq!(texts, [(4, Some("ab 12".to_owned())), (9, None)]);
+    fn a_script_gives_its_inputs_texts_and_skip_holds() {
+        let text = "3 confirm\n4 text ab 12\n5 r down\n\n9 text\n12 r up\n";
+        let script = parse_script(text).unwrap();
+        assert_eq!(script.inputs, [(3, Input::Confirm)]);
+        assert_eq!(script.texts, [(4, Some("ab 12".to_owned())), (9, None)]);
+        assert_eq!(script.holds, [(5, true), (12, false)]);
         assert!(parse_script("x text ab").is_err());
     }
 

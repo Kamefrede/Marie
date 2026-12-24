@@ -74,8 +74,8 @@ impl Grid {
 }
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
-/// x, y in normalised device coordinates, u, v, colour r, g, b, a, and the program parameter.
-const VERTEX_FLOATS: usize = 9;
+/// x, y in normalised device coordinates, u, v, colour r, g, b, a, the program parameter and the level-of-detail bias.
+const VERTEX_FLOATS: usize = 10;
 const VERTEX_BYTES: usize = VERTEX_FLOATS * 4;
 
 const SHADER: &str = "
@@ -84,6 +84,7 @@ struct Varyings {
     @location(0) uv: vec2<f32>,
     @location(1) colour: vec4<f32>,
     @location(2) parameter: f32,
+    @location(3) bias: f32,
 }
 @group(0) @binding(0) var image: texture_2d<f32>;
 @group(0) @binding(1) var bilinear: sampler;
@@ -94,11 +95,12 @@ struct Varyings {
     @location(1) uv: vec2<f32>,
     @location(2) colour: vec4<f32>,
     @location(3) parameter: f32,
+    @location(4) bias: f32,
 ) -> Varyings {
-    return Varyings(vec4(position, 0.0, 1.0), uv, colour, parameter);
+    return Varyings(vec4(position, 0.0, 1.0), uv, colour, parameter, bias);
 }
 @fragment fn texture(in: Varyings) -> @location(0) vec4<f32> {
-    return textureSample(image, bilinear, in.uv) * in.colour;
+    return textureSampleBias(image, bilinear, in.uv, in.bias) * in.colour;
 }
 fn mask_weight(in: Varyings, texel: vec4<f32>) -> f32 {
     let mask = floor(texel.a * 255.0 + 0.5);
@@ -113,7 +115,7 @@ fn mask_weight(in: Varyings, texel: vec4<f32>) -> f32 {
     return vec4(texel.rgb * in.colour.rgb * weight, weight);
 }
 @fragment fn premultiplied(in: Varyings) -> @location(0) vec4<f32> {
-    let texel = textureSample(image, bilinear, in.uv) * in.colour;
+    let texel = textureSampleBias(image, bilinear, in.uv, in.bias) * in.colour;
     return vec4(texel.rgb * texel.a, texel.a);
 }
 fn div255(t: vec3<f32>) -> vec3<f32> {
@@ -904,7 +906,7 @@ fn pipeline(
                 array_stride: VERTEX_BYTES as u64,
                 step_mode: wgpu::VertexStepMode::Vertex,
                 attributes: &wgpu::vertex_attr_array![
-                    0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Float32
+                    0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Float32, 4 => Float32
                 ],
             })],
         },
@@ -956,6 +958,7 @@ fn vertex_bytes(grid: Grid, quad: &Quad) -> Vec<u8> {
             vertex[2..4].copy_from_slice(&[u, v]);
             vertex[4..8].copy_from_slice(&colour);
             vertex[8] = parameter;
+            vertex[9] = f32::from(quad.bias_eighths()) / 8.0;
             vertex
         })
         .flat_map(f32::to_le_bytes)

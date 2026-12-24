@@ -58,7 +58,6 @@ mod outage;
 #[cfg(any(target_os = "vita", test))]
 mod pad;
 #[cfg(any(target_os = "vita", test))]
-mod r_hold;
 #[cfg(any(target_os = "vita", test))]
 mod repeat;
 #[cfg(target_os = "vita")]
@@ -3027,7 +3026,7 @@ mod vita {
                 match control("inputs.txt").map(|path| (fs::read_to_string(&path), path)) {
                     None => (Vec::new(), Vec::new()),
                     Some((Ok(text), path)) => {
-                        let (rest, holds) = crate::r_hold::split(&text)
+                        let (rest, holds) = engine::r_hold::split(&text)
                             .map_err(|error| format!("{path}: {error}"))?;
                         let inputs = Input::parse_script(&rest)
                             .map_err(|error| format!("{path}: {error}"))?;
@@ -3068,7 +3067,7 @@ mod vita {
                 self.scripted_r = down;
             }
             if !held_before && self.scripted_r {
-                inputs.extend(crate::pad::R_PRESS);
+                inputs.extend(engine::r_hold::R_PRESS);
             }
             inputs
         }

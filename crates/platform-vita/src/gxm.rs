@@ -34,9 +34,9 @@ use vitasdk_sys::{
     sceGxmShaderPatcherDestroy, sceGxmShaderPatcherRegisterProgram,
     sceGxmShaderPatcherReleaseFragmentProgram, sceGxmShaderPatcherReleaseVertexProgram,
     sceGxmShaderPatcherUnregisterProgram, sceGxmSyncObjectCreate, sceGxmSyncObjectDestroy,
-    sceGxmTerminate, sceGxmTextureInitLinear, sceGxmTextureInitSwizzled, sceGxmTextureSetMagFilter,
-    sceGxmTextureSetMinFilter, sceGxmTextureSetMipFilter, sceGxmTextureSetMipmapCount,
-    sceGxmTextureSetUAddrMode, sceGxmTextureSetVAddrMode,
+    sceGxmTerminate, sceGxmTextureInitLinear, sceGxmTextureInitSwizzled, sceGxmTextureSetLodBias,
+    sceGxmTextureSetMagFilter, sceGxmTextureSetMinFilter, sceGxmTextureSetMipFilter,
+    sceGxmTextureSetMipmapCount, sceGxmTextureSetUAddrMode, sceGxmTextureSetVAddrMode,
 };
 
 mod draw_list;
@@ -1043,6 +1043,17 @@ fn movie_texture(frame: &VideoFrame) -> Result<SceGxmTexture, Error> {
     })?;
     set_sampler(&mut texture, Filter::Linear)?;
     Ok(texture)
+}
+
+/// Adds `eighths` of a level to the level of detail `texture` is sampled at.
+fn set_bias(texture: &mut SceGxmTexture, eighths: i8) -> Result<(), Error> {
+    /// The register's value for no bias; one step is an eighth of a level.
+    const NO_BIAS: u32 = 31;
+    // SAFETY: `texture` is an initialised texture borrowed mutably for the call.
+    check("sceGxmTextureSetLodBias", unsafe {
+        sceGxmTextureSetLodBias(texture, NO_BIAS.saturating_add_signed(eighths.into()))
+    })?;
+    Ok(())
 }
 
 /// Samples `texture` between its first `levels` mip levels, which follow level 0 in its memory, each half the last's

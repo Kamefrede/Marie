@@ -221,12 +221,27 @@ pub struct Quad {
     pub colour: [f32; 4],
     pub program: Program,
     pub blend: Blend,
-    /// The texture's width and height in texels when the quad samples where the PC samples a picture
-    /// ([`Quad::sampled_uv`]); `None` samples at the target's pixel centres.
-    pub pc_texels: Option<[u32; 2]>,
+    /// The texture's texels when the quad samples where the PC samples a picture ([`Quad::sampled_uv`]); `None` samples
+    /// at the target's pixel centres, level 0 alone.
+    pub pc_texels: Option<PcTexels>,
+}
+
+/// How a picture quad reads its texture's two levels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PcTexels {
+    /// Width and height.
+    pub size: [u32; 2],
+    /// Added to the level of detail, in eighths of a level, the step the Vita's sampler takes.
+    pub bias_eighths: i8,
 }
 
 impl Quad {
+    /// What the quad adds to its level of detail, in eighths of a level.
+    #[must_use]
+    pub fn bias_eighths(&self) -> i8 {
+        self.pc_texels.map_or(0, |texels| texels.bias_eighths)
+    }
+
     /// The uv rectangle a backend draws on a target whose pixel spans `pixel` display units. A picture quad
     /// ([`Quad::pc_texels`]) samples as the PC's D3D9 does: at the pixel's corner rather than its centre, with the
     /// picture's coordinates half a texel on. At `s` texels per pixel the PC reads `0.5 - 0.5 s` texels before the
@@ -235,7 +250,11 @@ impl Quad {
     #[must_use]
     #[allow(clippy::suboptimal_flops, reason = "core has no f32::mul_add")]
     pub fn sampled_uv(&self, pixel: f32) -> [f32; 4] {
-        let Some([width, height]) = self.pc_texels else {
+        let Some(PcTexels {
+            size: [width, height],
+            ..
+        }) = self.pc_texels
+        else {
             return self.uv;
         };
         let [left, top, right, bottom] = self.uv;

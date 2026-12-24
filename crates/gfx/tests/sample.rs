@@ -1,4 +1,4 @@
-use gfx::{Blend, Program, Quad, Source, TextureId};
+use gfx::{Blend, PcTexels, Program, Quad, Source, TextureId};
 
 const TEXELS: [u32; 2] = [256, 128];
 const TEXELS_F32: [f32; 2] = [256.0, 128.0];
@@ -12,7 +12,10 @@ const fn picture(corners: [[f32; 2]; 4]) -> Quad {
         colour: [1.0; 4],
         program: Program::Texture,
         blend: Blend::Alpha,
-        pc_texels: Some(TEXELS),
+        pc_texels: Some(PcTexels {
+            size: TEXELS,
+            bias_eighths: 0,
+        }),
     }
 }
 

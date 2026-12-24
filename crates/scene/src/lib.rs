@@ -12,8 +12,8 @@ pub mod text;
 use format::dzi::Level;
 use format::tf::Aspect;
 use gfx::{
-    Blend, CaptureSlot, DrawList, Filter, HEIGHT, Pass, Program, Quad, Rgba, Source, Target,
-    TextureId, WIDTH,
+    Blend, CaptureSlot, DrawList, Filter, HEIGHT, Pass, PcTexels, Program, Quad, Rgba, Source,
+    Target, TextureId, WIDTH,
 };
 
 /// Frame time in microseconds.
@@ -33,6 +33,12 @@ const AREA_UV: [f32; 4] = [
 
 /// The part of the picture area's width the 4:3 stage takes: 720 of 960 px, all 540 px of the height.
 const STANDARD: f32 = 0.75;
+
+/// The 4:3 stage's bias to the level of detail, in eighths of a level: log2 of 0.75, to the nearest eighth. The PC's 4:3
+/// view is 960x720, ours 720x540, so a picture has 4/3 the texels a pixel here and would read its half-size level alone
+/// where the PC blends in a quarter of the full one. The blend is also the sharper and steadier on our grid
+/// (evidence/both-switches/shim.txt).
+const STANDARD_BIAS_EIGHTHS: i8 = -3;
 
 /// Fits the first `staged` of `layers`, the stage's own, placed for the 16:9 stage, to the 4:3 one. The rest, the page's
 /// window and the screens, stay.
@@ -784,11 +790,19 @@ impl Scene {
         (list, marks)
     }
 
-    /// `layers` drawn into `target` as pass `pass`, the window at their [`Content::Window`], each text's place added to
-    /// `marks`.
+    /// How many of the first `staged` layers the 4:3 stage shrinks: none in 16:9.
+    const fn shrunk(&self, staged: usize) -> usize {
+        match self.aspect {
+            Aspect::Wide => 0,
+            Aspect::Standard => staged,
+        }
+    }
+
+    /// `layers`, the first `shrunk` of them the 4:3 stage's, drawn into `target` as pass `pass`, the window at their
+    /// [`Content::Window`], each text's place added to `marks`.
     fn shown(
         &self,
-        layers: &[Layer],
+        (layers, shrunk): (&[Layer], usize),
         window: &[Layer],
         time: Micros,
         target: Target,
@@ -804,7 +818,7 @@ impl Scene {
             });
         };
         let mut windowed = false;
-        for layer in layers {
+        for (index, layer) in layers.iter().enumerate() {
             match &layer.content {
                 Content::Window => {
                     windowed = true;
@@ -821,12 +835,14 @@ impl Scene {
                         alpha: layer.opacity.at(time),
                     },
                 ),
-                _ => quads.extend(layer_quads(
-                    core::slice::from_ref(layer),
-                    self.white,
-                    time,
-                    window_drawn,
-                )),
+                _ => {
+                    let first = quads.len();
+                    let layer = core::slice::from_ref(layer);
+                    quads.extend(layer_quads(layer, self.white, time, window_drawn));
+                    if index < shrunk {
+                        sharpen(&mut quads[first..]);
+                    }
+                }
             }
         }
         if !windowed {
@@ -852,14 +868,15 @@ impl Scene {
     /// The draw list for frame time `time` without the effect, and where its text goes.
     fn layers_frame(&self, time: Micros) -> (DrawList, Vec<Mark>) {
         let mut marks = Vec::new();
+        let layers = (&self.layers[..], self.shrunk(self.staged));
         let Some(overlap) = self
             .overlap
             .as_ref()
             .filter(|overlap| time < overlap.progress.start + overlap.progress.duration)
         else {
-            let mut passes = crossfade_passes(&self.layers, self.white, time);
+            let mut passes = crossfade_passes(layers, self.white, time);
             passes.push(self.shown(
-                &self.layers,
+                layers,
                 &self.window,
                 time,
                 Target::Display,
@@ -868,10 +885,11 @@ impl Scene {
             ));
             return (DrawList { passes }, marks);
         };
+        let old_layers = (&overlap.old[..], self.shrunk(overlap.staged));
         if time < overlap.captured {
-            let mut passes = crossfade_passes(&overlap.old, self.white, time);
+            let mut passes = crossfade_passes(old_layers, self.white, time);
             passes.push(self.shown(
-                &overlap.old,
+                old_layers,
                 &self.window,
                 time,
                 Target::Display,
@@ -880,14 +898,14 @@ impl Scene {
             ));
             return (DrawList { passes }, marks);
         }
-        let mut passes = crossfade_passes(&self.layers, self.white, time);
+        let mut passes = crossfade_passes(layers, self.white, time);
         if time == overlap.captured {
-            passes.extend(crossfade_passes(&overlap.old, self.white, time));
+            passes.extend(crossfade_passes(old_layers, self.white, time));
             let spread = overlap.blur.filter(|_| self.aspect == Aspect::Standard);
             let target = Target::Capture(spread.unwrap_or(overlap.slot));
             let window = overlap.window.as_deref().unwrap_or(&self.window);
             let mut capture =
-                self.shown(&overlap.old, window, time, target, passes.len(), &mut marks);
+                self.shown(old_layers, window, time, target, passes.len(), &mut marks);
             // A story change sweeps the pictures under the page. A screen's sweep takes the page along with the story
             // it shows, and a screen covers the page whole.
             if overlap.window.is_none() || screened(&overlap.old) {
@@ -906,7 +924,7 @@ impl Scene {
             passes.extend(spread.map(|from| spread_pass(from, overlap.slot)));
         }
         let mut display = self.shown(
-            &self.layers,
+            layers,
             &self.window,
             time,
             Target::Display,
@@ -1347,14 +1365,28 @@ fn picture_quad(quad: Quad, tile: &Tile, filter: Option<Filter>) -> Quad {
     });
     Quad {
         program,
-        pc_texels: Some([tile.width, tile.height]),
+        pc_texels: Some(PcTexels {
+            size: [tile.width, tile.height],
+            bias_eighths: 0,
+        }),
         ..quad
     }
 }
 
-/// The passes that fill the slots of the crossfades among `layers` at `time`, each its old and new pictures summed,
-/// premultiplied and weighted, into a transparent target.
-fn crossfade_passes(layers: &[Layer], white: TextureId, time: Micros) -> Vec<Pass> {
+/// Leans the pictures among `quads`, the 4:3 stage's, towards their full-size level.
+fn sharpen(quads: &mut [Quad]) {
+    for texels in quads.iter_mut().filter_map(|quad| quad.pc_texels.as_mut()) {
+        texels.bias_eighths = STANDARD_BIAS_EIGHTHS;
+    }
+}
+
+/// The passes that fill the slots of the crossfades among `layers`, the first `shrunk` of them the 4:3 stage's, at
+/// `time`, each its old and new pictures summed, premultiplied and weighted, into a transparent target.
+fn crossfade_passes(
+    (layers, shrunk): (&[Layer], usize),
+    white: TextureId,
+    time: Micros,
+) -> Vec<Pass> {
     let weighted = |pictures: &[Layer], weight: f32| -> Vec<Quad> {
         if weight <= 0.0 {
             return Vec::new();
@@ -1379,10 +1411,11 @@ fn crossfade_passes(layers: &[Layer], white: TextureId, time: Micros) -> Vec<Pas
         .iter()
         .enumerate()
         .filter_map(|(index, layer)| match &layer.content {
-            Content::Crossfade(crossfade) => Some((&layers[..index], layer.offset, crossfade)),
+            Content::Crossfade(crossfade) => Some((index, layer.offset, crossfade)),
             _ => None,
         })
-        .flat_map(|(under, [left, top], crossfade)| {
+        .flat_map(|(index, [left, top], crossfade)| {
+            let under = &layers[..index];
             if let Some(rule) = &crossfade.rule {
                 let inverted = Pass {
                     target: Target::Capture(rule.slot),
@@ -1412,6 +1445,9 @@ fn crossfade_passes(layers: &[Layer], white: TextureId, time: Micros) -> Vec<Pas
                     Blend::ReplaceAlpha,
                     1.0,
                 ));
+                if index < shrunk {
+                    sharpen(&mut quads);
+                }
                 let new = Pass {
                     target: Target::Capture(crossfade.slot),
                     clear: [0, 0, 0, 255],
@@ -1423,6 +1459,9 @@ fn crossfade_passes(layers: &[Layer], white: TextureId, time: Micros) -> Vec<Pas
             let progress = pc_alpha(crossfade.progress.at(time));
             let mut quads = weighted(&crossfade.old, 1.0 - progress);
             quads.extend(weighted(&crossfade.new, progress));
+            if index < shrunk {
+                sharpen(&mut quads);
+            }
             vec![Pass {
                 target: Target::Capture(crossfade.slot),
                 clear: [0, 0, 0, 0],

@@ -18,6 +18,7 @@ pub mod extra_screen;
 pub mod file_screen;
 pub mod menu;
 pub mod message_window;
+pub mod r_hold;
 pub mod residency;
 pub mod route_screen;
 mod save;

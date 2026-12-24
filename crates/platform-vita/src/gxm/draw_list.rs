@@ -30,7 +30,7 @@ use vitasdk_sys::{
 use super::{
     BUFFERS, EarlyFree, FRAME_BYTES, Filter, FreedKind, HEIGHT, PITCH, Renderer, Submits,
     TexelFormat, TextureMemory, UID_INVALID, WIDTH, alpha_over, checked_program, linear_texture,
-    movie_texture, resource_index, set_levels, set_sampler, swizzled_texture, to_words,
+    movie_texture, resource_index, set_bias, set_levels, set_sampler, swizzled_texture, to_words,
     wait_display,
 };
 use crate::memory::{GpuBlock, Kind, Mapping, Patience, UNCACHED_BLOCK};
@@ -440,7 +440,7 @@ impl Renderer {
     }
 
     /// Draws the clear quad (the pass's clear colour is in its vertices), then `quads`, whose vertices sit in the vertex
-    /// block from quad `first_quad + 1` on. Consecutive quads with the same program, blend and source share one draw.
+    /// block from quad `first_quad + 1` on. Consecutive quads with the same program, blend, source and bias share one draw.
     /// The clear is skipped when the first quad replaces the whole target, as a shade step's does: it would only be
     /// overwritten, and it costs a full-screen pass (scoreboard row 85).
     fn draw_quads(&mut self, quads: &[Quad], first_quad: usize) -> Result<(), Error> {
@@ -456,12 +456,18 @@ impl Renderer {
         }
         let mut first = first_quad + 1;
         for run in quads.chunk_by(|a, b| {
-            a.source == b.source && a.blend == b.blend && fragment(a.program) == fragment(b.program)
+            a.source == b.source
+                && a.blend == b.blend
+                && fragment(a.program) == fragment(b.program)
+                && a.bias_eighths() == b.bias_eighths()
         }) {
             let quad = &run[0];
             let program =
                 self.fragment_program(fragment(quad.program), Write::Blend(quad.blend))?;
-            let texture = self.source_texture(quad.source)?;
+            let mut texture = self.source_texture(quad.source)?;
+            if quad.bias_eighths() != 0 {
+                set_bias(&mut texture, quad.bias_eighths())?;
+            }
             self.draw_run(program, fragment(quad.program), &texture, first, run.len())?;
             first += run.len();
         }

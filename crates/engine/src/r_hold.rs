@@ -1,4 +1,10 @@
-//! `inputs.txt`'s R hold, the skip button held as the pad holds it: `<frame> r down` and `<frame> r up`.
+//! An input script's R hold, the skip button held as the pad holds it: `<frame> r down` and `<frame> r up`.
+
+use crate::Input;
+
+/// What a press of R sends: the skip button, standing in for the PC's Shift+Ctrl, and a paged screen's next page. Each
+/// screen takes only the input it knows, and the reader only the first.
+pub const R_PRESS: [Input; 2] = [Input::Skip, Input::PageNext];
 
 /// Splits `text` into its R lines, as (frame, down) pairs, and its other lines, left for `Input::parse_script`.
 ///

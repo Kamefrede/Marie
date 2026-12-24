@@ -4,6 +4,7 @@
 //! so the button under it lights, and lifting it taps where it last was.
 
 use engine::Input;
+use engine::r_hold::R_PRESS;
 
 use crate::repeat::Repeat;
 
@@ -35,10 +36,6 @@ const MAP: [(u32, Input); 9] = [
     // Turns a paged screen's page back, and opens the backlog at a page wait.
     (L, Input::PagePrev),
 ];
-
-/// What a press of R sends: the skip button, standing in for the PC's Shift+Ctrl, and a paged screen's next page. Each
-/// screen takes only the input it knows, and the reader only the first.
-pub const R_PRESS: [Input; 2] = [Input::Skip, Input::PageNext];
 
 /// One sample of the panel: the first finger on it, in display px, and how many are.
 pub type Touch = (Option<[f32; 2]>, u32);
