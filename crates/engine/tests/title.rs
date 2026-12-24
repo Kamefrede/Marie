@@ -2712,3 +2712,39 @@ fn a_story_plays_from_its_label_and_ends_at_the_title() {
     assert!(stops.is_some(), "the story's music stops");
     assert_eq!(engine.run.missing, []);
 }
+
+/// A save inside a side story, loaded over the title, stands on the story's page and runs to the same end.
+#[test]
+fn a_save_inside_a_story_loads_from_the_title() {
+    let exec = exec();
+    let mut engine = with_stories(&exec, &ROUTE_CLEARED);
+    engine.run.mode = engine::Mode::Play;
+    engine.input(tap_at(640.0, 580.0), &mut Ignore).unwrap();
+    for _ in 0..40 {
+        engine.step(&mut Ignore, &mut Stories).unwrap();
+    }
+    engine.input(Input::Confirm, &mut Ignore).unwrap();
+    let limit = engine.frame + 6 * SCENARIO_FRAME;
+    while engine.save().is_err() {
+        assert!(engine.frame < limit, "the story never takes a save");
+        engine.step(&mut Ignore, &mut Stories).unwrap();
+    }
+    let save = engine.save().unwrap();
+    let page = engine.page.clone();
+    assert!(!page.is_empty());
+
+    let mut loaded = with_stories(&exec, &ROUTE_CLEARED);
+    loaded.run.mode = engine::Mode::Play;
+    loaded.load(save, &mut Stories).unwrap();
+    assert!(loaded.title.is_none() && loaded.story_screen.is_none());
+    assert_eq!(loaded.page, page);
+    assert_eq!(loaded.replaying, None);
+    let limit = loaded.frame + 6 * SCENARIO_FRAME;
+    while loaded.title.is_none() {
+        assert!(loaded.frame < limit, "the loaded story never ends");
+        loaded.input(Input::Confirm, &mut Ignore).unwrap();
+        loaded.step(&mut Ignore, &mut Stories).unwrap();
+    }
+    assert!(loaded.page.is_empty());
+    assert_eq!(loaded.run.missing, []);
+}

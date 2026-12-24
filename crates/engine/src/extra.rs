@@ -190,3 +190,44 @@ fn rows(csv: &str) -> impl Iterator<Item = Vec<String>> + '_ {
         })
         .filter(|row| !row.is_empty())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A byte-order mark, `CRLF`s, an empty line and a row of another width: only the `label,flag` rows are stories.
+    #[test]
+    fn story_csv_gives_a_row_per_label_and_flag() {
+        let story = |label: &str, flag: &str| Story {
+            label: label.to_owned(),
+            flag: flag.to_owned(),
+        };
+        assert_eq!(
+            stories("\u{feff}r_x,g_x\r\n\r\nr_alone\r\nr_y,g_y\r\n"),
+            [story("r_x", "g_x"), story("r_y", "g_y")]
+        );
+        assert_eq!(stories(""), []);
+    }
+
+    /// Every list reaches the gallery, one that does not read is told and leaves the others, and archives with no
+    /// `story.csv` are no error.
+    #[test]
+    fn the_gallery_reads_every_list_and_tells_the_ones_it_cannot() {
+        let files = |path: &str| match path {
+            CG_LIST => Ok(b"cg,ev_a1\n".to_vec()),
+            MOVIE_LIST => Ok(b"mv_1\n".to_vec()),
+            SCENE_LIST => Ok(b"scene,r_s,1,event/ev_s_a,caption\n".to_vec()),
+            STORY_LIST => Ok(b"r_x,g_x\n".to_vec()),
+            _ => Err(format!("{path} is not there")),
+        };
+        let (gallery, errors) = Gallery::read(|_| true, files);
+        assert!(gallery.lists("ev_a1") && gallery.lists("mv_1"));
+        assert_eq!(gallery.scenes[0].label, "r_s");
+        assert_eq!(gallery.stories[0].flag, "g_x");
+        assert_eq!(errors, [format!("{MUSIC_LIST} is not there")]);
+
+        let (gallery, errors) = Gallery::read(|path| path != STORY_LIST, files);
+        assert_eq!(gallery.stories, []);
+        assert_eq!(errors.len(), 1);
+    }
+}
