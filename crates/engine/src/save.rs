@@ -609,6 +609,7 @@ impl Engine<'_> {
         self.restoring = scene.len();
         let (held, starts): (VecDeque<_>, VecDeque<_>) = scene.into_iter().unzip();
         self.held = held;
+        self.passed.clear();
         self.restore_starts = starts;
         if self.restoring == 0 {
             self.show_restored(frame_time(self.frame));

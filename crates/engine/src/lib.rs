@@ -21,6 +21,7 @@ pub mod message_window;
 pub mod residency;
 mod save;
 mod screens;
+mod skip_pass;
 pub mod story_screen;
 pub mod title_screen;
 pub mod translation;
@@ -1218,6 +1219,14 @@ pub struct Engine<'a> {
     held: VecDeque<Command>,
     /// The frame the first held command was first refused on.
     held_since: Option<u64>,
+    /// The commands whose pictures the skip passed without asking for them, none replaced yet.
+    passed: Vec<Command>,
+    /// What this frame's skip still issues, read when it first meets a picture that is not in.
+    coming: Option<Vec<Command>>,
+    /// The runs of the script this frame made.
+    frame_run: u32,
+    /// Whether the last frame ended on a page whose pictures were not all in: the skip shows it before it runs on.
+    page_waits: bool,
     /// Until when `<msgframe visibility=false>` holds the commands after it and the script's stop: the PC's tag
     /// returns when the window's fade ends (`0x661df0` blocks in `0x662650`; recorder-wine-11 to 16, 6 hides, the
     /// native returns 0 ms after the fade).
@@ -2062,6 +2071,10 @@ impl<'a> Engine<'a> {
             // The frame's SVG is read before the first page, so a page never lays out in a box it has not read.
             held: VecDeque::from([clear_frame()]),
             held_since: None,
+            passed: Vec::new(),
+            coming: None,
+            frame_run: 0,
+            page_waits: false,
             hidden_at: 0,
             traced_fade: (0, false),
             standing: Vec::new(),
@@ -3316,7 +3329,9 @@ impl<'a> Engine<'a> {
         self.play_due_sounds(time, sink);
         let mut lap = started;
         let mut look_ahead = false;
+        self.coming = None;
         for page in 1..=SKIP_HIGH_PAGES {
+            self.frame_run = page;
             self.run_script(resumed, sink)?;
             let ran = Instant::now();
             self.times.vm_us += micros(ran - lap);
@@ -3351,6 +3366,7 @@ impl<'a> Engine<'a> {
             if page == SKIP_HIGH_PAGES
                 || !self.skip.on
                 || !self.skips_high()
+                || self.page_waits
                 || self.rest != Some(Wait::Key)
                 || reached != ReaderWait::Advance
             {
@@ -3363,6 +3379,7 @@ impl<'a> Engine<'a> {
             resumed = None;
             lap = Instant::now();
         }
+        self.fetch_passed(time, pictures);
         // A high skip's passed pages never show, so only the page the frame ends on looks ahead.
         if look_ahead {
             let ahead = Instant::now();
@@ -3451,7 +3468,11 @@ impl<'a> Engine<'a> {
                     .run(&mut self.natives, &mut sink, STEP_BUDGET)
                     .map_err(|error| format!("frame {}: VM error {error}", self.frame))?;
             }
-            self.held.extend(std::mem::take(&mut self.natives.commands));
+            let issued = std::mem::take(&mut self.natives.commands);
+            if let Some(coming) = &mut self.coming {
+                coming.drain(..issued.len().min(coming.len()));
+            }
+            self.held.extend(issued);
             self.stopped = Some(stop);
             self.rest = None;
             self.run_changes = self.run.changes.count();
@@ -3859,6 +3880,10 @@ impl<'a> Engine<'a> {
         }
         if !self.skip.on {
             if self.skip.reach == Reach::Choice {
+                // The jump's black holds until the page it ends on is whole.
+                if !self.passed.is_empty() {
+                    return;
+                }
                 self.restart_standing_sounds(sink);
             }
             self.skip.reach = Reach::Unread;
@@ -3907,7 +3932,12 @@ impl<'a> Engine<'a> {
             Some(Wait::Movie) => self.skip_movie(),
             _ => {}
         }
-        if self.rest != Some(Wait::Key) || self.stopped.is_some() || self.run.mode != Mode::Play {
+        let page_loads = self.page_waits && !self.passed.is_empty();
+        if self.rest != Some(Wait::Key)
+            || self.stopped.is_some()
+            || self.run.mode != Mode::Play
+            || page_loads
+        {
             return;
         }
         if !self.may_pass_segment() {
@@ -4846,6 +4876,7 @@ impl<'a> Engine<'a> {
         self.text_speed = None;
         self.camera = Camera::default();
         self.shake = None;
+        self.passed.clear();
     }
 
     /// [`Input::Skip`] during a [`Wait::Movie`]: the movie stops on the frame it shows and the script resumes this
@@ -4900,7 +4931,10 @@ impl<'a> Engine<'a> {
 
     /// The label the script runs in, as a slot's head names it.
     fn label(&self) -> Option<&format::exec::Label> {
-        let ip = self.vm.ip();
+        self.label_at(self.vm.ip())
+    }
+
+    fn label_at(&self, ip: u32) -> Option<&format::exec::Label> {
         self.exec
             .labels
             .iter()
@@ -4937,7 +4971,11 @@ impl<'a> Engine<'a> {
     /// The read mark of the label the script runs in, by [`saves::system::System::read`].
     #[must_use]
     pub fn read_mark(&self) -> Option<u32> {
-        let label = self.label()?;
+        self.mark_of(self.label())
+    }
+
+    fn mark_of(&self, label: Option<&format::exec::Label>) -> Option<u32> {
+        let label = label?;
         self.run
             .system
             .read
@@ -5296,7 +5334,14 @@ impl<'a> Engine<'a> {
         pictures: &mut impl Pictures,
     ) -> (Vec<scene::page::Shown>, Vec<(TextureId, gfx::Filter)>) {
         let (runs, title) = self.ahead_commands();
-        let commands = runs.concat();
+        // A skip's next frame shows only the page it ends on, and the jump to the next choice none.
+        let commands = if !self.skip.on || !self.skips_high() {
+            runs.concat()
+        } else if self.skip.reach == Reach::Choice {
+            Vec::new()
+        } else {
+            Self::standing_after(self.frame_ahead(SKIP_HIGH_PAGES))
+        };
         let mut dresses = self.held_dresses();
         let (mut shown, mut blur) = self.held_cg();
         let mut requested = 0;
@@ -7016,6 +7061,9 @@ impl<'a> Engine<'a> {
             | Command::Camera { .. }
             | Command::Filter { .. } => self.stage(&command, time),
         };
+        if !applied && self.held_since.is_none() && self.pass_picture(&command, time, sink) {
+            return true;
+        }
         if !applied {
             self.held_since.get_or_insert(self.frame);
             return false;
@@ -7026,6 +7074,7 @@ impl<'a> Engine<'a> {
         self.skip_owes_picture(&command);
         self.keep_standing(&command, time);
         self.trace_missing(counts, sink);
+        self.replace_passed(&command);
         self.held.pop_front();
         let Some(since) = self.held_since.take() else {
             return true;
