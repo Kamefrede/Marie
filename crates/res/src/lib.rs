@@ -5,6 +5,7 @@
 pub mod file;
 pub mod pack;
 pub mod picture;
+pub mod reopen;
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;

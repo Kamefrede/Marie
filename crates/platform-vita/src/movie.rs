@@ -71,6 +71,8 @@ struct Files {
     offset: u64,
     len: u64,
     read_errors: AtomicU32,
+    /// The first read that failed, until [`Movie::take_read_error`].
+    read_error: Mutex<Option<String>>,
 }
 
 /// Decoder output frames, each a phycont block mapped for GPU reads.
@@ -197,6 +199,7 @@ impl Movie {
             offset,
             len,
             read_errors: AtomicU32::new(0),
+            read_error: Mutex::new(None),
         });
         let frames = Box::new(Frames {
             blocks: Mutex::new(Vec::new()),
@@ -350,6 +353,16 @@ impl Movie {
     #[must_use]
     pub fn read_errors(&self) -> u32 {
         self.files.read_errors.load(Ordering::Relaxed)
+    }
+
+    /// The movie's first failed read, once.
+    #[must_use]
+    pub fn take_read_error(&self) -> Option<String> {
+        self.files
+            .read_error
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
     }
 
     /// Decoder frame allocations that failed or came back misaligned.
@@ -559,12 +572,16 @@ unsafe extern "C" fn file_read(
     }
     // SAFETY: the player hands a buffer writable for `length` >= `len` bytes for the duration of the call.
     let buf = unsafe { core::slice::from_raw_parts_mut(buffer, len) };
-    if files
+    if let Err(error) = files
         .storage
         .read_at(files.archive, files.offset + position, buf)
-        .is_err()
     {
-        files.read_errors.fetch_add(1, Ordering::Relaxed);
+        if files.read_errors.fetch_add(1, Ordering::Relaxed) == 0 {
+            *files
+                .read_error
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(error);
+        }
         return -1;
     }
     c_int::try_from(len).unwrap_or(c_int::MAX)

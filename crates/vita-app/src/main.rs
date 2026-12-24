@@ -81,7 +81,7 @@ mod vita {
     use format::tf::Transform;
     use gfx::{HEIGHT, Renderer as _, Target, TextureId, WIDTH};
     use platform_vita::{
-        Archives, Controls, Keyboard, Message, Movie, Renderer, TexelFormat, TextureMemory,
+        Archives, Controls, Keyboard, Message, Movie, Renderer, SceIo, TexelFormat, TextureMemory,
         VideoFrame, exit_process, free_memory, log, place_current_thread, process_time_us, site,
     };
     use res::pack::{PackLoad, Plain};
@@ -829,6 +829,9 @@ mod vita {
                     }
                     playing.movie.resume().map_err(|error| error.to_string())?;
                     playing.started = true;
+                }
+                if let Some(error) = playing.movie.take_read_error() {
+                    report_load(&playing.key, &error);
                 }
                 let count = scene::movie_packet(&playing.packets, playing.length, clock, once);
                 let (mut video_ms, mut gpu_wait_us) = (None, 0);
@@ -1709,7 +1712,8 @@ mod vita {
                 .map_err(|error| format!("{path}: {error}"))?
                 .len();
             let size = u32::try_from(len).map_err(|_| format!("{path} is over 4 GiB"))?;
-            let file = Archives::open(&[path.to_owned()]).map_err(|error| error.to_string())?;
+            let file =
+                Archives::open(SceIo, &[path.to_owned()]).map_err(|error| error.to_string())?;
             let slot = {
                 let mut packs = self.packs.0.lock().unwrap_or_else(PoisonError::into_inner);
                 let slot = packs
@@ -1828,7 +1832,7 @@ mod vita {
         let packets = format::mp4::video_packet_times(&head)
             .filter(|packets| !packets.is_empty())
             .ok_or_else(|| format!("{mp4}: no video sample times"))?;
-        let storage = Archives::open(&[mp4]).map_err(|error| error.to_string())?;
+        let storage = Archives::open(SceIo, &[mp4]).map_err(|error| error.to_string())?;
         if Movie::any_open() {
             return Ok(Decoded::PlayerTaken);
         }
@@ -2378,7 +2382,7 @@ mod vita {
                 res::GAME
             )
         };
-        let archives = Archives::open(&[format!("{dir}/{}", res::GAME)])
+        let archives = Archives::open(SceIo, &[format!("{dir}/{}", res::GAME)])
             .map_err(|error| unreadable(&error))?;
         Vfs::mount(archives, vec![res::GAME_KEY]).map_err(|error| unreadable(&error))
     }
@@ -2461,7 +2465,8 @@ mod vita {
             }
             while let Ok(job) = job_receiver.recv() {
                 site(job.site());
-                let decoded = worker.decode(&job);
+                // Once more after a failure: a standby in the middle of a read kills the file it is on.
+                let decoded = worker.decode(&job).or_else(|_| worker.decode(&job));
                 if finished.send((job.key(), decoded)).is_err() {
                     return;
                 }

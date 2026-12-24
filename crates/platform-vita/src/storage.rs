@@ -1,4 +1,4 @@
-//! Archive storage on sceIo: each archive opened once, then positioned reads (`sceIoPread`).
+//! Archive storage on sceIo: each archive opened once and again after a standby, then positioned reads (`sceIoPread`).
 
 use core::ffi::c_void;
 use std::ffi::CString;
@@ -25,60 +25,46 @@ pub fn file_size(path: &str) -> Result<u64, Error> {
     u64::try_from(stat.st_size).map_err(|_| Error::Invalid("negative file size"))
 }
 
-/// The open archives, in mount order.
-pub struct Archives {
-    fds: Vec<SceUID>,
-}
+/// The open archives, in mount order: one a standby killed the handle of is opened again.
+pub type Archives = res::reopen::Reopening<SceIo>;
 
-impl Archives {
-    /// Opens every path read-only; on failure the ones already open are closed.
-    ///
-    /// # Errors
-    /// The first path with a NUL byte or that `sceIoOpen` refuses.
-    pub fn open(paths: &[String]) -> Result<Self, Error> {
-        let mut archives = Self { fds: Vec::new() };
-        for path in paths {
-            let path =
-                CString::new(path.as_str()).map_err(|_| Error::Invalid("path holds a NUL byte"))?;
-            // SAFETY: `path` is NUL-terminated and outlives the call; mode is ignored for read-only opens.
-            let fd = check("sceIoOpen", unsafe {
-                sceIoOpen(path.as_ptr(), SCE_O_RDONLY.cast_signed(), 0)
-            })?;
-            archives.fds.push(fd);
-        }
-        Ok(archives)
-    }
-}
+/// The system's files.
+pub struct SceIo;
 
-impl Drop for Archives {
+/// An open file's descriptor, closed as it drops.
+pub struct Descriptor(SceUID);
+
+impl Drop for Descriptor {
     fn drop(&mut self) {
-        for &fd in &self.fds {
-            // SAFETY: `fd` came from sceIoOpen and is closed only here.
-            unsafe { sceIoClose(fd) };
-        }
+        // SAFETY: the descriptor came from sceIoOpen and is closed only here.
+        unsafe { sceIoClose(self.0) };
     }
 }
 
-impl res::Storage for Archives {
-    fn read_at(&self, archive: u8, offset: u64, buf: &mut [u8]) -> Result<(), String> {
-        let fd = *self
-            .fds
-            .get(usize::from(archive))
-            .ok_or_else(|| format!("archive {archive} is not open"))?;
-        let mut done = 0;
-        while done < buf.len() {
-            let rest = &mut buf[done..];
-            let len = SceSize::try_from(rest.len()).unwrap_or(SceSize::MAX);
-            let at = i64::try_from(offset + done as u64).map_err(|_| "offset too large")?;
-            // SAFETY: `rest` is writable for `len` bytes and outlives the call; `fd` is open until drop.
-            let read = unsafe { sceIoPread(fd, rest.as_mut_ptr().cast::<c_void>(), len, at) };
-            let read = check("sceIoPread", read)
-                .map_err(|error| format!("archive {archive} at {at}: {error}"))?;
-            if read == 0 {
-                return Err(format!("archive {archive} ends before {at}"));
-            }
-            done += usize::try_from(read).map_err(|_| "bad read count")?;
-        }
-        Ok(())
+impl res::reopen::FileSystem for SceIo {
+    type Handle = Descriptor;
+    type Error = Error;
+
+    fn open(&self, path: &str) -> Result<Descriptor, Error> {
+        let path = CString::new(path).map_err(|_| Error::Invalid("path holds a NUL byte"))?;
+        // SAFETY: `path` is NUL-terminated and outlives the call; mode is ignored for read-only opens.
+        check("sceIoOpen", unsafe {
+            sceIoOpen(path.as_ptr(), SCE_O_RDONLY.cast_signed(), 0)
+        })
+        .map(Descriptor)
+    }
+
+    fn read(&self, handle: &Descriptor, at: u64, buf: &mut [u8]) -> Result<usize, Error> {
+        let len = SceSize::try_from(buf.len()).unwrap_or(SceSize::MAX);
+        let at = i64::try_from(at).map_err(|_| Error::Invalid("offset too large"))?;
+        // SAFETY: `buf` is writable for `len` bytes and outlives the call; the descriptor is open until it drops.
+        let read = check("sceIoPread", unsafe {
+            sceIoPread(handle.0, buf.as_mut_ptr().cast::<c_void>(), len, at)
+        })?;
+        usize::try_from(read).map_err(|_| Error::Invalid("negative read count"))
+    }
+
+    fn wakes(&self) -> u32 {
+        crate::power::wakes()
     }
 }

@@ -98,9 +98,9 @@ mod vita {
     use format::pack::BlockFormat;
     use platform_vita::{
         Archives, AudioCodec, AudioDecoder, AudioOut, DrawProbe, Filter, Mjpeg, Movie, ProbeMemory,
-        ProgramsId, QuadId, Renderer, ShaderCompiler, Stage, TexelFormat, TextureId, TextureMemory,
-        decode_webp_into, exit_process, log, place_current_thread, probe_jpeg, probe_thread,
-        process_time_us, vcount, wait_vblank,
+        ProgramsId, QuadId, Renderer, SceIo, ShaderCompiler, Stage, TexelFormat, TextureId,
+        TextureMemory, decode_webp_into, exit_process, log, place_current_thread, probe_jpeg,
+        probe_thread, process_time_us, vcount, wait_vblank,
     };
     use res::pack::Plain;
     use res::{DEFAULT_CHUNK, Source, Storage, Vfs};
@@ -851,7 +851,7 @@ mod vita {
         }
         let source = PackSource {
             vfs: mounted.as_ref().map(|(_, vfs)| vfs),
-            packs: Plain(Archives::open(&paths).map_err(gxm)?),
+            packs: Plain(Archives::open(SceIo, &paths).map_err(gxm)?),
         };
         let (renderer, programs) = gpu(renderer).map_err(gxm)?;
         let mut memory = TextureMemory::new(MAX_TILE_FILES * TILE_BYTES).map_err(gxm)?;
@@ -944,7 +944,7 @@ mod vita {
         let (renderer, programs) = gpu(renderer).map_err(gxm)?;
         let programs = *programs;
         let t0 = process_time_us();
-        let storage = Archives::open(&[full]).map_err(gxm)?;
+        let storage = Archives::open(SceIo, &[full]).map_err(gxm)?;
         let mut movie = Movie::open(storage, 0, 0, bytes, 1.0).map_err(gxm)?;
         let opened = process_time_us();
         let end = opened + seconds * 1_000_000;
@@ -1229,8 +1229,8 @@ mod vita {
                 .ok_or("bench file not looked up")?;
             let end = u64::from(entry.size).min(start + len as u64);
             let mut bytes = vec![0; usize::try_from(end.saturating_sub(start)).unwrap_or(0)];
-            let opened =
-                Archives::open(core::slice::from_ref(path)).map_err(|error| error.to_string())?;
+            let opened = Archives::open(SceIo, core::slice::from_ref(path))
+                .map_err(|error| error.to_string())?;
             opened.read_at(0, start, &mut bytes)?;
             Ok(bytes)
         }
@@ -1285,7 +1285,7 @@ mod vita {
         let files = archive_set(set).ok_or_else(|| format!("unknown archive set {set}"))?;
         let t0 = process_time_us();
         let paths: Vec<String> = files.iter().map(|(file, _)| path(file)).collect();
-        let storage = Archives::open(&paths).map_err(|error| error.to_string())?;
+        let storage = Archives::open(SceIo, &paths).map_err(|error| error.to_string())?;
         let keys = files.iter().map(|&(_, key)| key).collect();
         *mounted = Some((set.to_owned(), Vfs::mount(storage, keys)?));
         Ok(process_time_us() - t0)

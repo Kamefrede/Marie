@@ -2,7 +2,7 @@
 //! own, and keeping it awake.
 
 use core::ffi::{c_int, c_void};
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use vitasdk_sys::{
     SCE_KERNEL_POWER_TICK_DEFAULT, SCE_POWER_CB_APP_RESUME, SCE_POWER_CB_APP_SUSPEND,
@@ -14,6 +14,8 @@ use vitasdk_sys::{
 use crate::{Error, check, log, process_time_us};
 
 static RESUMED: AtomicBool = AtomicBool::new(false);
+/// Resumes heard: each may have killed the files opened before it.
+static WAKES: AtomicU32 = AtomicU32::new(0);
 static LEFT: AtomicBool = AtomicBool::new(false);
 
 /// A resume from sleep (the power button) or from the PS button's home screen.
@@ -42,6 +44,7 @@ unsafe extern "C" fn on_power(
         process_time_us()
     ));
     if kinds & RESUMES != 0 {
+        WAKES.fetch_add(1, Ordering::Release);
         RESUMED.store(true, Ordering::Release);
     }
     if kinds & LEAVES != 0 {
@@ -100,6 +103,11 @@ pub fn listen_for_resumes() -> Result<(), Error> {
         sceKernelStartThread(thread, 0, core::ptr::null_mut())
     })
     .map(drop)
+}
+
+/// How many resumes the app has heard.
+pub fn wakes() -> u32 {
+    WAKES.load(Ordering::Acquire)
 }
 
 /// Whether the device resumed since the last call.
