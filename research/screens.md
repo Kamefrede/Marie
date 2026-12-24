@@ -1493,4 +1493,7 @@ Read in `malie_fabula.exe` (`dcsStory`, `0x4f19f0`-`0x4f3dfd`); no run.
 - **Glow (`other<nn>_o`):** focus 0.25 s easeOutSine to 1, then 0.5 and back, 0.5 s each, easeInOutSine; focus lost 0.25 s; pointer in 0.25 s, out 0.5 s.
 - **Sounds:** move `focus`, pointer in `mouseover`, back `cancel`, locked `error`, open `ok`. No confirm box.
 - **The pick (`0x6481e0`)** jumps to the label and sets no replay flag, unlike a scene's `0x648610`. Saves, loads and the menu's Title therefore work as in the main story.
-- **Assumed:** the arrows skip locked rows and stop at the ends; the pointer lights no locked row.
+- **The list's keys (`0x66e160`, static, aa-3):** an arrow steps by `0x66e680` again and again while the row it lands on has its disabled bit (`0x66ed20`, bit 0), then moves the focus there (`0x66e670`): the arrows skip locked rows. With no open row left the focus stays.
+- **The list's pointer (`0x66e483`-`0x66e4a2`, static):** the row under it takes the focus only without the disabled bit, and the list's row loop (`0x66e020`) passes over disabled rows.
+- **Open:** what an arrow does at the ends. Without bit 0 of the list's flags, Left and Right wrap (`0x66e760`, `0x66e772`); with it they act as Up and Down (table `0x66e890`), which do not. Which one `align='horizontal'` sets is unread. Ours stops.
+- **No PC run:** the Steam `malie.exe` (section `.bind`) ends at `SteamAPI_Init` without a Steam client, exit 53 in Wine.

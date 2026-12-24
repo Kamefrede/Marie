@@ -133,7 +133,11 @@ impl<'a> Run<'a> {
             self.tap("story_btn")?;
         } else {
             for _ in 0..title::BUTTONS.len() {
-                let focus = self.engine.title.as_ref().map(|title| title.focus());
+                let focus = self
+                    .engine
+                    .title
+                    .as_ref()
+                    .map(engine::title_screen::TitleScreen::focus);
                 if focus == Some(title::Button::Story) {
                     break;
                 }
@@ -255,14 +259,12 @@ pub fn run(data_dir: &Path) -> Result<(), String> {
         split_at_background(&fresh, &ended.list).0.len()
     );
     let reports: Vec<Result<(String, bool), String>> = thread::scope(|scope| {
-        let checks: Vec<_> = stories
-            .iter()
-            .enumerate()
-            .map(|(row, story)| {
-                let (exec, archives, flags, titles) = (&exec, &archives, &flags, [&fresh, &ended]);
-                scope.spawn(move || check(exec, archives, flags, titles, row, &story.label))
-            })
-            .collect();
+        let mut checks = Vec::new();
+        for (row, story) in stories.iter().enumerate() {
+            let (exec, archives, flags, titles) = (&exec, &archives, &flags, [&fresh, &ended]);
+            checks
+                .push(scope.spawn(move || check(exec, archives, flags, titles, row, &story.label)));
+        }
         checks
             .into_iter()
             .map(|check| check.join().unwrap_or_else(|_| Err("panic".to_owned())))
@@ -338,7 +340,7 @@ fn check(
             .into_iter()
             .map(|difference| format!("after the load, {difference}")),
     );
-    let same = found.is_empty();
+    let clean = found.is_empty();
     // Files the script names and no archive holds are the game's own gaps.
     let missing = run.engine.run.missing.iter();
     found.extend(missing.map(|(_, error)| format!("missing: {error}")));
@@ -347,10 +349,10 @@ fn check(
         if by_tap { "tap" } else { "keys" },
         run.pages.len(),
         after.len(),
-        if same { "same title" } else { "DIFFERS" }
+        if clean { "same title" } else { "DIFFERS" }
     );
     for difference in &found {
         let _ = writeln!(report, "  {difference}");
     }
-    Ok((report, same))
+    Ok((report, clean))
 }

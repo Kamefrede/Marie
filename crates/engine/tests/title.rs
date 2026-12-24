@@ -2671,26 +2671,26 @@ fn a_story_plays_from_its_label_and_ends_at_the_title() {
             title::Button::End
         ]
     );
-    let steps = |engine: &mut Engine, count: u32| {
+    let run_frames = |engine: &mut Engine, count: u32| {
         for _ in 0..count {
             engine.step(&mut Ignore, &mut Stories).unwrap();
         }
     };
     let open = tap_at(640.0, 580.0);
     engine.input(open, &mut Ignore).unwrap();
-    steps(&mut engine, 40);
+    run_frames(&mut engine, 40);
     assert_eq!(engine.audio, [], "silent, the title's track plays on");
     engine.input(tap_at(400.0, 300.0), &mut Ignore).unwrap();
     assert_eq!(engine.audio, [Audio::System(SystemSe::Error)]);
     engine.input(tap_at(1080.0, 690.0), &mut Ignore).unwrap();
     assert!(engine.story_screen.is_none(), "Back closes");
-    steps(&mut engine, 40);
+    run_frames(&mut engine, 40);
     assert_eq!(
         engine.title.as_ref().map(TitleScreen::focus),
         Some(title::Button::Story)
     );
     engine.input(Input::Confirm, &mut Ignore).unwrap();
-    steps(&mut engine, 40);
+    run_frames(&mut engine, 40);
     engine.audio.clear();
     engine.input(Input::Confirm, &mut Ignore).unwrap();
     assert_eq!(engine.audio.first(), Some(&Audio::System(SystemSe::Ok)));
@@ -2700,7 +2700,7 @@ fn a_story_plays_from_its_label_and_ends_at_the_title() {
     let limit = engine.frame + 6 * SCENARIO_FRAME;
     while engine.title.is_none() {
         assert!(engine.frame < limit, "the story never ends");
-        steps(&mut engine, 1);
+        run_frames(&mut engine, 1);
         pages.push(engine.page.clone());
     }
     assert!(pages.contains(&vec![7]), "the label's message");
@@ -2731,7 +2731,7 @@ fn a_save_inside_a_story_loads_from_the_title() {
     }
     let save = engine.save().unwrap();
     let page = engine.page.clone();
-    assert!(!page.is_empty());
+    assert_ne!(page, []);
 
     let mut loaded = with_stories(&exec, &ROUTE_CLEARED);
     loaded.run.mode = engine::Mode::Play;
@@ -2745,6 +2745,6 @@ fn a_save_inside_a_story_loads_from_the_title() {
         loaded.input(Input::Confirm, &mut Ignore).unwrap();
         loaded.step(&mut Ignore, &mut Stories).unwrap();
     }
-    assert!(loaded.page.is_empty());
+    assert_eq!(loaded.page, []);
     assert_eq!(loaded.run.missing, []);
 }

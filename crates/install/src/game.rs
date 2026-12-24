@@ -431,7 +431,7 @@ mod tests {
         let archive = |name: &str, files: &[(&'static str, Vec<u8>)]| {
             let (index, archives) = made(files);
             let dir = scratch.join(name);
-            let layout = Layout::of(index.into_iter(), &script(4)).unwrap();
+            let layout = Layout::of(index, &script(4)).unwrap();
             layout.write(&archives, &dir, |_| {}).unwrap();
             std::fs::File::open(dir.join(super::GAME)).unwrap()
         };
