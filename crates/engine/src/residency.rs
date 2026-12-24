@@ -21,9 +21,8 @@ pub const PICTURE_BUDGET: usize = 192 << 20;
 pub const PICTURE_ESTIMATE: usize = 70 * 256 * 256 * 5 / 4;
 /// Whether pictures get their exact copies. Off, every picture stays the BC pack it loaded as.
 ///
-/// A copy that lands late leaves its picture BC until the next change, so on never looks worse than off. Off until a
-/// load's copies are seen to land under its black (scoreboard row 101).
-pub const EXACT_PICTURES: bool = false;
+/// A copy that lands late leaves its picture BC until the next change, so on never looks worse than off.
+pub const EXACT_PICTURES: bool = true;
 
 /// Where the screens' own pictures are: the message window's, the menu's, the file screen's.
 const SCREENS: &str = "data/screen/";
