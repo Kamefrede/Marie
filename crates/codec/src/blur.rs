@@ -23,7 +23,7 @@ pub fn blur(rgba: &mut [u8], width: usize, n: f32) {
     let half = weights.len() / 2;
     let row_bytes = width * 4;
     let rows = rgba.len() / row_bytes;
-    // A picture takes up to 8 MiB, too much of the Vita's heap to hold twice: of the horizontal pass only the rows the
+    // A full-screen picture at 1920x1080 is 8 MiB, too much of the Vita's heap to hold twice: of the horizontal pass only the rows the
     // vertical one still reads are kept, row `y` in slot `y % kept`. The vertical pass writes a row once the
     // horizontal one has read it.
     let kept = weights.len().min(rows);

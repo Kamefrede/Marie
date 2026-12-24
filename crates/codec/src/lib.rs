@@ -383,8 +383,8 @@ struct Spare {
     vorbis: Box<dyn AudioDecoder>,
 }
 
-/// The decoders no stream is using, oldest first, shared by every stream: seven silent channels that each kept their own
-/// held 11 MiB of the Vita's heap.
+/// The decoders no stream is using, oldest first, shared by every stream: seven channels that each keep their own could
+/// hold 11 MiB of the Vita's heap.
 static SPARES: Mutex<Vec<Spare>> = Mutex::new(Vec::new());
 
 /// One for the music, one for the effects and one for the voices, whose files differ in encoder setting.
