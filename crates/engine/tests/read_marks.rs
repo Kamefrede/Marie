@@ -1,6 +1,8 @@
 //! The read marks: per label, the highest message the reader passed shown whole, kept in the system file by the label's
 //! name across boots and never lowered by a load.
 
+use std::sync::Arc;
+
 use engine::{Audio, Engine, Input, MaskError, Mode, Pictures, config};
 use format::exec::{Exec, Function, Label};
 use gfx::TextureId;
@@ -507,6 +509,42 @@ fn skip_mode_auto_asks_on_read_text_and_yes_jumps_to_the_choice() {
     steps(&mut engine, 20);
     assert!(engine.choice().is_some(), "the jump stopped at the choice");
     assert!(!engine.skip.on);
+}
+
+/// The jump passes both screens of each split page on its way, and files each page once.
+#[test]
+fn the_jump_to_the_next_choice_passes_the_screens_of_split_pages() {
+    let mut exec = exec_out(true);
+    let page = "The jolly fjord keeps going by. ".repeat(12);
+    exec.messages = page
+        .encode_utf16()
+        .chain([0])
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    exec.message_index = vec![0..u32::try_from(exec.messages.len()).unwrap(); 10];
+    let fonts = || {
+        let literata = include_bytes!("../../glyph/fonts/Literata-24.ttf").as_slice();
+        scene::story::Fonts::new(literata, Arc::new([])).unwrap()
+    };
+
+    let mut reading = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    reading.run.mode = Mode::Play;
+    reading.run.fonts = Some(fonts());
+    steps(&mut reading, 10);
+    let first = reading.screen().expect("the page has screens");
+    assert!(first.end < page.len(), "the page takes a second screen");
+
+    // A click shows a page's text whole and the next one turns it.
+    let mut store = read_pages(&exec, 2 * 2, "auto");
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.run.mode = Mode::Play;
+    engine.run.fonts = Some(fonts());
+    engine.load_system(&mut store).unwrap();
+    answer(&mut engine, Input::Confirm);
+    steps(&mut engine, 20);
+
+    assert!(engine.choice().is_some(), "the jump stopped at the choice");
+    assert_eq!(engine.run.backlog.entries().count(), 2);
 }
 
 /// The PC asks at the label (`0x6202e0` -> `0x620130`), before the first `_ms_out`: the box opens over the picture
