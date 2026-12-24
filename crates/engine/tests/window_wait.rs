@@ -327,3 +327,36 @@ fn skip_shows_and_hides_the_window_at_once() {
         );
     }
 }
+
+/// A page after a hide is called while the window still fades out, and `reveal` is still the page before's until then:
+/// `--skip-until` took that page for a whole one, recorded it without a glyph and spent its one click on the typing
+/// (main-43, `ma_10_m_10f` 23013, which never turned).
+#[test]
+fn a_page_called_behind_a_hide_shows_whole_only_once_it_has_typed() {
+    const AFTER_THE_HIDE: usize = 7;
+    let mut exec = exec("<msgframe visibility='false'>");
+    exec.code.truncate(exec.code.len() - AFTER_THE_HIDE);
+    for args in [&[0_u32, 224, 0, 0][..], &[0, 223], &[0, 221]] {
+        for arg in args.iter().rev() {
+            exec.code.push(0x0D);
+            exec.code.extend(arg.to_le_bytes());
+        }
+        exec.code
+            .extend([0x04, 1, u8::try_from(args.len()).unwrap(), 0x0E]);
+    }
+    exec.code.push(0x05);
+    exec.messages = "xxxx\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    exec.message_index = std::iter::once(0..u32::try_from(exec.messages.len()).unwrap()).collect();
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let mut tags = Tags::default();
+    run_to_first(&mut engine, &mut tags);
+
+    while !engine.page_shows_whole() {
+        assert!(engine.frame < 100, "the page never shows whole");
+        engine.step(&mut tags, &mut Fixed).unwrap();
+    }
+    let reveal = engine.reveal();
+    assert_eq!((reveal.from, reveal.to), (0, 4));
+    // The hide from 333 ms, the show and four glyphs at 25 ms: 300 ms, 300 ms and 62 ms at the least.
+    assert!(engine.frame > 28, "whole on frame {}", engine.frame - 1);
+}

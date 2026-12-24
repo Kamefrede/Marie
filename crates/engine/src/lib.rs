@@ -5021,6 +5021,13 @@ impl<'a> Engine<'a> {
         self.reveal_at(frame_time(self.frame.saturating_sub(1)))
     }
 
+    /// Whether the page the script stopped at shows whole. A `<msgframe visibility=false>` before a page holds the page's
+    /// commands back until the window has hidden, and until then [`Engine::reveal`] is still the page before's.
+    #[must_use]
+    pub fn page_shows_whole(&self) -> bool {
+        self.stopped.is_none() && self.reveal().progress >= 1.0
+    }
+
     /// How far the window's page shows at `time`, a time the frame [`Engine::step`] last drew shows: the PC fades each
     /// glyph at its own draw time, not in whole frames. Nothing shows while `<msgframe visibility=false>` hides the
     /// window.

@@ -1298,8 +1298,7 @@ fn draw_or_record(
     match pages {
         Some(pages) => {
             let glyphs = text.glyph_codes();
-            let revealed = engine.reveal().progress >= 1.0;
-            pages.frame(frame, list, revealed, |quad| {
+            pages.frame(frame, list, engine.page_shows_whole(), |quad| {
                 name_quad(quad, white, &loader.names, &glyphs)
             })?;
         }
