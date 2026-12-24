@@ -412,3 +412,27 @@ fn a_copy_the_pinned_pictures_leave_no_room_for_evicts_nothing() {
     assert_eq!(residency.make_exact_room("a", EXACT), [] as [String; 0]);
     assert!(residency.is_resident("old"));
 }
+
+/// The soak's run-0094: loads the lookahead asked for landed during each decode, and the copy was made ten times over.
+#[test]
+fn a_shown_picture_s_copy_keeps_its_place_from_loads_that_land_while_it_decodes() {
+    let mut residency = Residency::new(6 * BC).with_exact(true);
+    load(&mut residency, "shown", BC, 0);
+    residency.end_frame(0, [bc("shown")]);
+    assert!(residency.admit_exact("shown", EXACT));
+    residency.begin_look_ahead();
+    for key in ["near", "far"] {
+        assert!(residency.admit_ahead(key, BC));
+        load(&mut residency, key, BC, 1);
+    }
+    assert_eq!(residency.end_frame(1, [bc("shown")]), [] as [String; 0]);
+
+    assert!(residency.exact_ready("shown", vec![exact("shown")]));
+    residency.begin_look_ahead();
+    for key in ["near", "far"] {
+        residency.admit_ahead(key, BC);
+    }
+    assert_eq!(residency.end_frame(2, [bc("shown")]), ["far"]);
+    assert!(residency.is_exact("shown"));
+    assert!(residency.is_resident("near"));
+}

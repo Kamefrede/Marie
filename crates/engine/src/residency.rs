@@ -422,11 +422,20 @@ impl Residency {
     }
 
     /// Records `key`'s exact copy as decoded and uploaded in `textures`, taking the bytes [`Residency::admit_exact`]
-    /// reserved. False when the key no longer waits for it (cancelled, evicted) or it no longer fits the budget: the caller
-    /// frees `textures`, which no frame drew.
+    /// reserved. False when the key no longer waits for it (cancelled, evicted) or loads took its room meanwhile: the caller
+    /// frees `textures`, which no frame drew. A copy on screen loses its room only to what else the screen shows: for it,
+    /// the next [`Residency::end_frame`] evicts what the lookahead loaded.
     pub fn exact_ready(&mut self, key: &str, textures: Vec<TextureId>) -> bool {
         let Some(&slot) = self.slots.get(key) else {
             return false;
+        };
+        let on_screen = self.entries[slot]
+            .as_ref()
+            .is_some_and(|entry| self.is_on_screen(slot, entry));
+        let stays = if on_screen {
+            self.screen_bytes()
+        } else {
+            self.resident
         };
         let Some(entry) = self.entries[slot].as_mut() else {
             return false;
@@ -434,7 +443,7 @@ impl Residency {
         let Exact::Decoding(bytes) = entry.exact else {
             return false;
         };
-        if self.resident + bytes > self.budget {
+        if stays + bytes > self.budget {
             entry.exact = Exact::None;
             return false;
         }
@@ -715,6 +724,18 @@ impl Residency {
                 entry.bytes + if shown { entry.exact.resident() } else { 0 }
             })
             .sum()
+    }
+
+    /// The bytes of the keys on screen, their exact copies' and their loads'.
+    fn screen_bytes(&self) -> usize {
+        let resident = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, entry)| Some((slot, entry.as_ref()?)))
+            .filter(|&(slot, entry)| self.is_on_screen(slot, entry))
+            .map(|(_, entry)| entry.bytes + entry.exact.resident());
+        resident.sum::<usize>() + self.asked_loading
     }
 
     fn is_on_screen(&self, slot: usize, entry: &Entry) -> bool {
