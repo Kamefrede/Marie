@@ -49,10 +49,17 @@ pub struct Sound {
     tracks_to_open: Arc<AtomicU32>,
     /// The length in ms of the voice last started, 0 until it is read.
     voice_ms: Arc<AtomicU32>,
-    /// The output's first error, for the player's log: the mixer thread writes no file.
-    problem: mpsc::Receiver<String>,
+    /// What the player's log is to say: the sound threads write no file.
+    problems: mpsc::Receiver<Problem>,
     /// Per mixer lane, the starved frames already written to the underrun log.
     logged: [u64; audio::CHANNELS.len()],
+}
+
+/// A line for the player's log.
+pub struct Problem {
+    /// The file it is about, or what else: the log keeps one line a run about each.
+    pub about: String,
+    pub line: String,
 }
 
 impl Sound {
@@ -74,8 +81,12 @@ impl Sound {
                 usize::try_from(entry.read_len()).map_err(|error| error.to_string())?,
             )
         });
+        let (tell, told) = mpsc::channel();
         for problem in problems {
-            log(&format!("marie: system sound: {problem}"));
+            drop(tell.send(Problem {
+                about: problem.clone(),
+                line: format!("system sound: {problem}"),
+            }));
         }
         let (feeder, mut mixer) = audio::mixer(RATE, clips, audio::Volumes::PC);
         let meter = feeder.meter();
@@ -94,6 +105,7 @@ impl Sound {
             voices_to_open: Arc::clone(&voices_to_open),
             tracks_to_open: Arc::clone(&tracks_to_open),
             voice_ms: Arc::clone(&voice_ms),
+            tell: tell.clone(),
         };
         std::thread::spawn(move || {
             if let Err(error) = place_current_thread(CORE_1, DECODE_PRIORITY) {
@@ -103,7 +115,6 @@ impl Sound {
             decoder.run(&received);
         });
         let mut output = Some(AudioOut::open(GRAIN, RATE).map_err(|error| error.to_string())?);
-        let (tell, problem) = mpsc::channel();
         let frame = Arc::new(AtomicU32::new(0));
         let mixed_frame = Arc::clone(&frame);
         std::thread::spawn(move || {
@@ -133,7 +144,10 @@ impl Sound {
                     continue;
                 };
                 if outage.tells() {
-                    drop(tell.send(format!("audio out: {error}")));
+                    drop(tell.send(Problem {
+                        about: "audio out".to_owned(),
+                        line: format!("audio out: {error}"),
+                    }));
                 }
                 if outage.failed() {
                     // The old port goes first: the system has one of this type.
@@ -153,7 +167,7 @@ impl Sound {
             voices_to_open,
             tracks_to_open,
             voice_ms,
-            problem,
+            problems: told,
             logged: [0; audio::CHANNELS.len()],
         })
     }
@@ -192,9 +206,9 @@ impl Sound {
         self.tracks_to_open.load(Ordering::Acquire) > 0 || self.meter.sounds(Channel::Bgm)
     }
 
-    /// The output's first error of the run, once.
-    pub fn problem(&self) -> Option<String> {
-        self.problem.try_recv().ok()
+    /// The problems met since the last call: a sound's each time, the output's first alone.
+    pub fn problems(&self) -> impl Iterator<Item = Problem> + '_ {
+        self.problems.try_iter()
     }
 
     /// Output frames where an open channel had no samples ready.
@@ -245,6 +259,8 @@ fn log_grain(out: &mut impl Write, frame: u32, grain: &[i16]) -> io::Result<()> 
 /// A file being read in chunks and decoded into its channel's ring a packet at a time. A channel's
 /// stream outlives its file: the next file on the channel restarts it and reuses its decoder's tables.
 struct Stream {
+    /// The file's path.
+    path: String,
     source: Source,
     track: Streamed,
     fill: Fill,
@@ -297,6 +313,7 @@ struct Decoder {
     tracks_to_open: Arc<AtomicU32>,
     /// The length of the voice last started, shared with [`Sound::voice_clock`].
     voice_ms: Arc<AtomicU32>,
+    tell: mpsc::Sender<Problem>,
 }
 
 /// Whether `command` starts a music file.
@@ -314,7 +331,10 @@ impl Decoder {
                     voice = matches!(command, Audio::Voice { .. });
                     track = is_track(&command);
                     if let Err(error) = self.apply(command) {
-                        log(&format!("marie: sound: {error}"));
+                        drop(self.tell.send(Problem {
+                            line: format!("sound: {error}"),
+                            about: error,
+                        }));
                     }
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -327,7 +347,10 @@ impl Decoder {
                 for stream in self.streams.iter_mut().filter(|stream| stream.playing) {
                     let opened = stream.fill == Fill::Open;
                     stream.playing = feed(vfs, feeder, stream, target).unwrap_or_else(|error| {
-                        log(&format!("marie: sound {:?}: {error}", stream.track.channel));
+                        drop(self.tell.send(Problem {
+                            line: format!("sound {}: {error}", stream.path),
+                            about: stream.path.clone(),
+                        }));
                         feeder.stop(stream.track.channel);
                         false
                     });
@@ -479,7 +502,7 @@ impl Decoder {
     fn play_preview(&mut self, path: &str) -> Result<(), String> {
         self.feeder.fade(Channel::Preview, 1.0, 0);
         let bytes = self.preview(path)?;
-        self.start_stream(Channel::Preview, Source::Memory(bytes), false);
+        self.start_stream(Channel::Preview, path, Source::Memory(bytes), false);
         Ok(())
     }
 
@@ -517,6 +540,7 @@ impl Decoder {
             path.trim_end_matches(".webm")
         );
         let bytes: Arc<[u8]> = std::fs::read(&ogg)
+            .or_else(|_| std::fs::read(&ogg))
             .map_err(|error| format!("{ogg}: {error}"))?
             .into();
         self.preview = Some(Arc::clone(&bytes));
@@ -529,12 +553,12 @@ impl Decoder {
             .vfs
             .lookup(path)
             .ok_or_else(|| format!("{path} is not mounted"))?;
-        self.start_stream(channel, Source::Archive(entry), looping);
+        self.start_stream(channel, path, Source::Archive(entry), looping);
         Ok(())
     }
 
     /// Starts `source` on `channel`, streamed from its first sample.
-    fn start_stream(&mut self, channel: Channel, source: Source, looping: bool) {
+    fn start_stream(&mut self, channel: Channel, path: &str, source: Source, looping: bool) {
         self.feeder.stop(channel);
         match self
             .streams
@@ -543,11 +567,13 @@ impl Decoder {
         {
             Some(stream) => {
                 stream.track.restart(source.size(), looping);
+                path.clone_into(&mut stream.path);
                 stream.source = source;
                 stream.fill = Fill::Empty;
                 stream.playing = true;
             }
             None => self.streams.push(Stream {
+                path: path.to_owned(),
                 track: Streamed::new(channel, source.size(), looping, RATE),
                 source,
                 fill: Fill::Empty,
@@ -644,11 +670,7 @@ fn feed(
             stream.fill = Fill::Open;
             Ok(true)
         }
-        Fed::Hollow => {
-            log("marie: a looping file holds no samples, ending it");
-            stream.fill = Fill::Open;
-            Ok(false)
-        }
+        Fed::Hollow => Err("a looping file holds no samples".to_owned()),
         Fed::Ended => {
             stream.fill = Fill::Open;
             Ok(false)

@@ -190,18 +190,23 @@ mod vita {
         }
     }
 
-    /// The pictures and movies whose load failure [`report_load`] has written.
-    static REPORTED_LOADS: Mutex<std::collections::BTreeSet<String>> =
+    /// What [`report_once`] has written a line about.
+    static REPORTED_ONCE: Mutex<std::collections::BTreeSet<String>> =
         Mutex::new(std::collections::BTreeSet::new());
 
     /// Reports that `key` failed to load, once per key a run: the engine asks again each frame it is drawn.
     fn report_load(key: &str, error: &str) {
-        let first = REPORTED_LOADS
+        report_once(key, &format!("load {key}: {error}"));
+    }
+
+    /// Reports `line` unless the run has a line about `about` already.
+    fn report_once(about: &str, line: &str) {
+        let first = REPORTED_ONCE
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(key.to_owned());
+            .insert(about.to_owned());
         if first {
-            report(&format!("load {key}: {error}"));
+            report(line);
         }
     }
 
@@ -2907,8 +2912,8 @@ mod vita {
         engine.sounding.voice = sound.voice();
         engine.sounding.voice_clock = sound.voice_clock();
         engine.sounding.music = sound.music();
-        if let Some(problem) = sound.problem() {
-            report(&problem);
+        for problem in sound.problems() {
+            report_once(&problem.about, &problem.line);
         }
         Ok(())
     }
