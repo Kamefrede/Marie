@@ -2220,6 +2220,27 @@ fn the_auto_key_over_a_film_leaves_auto_off() {
     }
 }
 
+/// Under auto the PC's `A` leaves it with `check`, at a page and over a story film, and the page after the film waits for
+/// the reader (film-keys `auto-page`, `auto`).
+#[test]
+fn the_auto_key_under_auto_leaves_it_with_check_at_a_page_and_over_a_film() {
+    let film = film_exec();
+    for pad in [engine::Pad::Pc, engine::Pad::Vita] {
+        let mut engine = in_a_film(&film, pad);
+        engine.auto.on = true;
+        assert_eq!(input(&mut engine, Input::Auto), system(SystemSe::Check));
+        assert!(!engine.auto.on);
+        steps(&mut engine, 120 + 3 * AUTO_FRAMES);
+        assert_eq!(engine.page, [7], "the film played on");
+        assert!(engine.end.is_none(), "its next page waits");
+    }
+    let pages = exec();
+    let mut engine = auto_on(&pages);
+    steps(&mut engine, 3);
+    assert_eq!(input(&mut engine, Input::Auto), system(SystemSe::Check));
+    assert!(!engine.auto.on);
+}
+
 /// A right click opens no menu over a film on the PC, and over a hidden one it ends the hide with `check` as Escape
 /// does (film-menu `o1`, `o4`).
 #[test]

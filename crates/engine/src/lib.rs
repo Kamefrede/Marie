@@ -2858,7 +2858,7 @@ impl<'a> Engine<'a> {
     /// was one.
     fn command_input(&mut self, input: Input, sink: &mut impl Sink) -> bool {
         if input == Input::Auto {
-            self.toggle_auto();
+            self.toggle_auto(sink);
             return true;
         }
         if input == Input::Voice {
@@ -3001,7 +3001,7 @@ impl<'a> Engine<'a> {
     }
 
     /// A touch held [`TOUCH_HOLD`] at the reader toggles auto, and its lift does nothing more.
-    fn touch_hold(&mut self, time: Micros) {
+    fn touch_hold(&mut self, time: Micros, sink: &mut impl Sink) {
         if self.in_a_screen() {
             self.touch_down = None;
             return;
@@ -3013,19 +3013,23 @@ impl<'a> Engine<'a> {
             return;
         }
         self.touch_down = Some(Touch::Held);
-        self.toggle_auto();
+        self.toggle_auto(sink);
     }
 
-    /// The reader's auto key. The PC's `A` over a story film leaves auto off: the page after it stood 128 s (early-free
-    /// `a1`).
-    fn toggle_auto(&mut self) {
+    /// The reader's auto key. Under auto the PC's `A` leaves it with `check`, at a page and over a story film, whose next
+    /// page then waits (film-keys `auto`, `auto-page`). With auto off, `A` over a film leaves it off: the page after it
+    /// stood 128 s (early-free `a1`).
+    fn toggle_auto(&mut self, sink: &mut impl Sink) {
+        if self.auto.on {
+            self.switch_auto(false);
+            self.play(Audio::System(SystemSe::Check), sink);
+            return;
+        }
         if self.rest == Some(Wait::Movie) {
             return;
         }
-        self.switch_auto(!self.auto.on);
-        if self.auto.on {
-            self.advance();
-        }
+        self.switch_auto(true);
+        self.advance();
     }
 
     /// The window the reader hid comes back on a hide, a click, a confirm or a cancel, with `check` over the window's
@@ -3564,7 +3568,7 @@ impl<'a> Engine<'a> {
         self.end_logo(time, sink);
         self.answer_yes_no(time, sink)?;
         self.close_menu(time, sink);
-        self.touch_hold(time);
+        self.touch_hold(time, sink);
         let mut resumed = self.end_dialog_sweep(time);
         self.turn_auto(time);
         self.skip_read(time, sink);
