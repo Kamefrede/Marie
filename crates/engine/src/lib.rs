@@ -1642,6 +1642,19 @@ pub struct StepTimes {
     pub dialogs_us: u64,
 }
 
+impl StepTimes {
+    fn count(&mut self, applied: &Command) {
+        self.commands += 1;
+        self.pictures += u32::from(matches!(
+            applied,
+            Command::Layer { .. }
+                | Command::Cg { .. }
+                | Command::Char { .. }
+                | Command::Movie { .. }
+        ));
+    }
+}
+
 /// The page and what it is laid out by, as the lookahead's commands change them.
 #[derive(Clone)]
 struct PageAhead {
@@ -7394,14 +7407,7 @@ impl<'a> Engine<'a> {
             self.passing.held_since.get_or_insert(self.frame);
             return false;
         }
-        self.times.commands += 1;
-        self.times.pictures += u32::from(matches!(
-            command,
-            Command::Layer { .. }
-                | Command::Cg { .. }
-                | Command::Char { .. }
-                | Command::Movie { .. }
-        ));
+        self.times.count(&command);
         if self.restoring == 0 {
             self.mark_seen(&command);
         }

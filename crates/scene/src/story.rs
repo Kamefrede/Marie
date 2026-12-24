@@ -583,7 +583,9 @@ impl Fonts {
 
     fn each_place(&mut self, characters: &str, ppem: u32, italic: bool) -> Vec<Key> {
         let mut letters = Page::line(characters).letters;
-        letters.iter_mut().for_each(|letter| letter.italic = italic);
+        for letter in &mut letters {
+            letter.italic = italic;
+        }
         let metrics = self.pens(&letters, ppem).0;
         metrics
             .iter()
