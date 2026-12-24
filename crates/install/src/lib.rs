@@ -627,9 +627,10 @@ fn to_gb(bytes: u64) -> f64 {
     bytes as f64 / 1e9
 }
 
-/// Clears the way for a run into `folder`: removes each file whose size is not the one a former run's manifest gives, so
-/// it is written again, then the manifest itself, so a run that stops or fails leaves none: the Vita reads a manifest as
-/// "the install finished".
+/// Clears the way for a run into `folder`.
+///
+/// Each file whose size is not the one a former run's manifest gives is removed, so it is written again. The manifest
+/// goes last, so a run that stops or fails leaves none: the Vita reads a manifest as "the install finished".
 ///
 /// # Errors
 /// When the manifest cannot be read, or a file cannot be removed.
