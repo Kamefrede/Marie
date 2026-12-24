@@ -20,10 +20,12 @@ import random
 import re
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import threading
 import time
+import zlib
 from pathlib import Path
 
 SOAK = Path(os.environ.get("SOAK", Path.home() / ".cache/marie/evidence/soak"))
@@ -144,6 +146,31 @@ def own_bytes(folder):
     return total
 
 
+def switches(seed):
+    """The player's two switches for a run, each pair in turn: the 4:3 mode, and the 18+ scenes off."""
+    return bool(seed & 1), bool(seed & 2)
+
+
+def system_file(mode, seed):
+    """The mode's system file with the run's switches in it (`crates/saves/src/system.rs`)."""
+    standard, all_ages = switches(seed)
+    name = lambda text: struct.pack("<H", len(text)) + text.encode()
+    added = {"globals": [name("g_all_ages") + struct.pack("<II", 4, 1)] if all_ages else [],
+             "config": [name("AspectRatio") + name("4:3")] if standard else []}
+    data = (SOAK / f"sys/{mode}/system.msy").read_bytes()
+    at, body = 12, b""
+    while at < len(data):
+        size, = struct.unpack_from("<H", data, at)
+        section = data[at + 2:at + 2 + size].decode()
+        length, count = struct.unpack_from("<II", data, at + 2 + size)
+        held = data[at + 10 + size:at + 6 + size + length]
+        more = added.get(section, [])
+        held += b"".join(more)
+        body += name(section) + struct.pack("<II", len(held) + 4, count + len(more)) + held
+        at += 6 + size + length
+    return data[:8] + struct.pack("<I", zlib.crc32(body)) + body
+
+
 def prepare(root, label, mode, seed, seconds, plant):
     """Vita3K's folder for a run, the game linked in; returns the bench folder."""
     pref = root / "pref"
@@ -167,7 +194,7 @@ def prepare(root, label, mode, seed, seconds, plant):
         (bench / name).write_text(text)
     for missing in plant:
         (bench / missing).unlink()  # The run's link alone.
-    shutil.copy(SOAK / f"sys/{mode}/system.msy", saves)
+    (saves / "system.msy").write_bytes(system_file(mode, seed))
     (root / "run.json").write_text(json.dumps({"label": label, "mode": mode, "seed": seed, "seconds": seconds, "plant": plant}))
     (root / "config/Vita3K/config.yml").write_text(
         f"pref-path: {pref}/\nbackend-renderer: OpenGL\nasync-pipeline-compilation: false\ndisable-surface-sync: false\n"
@@ -363,7 +390,9 @@ def run(name, label, mode, seed, seconds, plant, slot):
     numbers = " ".join(f"{key}={value}" for key, value in found.items())
     if faults or os.environ.get("SOAK_KEEP"):
         keep(root, bench, name)
-    line = (f"{name} {time.strftime('%d-%H:%M')} {mode} seed={seed} label={label} end={end} {verdict} s={time.monotonic() - began:.0f} "
+    standard, all_ages = switches(seed)
+    shape = f"{'4:3' if standard else '16:9'},{'off' if all_ages else 'on'}"
+    line = (f"{name} {time.strftime('%d-%H:%M')} {mode} seed={seed} label={label} end={end} {verdict} switches={shape} s={time.monotonic() - began:.0f} "
             f"messages={trace.messages} last={trace.last} {numbers} entered={','.join(entered)}")
     with LOCK, open(PROGRESS, "a") as file:
         file.write(line + "\n")
