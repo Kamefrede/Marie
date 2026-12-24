@@ -399,4 +399,74 @@ mod tests {
         assert_eq!(game.lookup("data/sound/bgm/1.ogg").unwrap().size, 4999);
         assert!(!dir.join("game.dat.part").exists());
     }
+
+    /// Two editions' archives mounted as the converter does: the later title folder and CG list win, the ones they
+    /// hide stay as `title.aa/` and `cg.aa.csv`, nothing else is kept twice, and `game.dat` written from that index still reads both.
+    #[test]
+    fn the_title_folder_and_cg_list_data4_hides_reach_game_dat_under_their_own_names() {
+        use res::Source as _;
+        let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-scratch/install-editions");
+        let _ = std::fs::remove_dir_all(&scratch);
+        let archive = |name: &str, files: &[(&'static str, Vec<u8>)]| {
+            let (index, archives) = made(files);
+            let dir = scratch.join(name);
+            let layout = Layout::of(index, Vec::new()).unwrap();
+            layout.write(&archives, &dir, |_| {}).unwrap();
+            std::fs::File::open(dir.join(super::GAME)).unwrap()
+        };
+        let amantes = archive(
+            "data3",
+            &[
+                ("data/extra/cg.csv", b"cg,301_a".to_vec()),
+                ("data/screen/extra/extra.svg", b"old".to_vec()),
+                ("data/screen/title/story_n.dzi", b"story".to_vec()),
+                ("data/screen/title/title.svg", b"amantes".to_vec()),
+                ("data/system/exec.dat", b"exec".to_vec()),
+            ],
+        );
+        let fabula = archive(
+            "data4",
+            &[
+                ("data/extra/cg.csv", b"other,14_a".to_vec()),
+                ("data/screen/extra/extra.svg", b"new".to_vec()),
+                ("data/screen/title/title.svg", b"fabula".to_vec()),
+                ("data/system/exec.dat", b"exec".to_vec()),
+            ],
+        );
+        let editions = res::Vfs::mount_editions(
+            crate::Files(vec![amantes, fabula]),
+            vec![super::KEY, super::KEY],
+        )
+        .unwrap();
+        // The made-up archives are `game.dat`s: their own hash is not a game file.
+        let files = editions
+            .index()
+            .iter()
+            .filter(|(path, _)| *path != super::SOURCE);
+        let layout = Layout::of(files, Vec::new()).unwrap();
+        layout
+            .write(&editions, &scratch.join("game"), |_| {})
+            .unwrap();
+        let game = super::mount(&scratch.join("game")).unwrap();
+        let read = |path: &str| {
+            let entry = game.lookup(path)?;
+            let mut bytes = game
+                .read(entry, 0, usize::try_from(entry.read_len()).unwrap())
+                .unwrap();
+            bytes.truncate(usize::try_from(entry.size).unwrap());
+            Some(String::from_utf8(bytes).unwrap())
+        };
+        for (path, text) in [
+            ("data/screen/title/title.svg", Some("fabula")),
+            ("data/screen/title.aa/title.svg", Some("amantes")),
+            ("data/screen/title.aa/story_n.dzi", Some("story")),
+            ("data/extra/cg.csv", Some("other,14_a")),
+            ("data/extra/cg.aa.csv", Some("cg,301_a")),
+            ("data/screen/extra/extra.svg", Some("new")),
+            ("data/screen/extra.aa/extra.svg", None),
+        ] {
+            assert_eq!(read(path).as_deref(), text, "{path}");
+        }
+    }
 }
