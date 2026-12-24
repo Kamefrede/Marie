@@ -22,8 +22,7 @@ struct OneMovie;
 
 impl Pictures for OneMovie {
     fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
-        assert_eq!(path, "screen/messageframe/normal.svg");
-        Ok(Some(NORMAL_FRAME.to_owned()))
+        Ok((path == "screen/messageframe/normal.svg").then(|| NORMAL_FRAME.to_owned()))
     }
 
     fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
@@ -225,4 +224,46 @@ fn a_tap_on_r_ends_the_movie_and_leaves_no_skip_running() {
     engine.step(&mut tags, &mut OneMovie).unwrap();
     assert!(engine.end.is_some(), "the movie ended");
     assert!(!engine.skip.on);
+}
+
+/// `exec`'s film, then a page the reader turns.
+fn film_then_page() -> Exec {
+    let mut exec = exec();
+    exec.code.pop();
+    for args in [&[0_u32, 224, 0, 0][..], &[0, 223], &[0, 221]] {
+        for arg in args.iter().rev() {
+            exec.code.push(0x0D);
+            exec.code.extend(arg.to_le_bytes());
+        }
+        let count = u8::try_from(args.len()).unwrap();
+        exec.code.extend([0x04, 0, count, 0x0E]);
+    }
+    exec.code.push(0x05);
+    exec.messages = "abcd\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    exec.message_index = std::iter::once(0..10).collect();
+    exec
+}
+
+/// A film, auto and a voice go on with the reader's hands off the pad, so the Vita stays awake for them; a page alone
+/// lets it sleep.
+#[test]
+fn the_story_runs_by_itself_through_a_movie_auto_and_a_voice_and_not_at_a_page() {
+    let exec = film_then_page();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.run.mode = engine::Mode::Play;
+    let mut tags = Tags::default();
+    for _ in 0..3 {
+        engine.step(&mut tags, &mut OneMovie).unwrap();
+    }
+    assert!(engine.runs_by_itself(), "a film plays");
+    for _ in 0..200 {
+        engine.step(&mut tags, &mut OneMovie).unwrap();
+    }
+    assert!(engine.reveal().to > 0, "the page came");
+    assert!(!engine.runs_by_itself(), "the page waits for the reader");
+    engine.auto.on = true;
+    assert!(engine.runs_by_itself(), "auto turns it");
+    engine.auto.on = false;
+    engine.sounding.voice = true;
+    assert!(engine.runs_by_itself(), "a voice sounds");
 }

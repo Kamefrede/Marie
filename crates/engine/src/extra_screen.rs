@@ -605,6 +605,11 @@ impl ExtraScreen {
         }
     }
 
+    /// Whether a movie of the movie tab plays.
+    pub const fn plays_movie(&self) -> bool {
+        self.playing.is_some()
+    }
+
     /// The movie's own end, once `time` passes it: it closes as a click does.
     pub fn tick(&mut self, time: Micros) -> Option<Command> {
         let end = self.playing.as_ref()?.end?;

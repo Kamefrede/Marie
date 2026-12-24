@@ -4276,6 +4276,20 @@ impl<'a> Engine<'a> {
         !self.in_a_screen() && self.choice().is_none()
     }
 
+    /// Whether the story moves with the reader's hands off the pad: a film plays, auto or skip runs, or a voice sounds.
+    /// The device stays awake for it. Neither auto nor skip moves
+    /// the story while the reader has a screen open, a choice or a hidden window.
+    #[must_use]
+    pub fn runs_by_itself(&self) -> bool {
+        let film = self.rest == Some(Wait::Movie)
+            || self
+                .extra
+                .as_ref()
+                .is_some_and(extra_screen::ExtraScreen::plays_movie);
+        let turns = (self.auto.on || self.skip.on) && self.reading() && !self.reader_hidden;
+        film || turns || self.sounding.voice
+    }
+
     /// Whether the menu may open: at a page wait whose segment shows whole, with no screen over it and the script's
     /// menu lock off (research/screens.md, "What moves under the menu"). A timed wait, a typing page, a movie and a
     /// choice refuse it.

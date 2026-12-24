@@ -37,7 +37,7 @@ pub use jpeg::{Mjpeg, ProbeMemory, ProbeOutcome, probe as probe_jpeg};
 pub use memory::{Free, free_memory};
 pub use message::Message;
 pub use movie::{AudioFormat, AudioReport, Movie, VideoFrame};
-pub use power::{listen_for_resumes, take_left, take_resumed};
+pub use power::{keep_awake, listen_for_resumes, take_left, take_resumed};
 #[cfg(feature = "shacccg")]
 pub use shacccg::{ShaderCompiler, Stage};
 pub use storage::Archives;

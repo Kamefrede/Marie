@@ -1,13 +1,14 @@
-//! Hearing the player leave the app and the device come back from a suspend: a power callback served by a thread of its own.
+//! Hearing the player leave the app and the device come back from a suspend, by a power callback served by a thread of its
+//! own, and keeping it awake.
 
 use core::ffi::{c_int, c_void};
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use vitasdk_sys::{
-    SCE_POWER_CB_APP_RESUME, SCE_POWER_CB_APP_SUSPEND, SCE_POWER_CB_BUTTON_POWER_PRESS,
-    SCE_POWER_CB_BUTTON_PS_PRESS, SCE_POWER_CB_SYSTEM_RESUME, SCE_POWER_CB_SYSTEM_SUSPEND, SceSize,
-    sceKernelCreateCallback, sceKernelCreateThread, sceKernelDelayThreadCB, sceKernelStartThread,
-    scePowerRegisterCallback,
+    SCE_KERNEL_POWER_TICK_DEFAULT, SCE_POWER_CB_APP_RESUME, SCE_POWER_CB_APP_SUSPEND,
+    SCE_POWER_CB_BUTTON_POWER_PRESS, SCE_POWER_CB_BUTTON_PS_PRESS, SCE_POWER_CB_SYSTEM_RESUME,
+    SCE_POWER_CB_SYSTEM_SUSPEND, SceSize, sceKernelCreateCallback, sceKernelCreateThread,
+    sceKernelDelayThreadCB, sceKernelPowerTick, sceKernelStartThread, scePowerRegisterCallback,
 };
 
 use crate::{Error, check, log, process_time_us};
@@ -111,4 +112,18 @@ pub fn take_resumed() -> bool {
 #[must_use]
 pub fn take_left() -> bool {
     LEFT.swap(false, Ordering::AcqRel)
+}
+
+/// Starts the system's idle timers over, as a button press does.
+///
+/// They are the screen's dimming, the screen's turning off and the standby (`SCE_KERNEL_POWER_TICK_DEFAULT`, "cancel all timers"; the other kinds each cancel one).
+///
+/// # Errors
+/// The system refused the tick.
+pub fn keep_awake() -> Result<(), Error> {
+    // SAFETY: a plain value, no preconditions.
+    check("sceKernelPowerTick", unsafe {
+        sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DEFAULT)
+    })
+    .map(drop)
 }

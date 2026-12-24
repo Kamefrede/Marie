@@ -3273,6 +3273,20 @@ mod vita {
             .map_err(|error| end_shown(&mut loader.renderer, &error, FATAL))
     }
 
+    /// Keeps the Vita from dimming and sleeping while the story runs by itself ([`Engine::runs_by_itself`]), with a tick a
+    /// second; while it waits for the reader the player's own settings hold. `ticked` is the last tick's process time.
+    fn stay_awake(engine: &Engine<'_>, ticked: &mut Option<u64>) {
+        let now = process_time_us();
+        let due = ticked.is_none_or(|at| now.saturating_sub(at) >= 1_000_000);
+        if !due || !engine.runs_by_itself() {
+            return;
+        }
+        if let Err(error) = platform_vita::keep_awake() {
+            log(&format!("marie: stay awake: {error}"));
+        }
+        *ticked = Some(now);
+    }
+
     /// Runs the game from the loaded engine until it ends.
     fn play(
         spool: &mut Option<Spool>,
@@ -3299,6 +3313,7 @@ mod vita {
         let (max_frames, mut ppms) = (max_frames(), compares()?.then_some(0));
         let mut clock = (engine::Clock::start(engine.frame, process_time_us()), skips);
         let (mut worked, mut store, mut keyboard) = (0, saves_dir(), None);
+        let mut ticked = None;
         let end = loop {
             if engine.frame >= max_frames {
                 break "frame limit".to_owned();
@@ -3336,6 +3351,7 @@ mod vita {
             let stepped = process_time_us();
             worked = stepped - started;
             hand_sound(sound.as_ref(), &mut engine, frame)?;
+            stay_awake(&engine, &mut ticked);
             text.typeset(&exec, &engine, &mut loader.renderer)?;
             let typeset = process_time_us();
             if draw {
