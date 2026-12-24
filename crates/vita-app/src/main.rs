@@ -297,6 +297,8 @@ mod vita {
         Movie(Movie, (u32, u32), u64, Vec<u64>),
         /// A movie not opened, as another one is.
         PlayerTaken,
+        /// A movie the player would not open, and why.
+        NotOpened(String),
         /// A picture no texture memory was found for, and why: it is asked for again.
         NoMemory(String),
         /// A short movie's frames file (`format::frames`) read whole into texture memory.
@@ -646,6 +648,10 @@ mod vita {
                     self.one_player.refuse(key);
                     continue;
                 }
+                if let Ok(Decoded::NotOpened(error)) = &decoded {
+                    self.no_first_frame(key, error);
+                    continue;
+                }
                 if let Ok(Decoded::NoMemory(error)) = &decoded {
                     // Forgotten, so the engine's next ask loads it anew: until then the old screen stays.
                     report_load(&key, error);
@@ -971,13 +977,18 @@ mod vita {
                     if opening.movie.is_active() && opening.awake_us <= FIRST_FRAME_US {
                         self.opening.insert(key, opening);
                     } else {
-                        report_load(&key, "no first frame");
-                        self.residency.failed(&key);
-                        self.slots
-                            .insert(key, Slot::Failed("no first frame".to_owned()));
+                        let why = opening.movie.take_read_error().unwrap_or_else(|| {
+                            format!(
+                                "{} ms after open, {} frame buffers refused",
+                                opening.awake_us / 1000,
+                                opening.movie.frame_alloc_failures()
+                            )
+                        });
+                        self.no_first_frame(key, &why);
                     }
                     continue;
                 };
+                self.one_player.plays(&key);
                 let started = process_time_us();
                 log(&format!(
                     "marie: movie {key} first frame {}x{} at {} ms, {} us after open",
@@ -1003,6 +1014,22 @@ mod vita {
                     });
                 self.slots.insert(key, slot);
                 self.load_us += process_time_us() - started;
+            }
+        }
+
+        /// Forgets a movie the player gave no frame of, so the engine's next ask opens it anew and the old screen stays until
+        /// then; after a few such opens it fails ([`OnePlayer::gave_none`]).
+        fn no_first_frame(&mut self, key: String, why: &str) {
+            self.residency.failed(&key);
+            if self.one_player.gave_none(&key) {
+                log(&format!(
+                    "marie: movie {key} opens again: no first frame, {why}"
+                ));
+                self.slots.remove(&key);
+            } else {
+                let error = "no first frame".to_owned();
+                report_load(&key, &format!("{error}, {why}"));
+                self.slots.insert(key, Slot::Failed(error));
             }
         }
 
@@ -1333,9 +1360,10 @@ mod vita {
                     scale,
                     offset,
                 } => Ok((0, layer_slot(Content::Fill { colour, rect }, scale, offset))),
-                Decoded::Movie(..) | Decoded::PlayerTaken | Decoded::NoMemory(_) => {
-                    Err("receive_movies takes this decode".to_owned())
-                }
+                Decoded::Movie(..)
+                | Decoded::PlayerTaken
+                | Decoded::NotOpened(_)
+                | Decoded::NoMemory(_) => Err("receive_movies takes this decode".to_owned()),
                 Decoded::Frames { memory, frames } => self.make_frames(memory, frames),
                 Decoded::Mask { mut memory, size } => {
                     let bytes = memory.bytes().len();
@@ -1946,15 +1974,11 @@ mod vita {
         if Movie::any_open() {
             return Ok(Decoded::PlayerTaken);
         }
-        let movie = Movie::open(
-            storage,
-            0,
-            0,
-            len,
-            f32::from_bits(MOVIE_GAIN.load(Ordering::Relaxed)),
-        )
-        .map_err(|error| error.to_string())?;
-        Ok(Decoded::Movie(movie, size, length, packets))
+        let gain = f32::from_bits(MOVIE_GAIN.load(Ordering::Relaxed));
+        Ok(match Movie::open(storage, 0, 0, len, gain) {
+            Ok(movie) => Decoded::Movie(movie, size, length, packets),
+            Err(error) => Decoded::NotOpened(error.to_string()),
+        })
     }
 
     /// Reads short movie `path`'s frames file in one pass: the header, then every frame straight into texture memory.
