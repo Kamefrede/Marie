@@ -42,6 +42,14 @@ const ON_CARD: &str = "data/marie/dies-irae";
 /// What the player installs, written beside [`ON_CARD`]'s `data`.
 const VPK: &str = "Dies irae.vpk";
 
+fn game_folder(out: &Path) -> PathBuf {
+    out.join(ON_CARD)
+}
+
+fn vpk_file(out: &Path) -> PathBuf {
+    out.join(VPK)
+}
+
 /// The `LiveArea`'s layout: the background, and the gate with its picture.
 const LIVE_AREA: (&str, &[u8]) = (
     "sce_sys/livearea/contents/template.xml",
@@ -257,13 +265,18 @@ fn pick_patch() -> Option<PathBuf> {
         .pick_file()
 }
 
-fn confirm_card(card: &Path) -> bool {
-    let question = format!(
-        "A PS Vita's memory card is connected at {}. Write the game straight to it?\n\nIt goes into {}. Nothing else \
-         on the card changes. Choose No to pick another folder.",
+fn card_question(card: &Path) -> String {
+    format!(
+        "A PS Vita's memory card is connected at {}. Write the game straight to it?\n\nThe game goes into {}. The file \
+         to install on the Vita is written to {}. Nothing else on the card changes. Choose No to pick another folder.",
         card.display(),
-        card.join(ON_CARD).display()
-    );
+        game_folder(card).display(),
+        vpk_file(card).display()
+    )
+}
+
+fn confirm_card(card: &Path) -> bool {
+    let question = card_question(card);
     println!("{question}");
     MessageDialog::new()
         .set_title(TITLE)
@@ -333,7 +346,7 @@ fn found_encoder() -> Encoder {
 }
 
 fn convert(choices: &Choices, pictures: &[String], encoder: &Encoder) -> Result<String, String> {
-    let folder = choices.out.join(ON_CARD);
+    let folder = game_folder(&choices.out);
     let threads = std::thread::available_parallelism().map_or(1, usize::from);
     println!("Reading the game's files. This takes a moment.");
     let install = install::open(&choices.steam, &choices.patch, 1, pictures, threads)?;
@@ -362,7 +375,7 @@ fn convert(choices: &Choices, pictures: &[String], encoder: &Encoder) -> Result<
 fn write_vpk(own: &[u8], vfs: &Vfs<impl Storage>, out: &Path) -> Result<PathBuf, String> {
     let mut files = art::pictures(vfs)?;
     files.push((LIVE_AREA.0, LIVE_AREA.1.to_vec()));
-    let path = out.join(VPK);
+    let path = vpk_file(out);
     std::fs::write(&path, vpk::with_files(own, &files)?)
         .map_err(|error| format!("{}: {error}", path.display()))?;
     Ok(path)
@@ -467,6 +480,19 @@ mod tests {
     use std::time::Duration;
 
     use install::{Progress, Step};
+
+    /// `convert` and `write_vpk` write to the same two paths.
+    #[test]
+    fn the_card_question_names_both_places_the_converter_writes() {
+        let card = std::path::Path::new("card");
+        let question = super::card_question(card);
+        for path in [super::game_folder(card), super::vpk_file(card)] {
+            assert!(
+                question.contains(&format!("{}. ", path.display())),
+                "{question}"
+            );
+        }
+    }
 
     #[test]
     fn progress_reads_as_plain_text() {
