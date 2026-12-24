@@ -467,6 +467,7 @@ impl Engine<'_> {
             Command::Camera { .. } => time + self.camera.ahead,
             _ => time,
         };
+        self.replace_passed(command);
         stand(&mut self.standing, command, started);
     }
 
@@ -609,7 +610,7 @@ impl Engine<'_> {
         self.restoring = scene.len();
         let (held, starts): (VecDeque<_>, VecDeque<_>) = scene.into_iter().unzip();
         self.held = held;
-        self.passed.clear();
+        self.passing = crate::skip_pass::Passing::default();
         self.restore_starts = starts;
         if self.restoring == 0 {
             self.show_restored(frame_time(self.frame));

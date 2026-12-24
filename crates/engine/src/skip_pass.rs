@@ -86,19 +86,67 @@ const fn shows_picture(command: &Command) -> bool {
     )
 }
 
-impl Engine<'_> {
-    /// The commands of `commands` whose pictures still stand after the last of them.
-    pub(crate) fn standing_after(commands: Vec<Command>) -> Vec<Command> {
-        let mut standing: Vec<Command> = Vec::new();
-        for command in commands {
-            standing.retain(|earlier| !replaces(&command, earlier));
-            standing.push(command);
+/// What a skip knows of the pictures it passes.
+#[derive(Default)]
+pub struct Passing {
+    /// The commands passed without their pictures, none replaced yet.
+    passed: Vec<Command>,
+    /// The frame the first held command was first refused on.
+    pub held_since: Option<u64>,
+    /// What this frame still issues, read when the skip first meets a picture.
+    coming: Option<Vec<Command>>,
+    /// The runs of the script this frame made.
+    frame_run: u32,
+    /// Whether the last frame ended on a page whose pictures were not all in: the skip shows it before it runs on.
+    pub page_waits: bool,
+}
+
+impl Passing {
+    pub fn start_run(&mut self, run: u32) {
+        self.frame_run = run;
+        if run == 1 {
+            self.coming = None;
         }
-        standing
+    }
+
+    /// Takes the `count` commands the script issued off those still coming.
+    pub fn issued(&mut self, count: usize) {
+        if let Some(coming) = &mut self.coming {
+            coming.drain(..count.min(coming.len()));
+        }
+    }
+
+    /// Whether a passed picture still stands.
+    pub const fn standing(&self) -> bool {
+        !self.passed.is_empty()
+    }
+
+    /// Whether the page the last frame ended on still loads a picture the skip had passed.
+    pub const fn page_loads(&self) -> bool {
+        self.page_waits && self.standing()
+    }
+}
+
+impl Engine<'_> {
+    /// The commands whose pictures the lookahead asks for, of the `runs` it read: a skip's next frame shows only the page
+    /// it ends on, and the jump to the next choice none.
+    pub fn shown_ahead(&self, runs: &[Vec<Command>]) -> Vec<Command> {
+        if !self.skip.on || !self.skips_high() {
+            return runs.concat();
+        }
+        if self.skip.reach == Reach::Choice {
+            return Vec::new();
+        }
+        let mut shown: Vec<Command> = Vec::new();
+        for command in self.frame_ahead(SKIP_HIGH_PAGES) {
+            shown.retain(|earlier| !replaces(&command, earlier));
+            shown.push(command);
+        }
+        shown
     }
 
     /// The commands a skipping frame still issues when it may run the script `runs` more times.
-    pub(crate) fn frame_ahead(&self, runs: u32) -> Vec<Command> {
+    pub fn frame_ahead(&self, runs: u32) -> Vec<Command> {
         let mut commands = Vec::new();
         let mut at = match &self.stopped {
             Some(Stop::Wait(wait)) => Some(wait.clone()),
@@ -155,14 +203,15 @@ impl Engine<'_> {
     /// next choice draws nothing until its end, so it passes every picture and [`Engine::fetch_passed`] asks for those
     /// left standing.
     fn passes_picture(&mut self, command: &Command) -> bool {
-        if !self.skip.on || self.restoring > 0 || !shows_picture(command) {
+        if !self.skip.on
+            || self.restoring > 0
+            || self.passing.held_since.is_some()
+            || !shows_picture(command)
+        {
             return false;
         }
         if self.skip.reach == Reach::Choice {
             return true;
-        }
-        if self.page_waits {
-            return false;
         }
         if self
             .held
@@ -172,10 +221,14 @@ impl Engine<'_> {
         {
             return true;
         }
-        if self.coming.is_none() {
-            self.coming = Some(self.frame_ahead(SKIP_HIGH_PAGES - self.frame_run));
+        if self.passing.page_waits {
+            return false;
         }
-        self.coming
+        if self.passing.coming.is_none() {
+            self.passing.coming = Some(self.frame_ahead(SKIP_HIGH_PAGES - self.passing.frame_run));
+        }
+        self.passing
+            .coming
             .iter()
             .flatten()
             .any(|later| replaces(later, command))
@@ -183,16 +236,14 @@ impl Engine<'_> {
 
     /// Applies the first held command without its picture when the skip passes it. What it would change stays on screen
     /// as it was, for the frames the page the skip ends on takes to load.
-    pub(crate) fn pass_picture(
-        &mut self,
-        command: &Command,
-        time: Micros,
-        sink: &mut impl Sink,
-    ) -> bool {
-        if !self.passes_picture(command) {
+    pub fn pass_picture(&mut self, time: Micros, sink: &mut impl Sink) -> bool {
+        let Some(command) = self.next_held().filter(|_| time >= self.hidden_at) else {
+            return false;
+        };
+        if !self.passes_picture(&command) {
             return false;
         }
-        match command {
+        match &command {
             Command::Layer { parent, id, .. } => {
                 let key = (id.clone(), parent.clone());
                 let old = self
@@ -219,29 +270,31 @@ impl Engine<'_> {
                 self.back = old;
             }
         }
-        self.passed.push(command.clone());
+        self.passing.passed.push(command);
         true
     }
 
     /// Forgets the passed pictures `command` replaced.
-    pub(crate) fn replace_passed(&mut self, command: &Command) {
-        self.passed.retain(|passed| !replaces(command, passed));
+    pub fn replace_passed(&mut self, command: &Command) {
+        self.passing
+            .passed
+            .retain(|passed| !replaces(command, passed));
     }
 
     /// Asks for the passed pictures nothing replaced once the skip shows them: those the jump to the next choice ends
     /// on, and those of a skip that stopped short of where [`Engine::frame_ahead`] saw it go.
-    pub(crate) fn fetch_passed(&mut self, time: Micros, pictures: &mut impl Pictures) {
+    pub fn fetch_passed(&mut self, time: Micros, pictures: &mut impl Pictures) {
         let hidden = self.skip.on && self.skip.reach == Reach::Choice;
-        self.page_waits = !self.held.is_empty();
-        if hidden || self.page_waits {
+        self.passing.page_waits = !self.held.is_empty();
+        if hidden || self.passing.page_waits {
             return;
         }
-        for command in std::mem::take(&mut self.passed) {
+        for command in std::mem::take(&mut self.passing.passed) {
             if !self.fetch(&command, time, pictures) {
-                self.passed.push(command);
+                self.passing.passed.push(command);
             }
         }
-        self.page_waits = !self.passed.is_empty();
+        self.passing.page_waits = !self.passing.passed.is_empty();
     }
 
     /// Puts the picture of `command` where its state already stands; false while it loads.

@@ -1,0 +1,334 @@
+//! A skip asks only for the pictures of the page a frame ends on: one a later command of the same frame replaces is
+//! never loaded, and what a save, the gallery and the read marks keep is what a run with every picture in keeps.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+
+use engine::{Engine, Input, MaskError, Mode, Pictures, extra};
+use format::exec::{Exec, Function, Label};
+use gfx::TextureId;
+use scene::{Content, Layer, Tile, Tween};
+use trace::{Event, Sink};
+
+const SEND_MESSAGE: u8 = 0;
+const TAG: u8 = 1;
+const GET_RESULT: u8 = 2;
+const PAGES: u32 = 24;
+const ENABLED: u32 = 0x1_0000;
+
+/// The box the jump asks with: `mb_yesno.svg`'s two buttons, as `read_marks.rs` has them.
+const YES_NO_SVG: &str = "<svg width='640px' height='360px'><g transform='scale(0.8)'>
+    <image id='frame' x='0' y='0' width='1280' height='720' xlink:href='./frame.png'/>
+    <ui:button tabstop='true' id='yes_btn' x='325' y='295' width='310' height='69' off='#yes'/>
+    <ui:button tabstop='true' id='no_btn' x='647' y='295' width='310' height='69' off='#no'/>
+    <image id='yes' x='324' y='292' width='312' height='72' xlink:href='./yes_n.png'/>
+    <image id='no' x='644' y='292' width='316' height='72' xlink:href='./no_n.png'/>
+    </g></svg>";
+
+struct Ignore;
+
+impl Sink for Ignore {
+    fn event(&mut self, _: &Event<'_>) {}
+}
+
+/// Pictures that come in `delay` frames after they are asked for, each with its own texture.
+struct Slow {
+    delay: usize,
+    frame: usize,
+    /// The frame each was first asked for on.
+    asks: BTreeMap<String, usize>,
+    /// Those the script asked for itself, not a lookahead.
+    waited: BTreeSet<String>,
+    pinning: bool,
+}
+
+impl Slow {
+    const fn new(delay: usize) -> Self {
+        Self {
+            delay,
+            frame: 0,
+            asks: BTreeMap::new(),
+            waited: BTreeSet::new(),
+            pinning: false,
+        }
+    }
+
+    fn get(&mut self, name: &str) -> Option<Layer> {
+        if !self.pinning {
+            self.waited.insert(name.to_owned());
+        }
+        let asked = *self.asks.entry(name.to_owned()).or_insert(self.frame);
+        if self.frame < asked + self.delay {
+            return None;
+        }
+        // A picture's id is its name's number, so two runs draw the same ids.
+        let number: String = name.chars().filter(char::is_ascii_digit).collect();
+        let kind = u32::from(name.as_bytes()[0]) * 1000;
+        let texture = kind + number.parse::<u32>().unwrap();
+        Some(Layer {
+            content: Content::Picture(vec![Tile {
+                texture: TextureId(texture),
+                x: 0,
+                y: 0,
+                width: 100,
+                height: 100,
+                shown: [100, 100],
+                border: 0,
+            }]),
+            scale: [1.0; 2],
+            turn: 0.0,
+            offset: [10.0, 20.0],
+            opacity: Tween::constant(1.0),
+            blend: gfx::Blend::Alpha,
+            filter: None,
+        })
+    }
+}
+
+impl Pictures for Slow {
+    fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
+        Ok(self.get(name))
+    }
+
+    fn mask(&mut self, _: &str) -> Result<Option<scene::Mask>, MaskError> {
+        Err(MaskError::Absent)
+    }
+
+    fn chara(&mut self, name: &str, _: &str, face: &str) -> Result<Option<Layer>, String> {
+        Ok(self.get(&format!("{name}{face}")))
+    }
+
+    fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
+        if path == engine::yes_no::SVG {
+            Ok(Some(YES_NO_SVG.to_owned()))
+        } else {
+            Err(format!("screen {path}: not drawn on this platform yet"))
+        }
+    }
+
+    fn look_ahead(&mut self, on: bool) {
+        self.pinning = on;
+    }
+}
+
+fn call(code: &mut Vec<u8>, function: u8, args: &[u32]) {
+    for arg in args.iter().rev() {
+        code.push(0x0D);
+        code.extend(arg.to_le_bytes());
+    }
+    code.extend([0x04, function, u8::try_from(args.len()).unwrap(), 0x0E]);
+}
+
+/// The tags before page `page`: a background every fourth, a face and a layer each, a second character come and gone,
+/// a layer cleared.
+fn tags(page: u32) -> Vec<String> {
+    let mut tags = Vec::new();
+    if page.is_multiple_of(4) {
+        tags.push(format!("<cg src='p{page}' time='0'>"));
+    }
+    tags.push(format!("<char na='a' dr='d' ex='{page}' pl='l' tm='0'>"));
+    tags.push(format!("<layer id='s' src='s{page}' position='{page},9'>"));
+    match page % 4 {
+        1 => tags.push(format!("<char na='b' dr='d' ex='{page}' pl='r' tm='0'>")),
+        2 => tags.push("<charclear na='b'>".to_owned()),
+        3 => tags.push("<layerclear id='s'>".to_owned()),
+        _ => {}
+    }
+    tags
+}
+
+/// [`PAGES`] pages behind [`tags`], then a choice.
+fn exec() -> Exec {
+    let mut data: Vec<u8> = "main\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let mut code = Vec::new();
+    call(&mut code, SEND_MESSAGE, &[0, 250, 0, vm::DATA_BASE]);
+    for page in 0..PAGES {
+        for tag in tags(page) {
+            let offset = u16::try_from(data.len()).unwrap();
+            data.extend(tag.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
+            code.push(0x0A);
+            code.extend(offset.to_le_bytes());
+            code.extend([0x04, TAG, 1, 0x0E]);
+        }
+        call(&mut code, SEND_MESSAGE, &[0, 224, 0, page]);
+        call(&mut code, SEND_MESSAGE, &[0, 223]);
+        call(&mut code, SEND_MESSAGE, &[0, 221]);
+        if page + 1 < PAGES {
+            call(&mut code, SEND_MESSAGE, &[0, 222]);
+        }
+    }
+    call(&mut code, SEND_MESSAGE, &[0, 115]);
+    call(&mut code, SEND_MESSAGE, &[0, 116, ENABLED]);
+    call(&mut code, SEND_MESSAGE, &[0, 117]);
+    call(&mut code, GET_RESULT, &[]);
+    code.push(0x05);
+    let function = |name: &str, id: u8| Function {
+        name: name.into(),
+        id: id.into(),
+        offset: 0,
+    };
+    Exec {
+        variables: Vec::new(),
+        memory_size: 16,
+        functions: vec![
+            function("FrameLayer_SendMessage", SEND_MESSAGE),
+            function("tag", TAG),
+            function("System_GetResult", GET_RESULT),
+        ],
+        labels: vec![Label {
+            name: "main".into(),
+            offset: 0,
+        }],
+        data,
+        code,
+        message_index: Vec::new(),
+        messages: Vec::new(),
+    }
+}
+
+fn boot<'a>(exec: &'a Exec, store: &mut saves::slot::Memory) -> Engine<'a> {
+    let mut engine = Engine::new(exec, Vec::new(), TextureId(0)).unwrap();
+    engine.run.mode = Mode::Play;
+    let rows = (0..PAGES).fold("\u{feff}".to_owned(), |mut rows, page| {
+        writeln!(rows, "cg,p{page},s{page},,").unwrap();
+        rows
+    });
+    engine.run.gallery = extra::Gallery::new(&rows, "");
+    engine.load_system(store).unwrap();
+    engine
+}
+
+/// What a skip to the choice leaves.
+struct Skipped {
+    frames: usize,
+    drawn: BTreeSet<u32>,
+    save: Vec<u8>,
+    system: Vec<u8>,
+    asked: BTreeSet<String>,
+    waited: BTreeSet<String>,
+    store: saves::slot::Memory,
+}
+
+/// Steps to the choice with its page whole.
+fn finish(mut engine: Engine<'_>, mut pictures: Slow, mut store: saves::slot::Memory) -> Skipped {
+    let mut frames = 0;
+    let mut save = loop {
+        engine.step(&mut Ignore, &mut pictures).unwrap();
+        frames += 1;
+        pictures.frame = frames;
+        assert!(
+            frames < 2000,
+            "no choice: {:?} box {} missing {:?}",
+            engine.page,
+            engine.yes_no.is_some(),
+            engine.run.missing
+        );
+        if engine.choice().is_some()
+            && let Ok(save) = engine.save()
+        {
+            break save;
+        }
+    };
+    for _ in 0..40 {
+        pictures.frame += 1;
+        engine.step(&mut Ignore, &mut pictures).unwrap();
+    }
+    // The clock counts the frames the loads took; nothing else may differ.
+    save.frame = 0;
+    for (_, start) in &mut save.scene {
+        *start = 0;
+    }
+    engine.store_system(&mut store).unwrap();
+    let saves::system::Found::Read(system) = saves::system::load(&mut store).unwrap() else {
+        panic!("no system file");
+    };
+    // The screens' own pictures are not this test's.
+    let screens = |error: &str| {
+        error.ends_with("not drawn on this platform yet") || error.contains("no prompt row")
+    };
+    assert!(engine.run.missing.iter().all(|(_, error)| screens(error)));
+    Skipped {
+        frames,
+        drawn: engine
+            .scene
+            .layers
+            .iter()
+            .flat_map(Layer::tiles)
+            .map(|tile| tile.texture.0)
+            .collect(),
+        save: save.to_bytes().unwrap(),
+        system: system.to_bytes(),
+        waited: pictures.waited,
+        asked: pictures.asks.keys().cloned().collect(),
+        store,
+    }
+}
+
+fn skip(exec: &Exec, high: &str, delay: usize) -> Skipped {
+    let mut store = saves::slot::Memory::default();
+    let mut engine = boot(exec, &mut store);
+    engine.set_config("SkipMode", "all".to_owned());
+    engine.set_config("SkipSpeedHigh", high.to_owned());
+    engine.skip.held = true;
+    finish(engine, Slow::new(delay), store)
+}
+
+fn assert_same(slow: &Skipped, whole: &Skipped) {
+    assert_eq!(slow.drawn, whole.drawn);
+    assert_eq!(slow.save, whole.save, "the saves");
+    assert_eq!(slow.system, whole.system, "the system files");
+}
+
+#[test]
+fn a_high_skip_asks_only_for_the_pictures_its_frames_end_on() {
+    let exec = exec();
+    let whole = skip(&exec, "TRUE", 0);
+    let slow = skip(&exec, "TRUE", 6);
+    assert_same(&slow, &whole);
+    let last = PAGES - 1;
+    assert!(slow.asked.contains(&format!("a{last}")), "{:?}", slow.asked);
+    assert!(slow.asked.len() <= 16, "{:?}", slow.asked);
+    assert!(slow.frames < 60, "{} frames", slow.frames);
+}
+
+#[test]
+fn a_normal_skip_keeps_the_same_saves_with_slow_pictures() {
+    let exec = exec();
+    let whole = skip(&exec, "FALSE", 0);
+    let slow = skip(&exec, "FALSE", 6);
+    assert_same(&slow, &whole);
+    assert!(!slow.waited.contains("s23"), "cleared by its own page");
+}
+
+#[test]
+fn the_jump_to_the_next_choice_asks_only_for_the_pictures_it_ends_on() {
+    let exec = exec();
+    let jump = |delay| {
+        let mut store = skip(&exec, "TRUE", 0).store;
+        let mut engine = boot(&exec, &mut store);
+        engine.set_config("SkipMode", "auto".to_owned());
+        engine.set_config("SkipSpeedHigh", "FALSE".to_owned());
+        let mut pictures = Slow::new(0);
+        while engine.yes_no.is_none() {
+            engine.step(&mut Ignore, &mut pictures).unwrap();
+            assert!(engine.frame < 60, "auto asks to jump");
+        }
+        for _ in 0..26 {
+            engine.step(&mut Ignore, &mut pictures).unwrap();
+        }
+        engine.input(Input::Confirm, &mut Ignore).unwrap();
+        finish(engine, Slow::new(delay), store)
+    };
+    let whole = jump(0);
+    let slow = jump(6);
+    assert_same(&slow, &whole);
+    // The page behind the box asked for its own before the jump.
+    let last = PAGES - 1;
+    let ends_on = [format!("a{last}"), "p20".to_owned()];
+    assert!(
+        ends_on.iter().all(|name| slow.asked.contains(name)),
+        "{:?}",
+        slow.asked
+    );
+    assert!(slow.asked.len() <= 5, "{:?}", slow.asked);
+}
