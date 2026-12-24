@@ -49,12 +49,14 @@ pub struct Free {
 }
 
 /// The bytes `VitaSDK` newlib reserves for `malloc` at boot, read by its `_init_vita_heap`; unset, it takes 128 MiB of
-/// main memory. A full prologue in `Vita3K` peaked at a 29.7 MiB arena (evidence eviction-3); 48 MiB leaves 18 MiB
-/// over that, and hands 80 MiB back to picture textures. It sits beside [`free_memory`], which every app calls, so
-/// the linker keeps it.
+/// main memory.
+///
+/// A long high skip in `Vita3K` takes 47.3 MiB, 16 of them the script, and flat from there (perf-1); at 48 MiB it ran
+/// out near message 94. 80 MiB leaves 282 of the 365 MiB to the picture budget of 192 and the rest. It sits beside
+/// [`free_memory`], which every app calls, so the linker keeps it.
 #[unsafe(no_mangle)]
 #[used]
-static _newlib_heap_size_user: u32 = 48 << 20;
+static _newlib_heap_size_user: u32 = 80 << 20;
 
 /// The free memory of every pool, from `sceKernelGetFreeMemorySize` and newlib's `mallinfo`.
 ///
