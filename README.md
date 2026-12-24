@@ -11,16 +11,16 @@ on a PC and copy them to the Vita.
   [this Kickstarter update](https://www.kickstarter.com/projects/1986219362/dies-irae-english-localization-project-commences/posts/2074640).
 - **A PS Vita that runs homebrew**, on firmware 3.60 to 3.74, with [VitaShell](https://github.com/TheOfficialFloW/VitaShell).
   [vita.hacks.guide](https://vita.hacks.guide) shows how to set one up.
-- **A memory card of 8 GB or more**, with **4.6 GB free**. A 4 GB card is too small.
+- **A memory card of 8 GB or more**, with **4.8 GB free**. A 4 GB card is too small.
 - **A PC with 64-bit Windows or Linux** for the converter, and a USB cable or FTP to copy files to the Vita. Converting to a
-  folder on the PC needs 4.6 GB free there too. There is no Mac version.
+  folder on the PC needs 4.8 GB free there too. There is no Mac version.
 - **The converter**, from this project's [releases](https://github.com/Kamefrede/Marie/releases).
 
 ## Steps
 
 1. Install the game from Steam. Unpack the 18+ patch into the game's folder, so that `data4.dat` lies beside `data1.dat`.
 2. Double-click `marie-converter` (`marie-converter.exe` on Windows). It finds the game in Steam by itself, and asks when it
-   cannot. It shows how far it is and the time left.
+   cannot. It shows how far it is and the time left: about a quarter of an hour on a fast PC, longer on an older one.
    - With the Vita connected through VitaShell's USB, it offers to write straight to the memory card. Step 3 is then done.
    - Otherwise it asks for a folder on the PC. You can stop it at any time: the next start goes on from there.
 3. Copy the folder `data` and the file `Dies irae.vpk` it wrote to the top of the memory card (`ux0:`), with VitaShell's USB or

@@ -123,10 +123,12 @@ fn open_inputs(steam_dir: &Path, data4: &Path) -> Result<Vec<File>, String> {
         let name = format!("data{number}.dat");
         let path = steam_dir.join(&name);
         let file = File::open(&path).map_err(|error| {
-            format!(
-                "{name} is missing from {} ({error}). {STEAM_SOURCE}",
-                steam_dir.display()
-            )
+            let folder = steam_dir.display();
+            if error.kind() == std::io::ErrorKind::NotFound {
+                format!("{name} is missing from {folder}. {STEAM_SOURCE}")
+            } else {
+                format!("{name} in {folder} cannot be opened: {error}. {STEAM_SOURCE}")
+            }
         })?;
         match identify(&file) {
             Archive::Steam(found) if found == number => {}
@@ -490,7 +492,7 @@ fn read(vfs: &Vfs<impl Storage>, entry: Entry) -> Result<Vec<u8>, String> {
 fn io_error(path: &Path, error: &std::io::Error) -> String {
     if error.kind() == std::io::ErrorKind::StorageFull {
         return format!(
-            "The disk holding {} is full. Free some space and run the install again: it keeps every file it finished.",
+            "The disk holding {} is full. Free some space and start the converter again: it keeps every file it finished.",
             path.display()
         );
     }
@@ -613,7 +615,7 @@ pub fn reserve(out: &Path, bytes: u64) -> Result<(), String> {
     fs::create_dir_all(out).map_err(|error| crate::io_error(out, &error))?;
     match has_room(out, bytes) {
         Ok(false) => Err(format!(
-            "The disk holding {} has too little free space: the install needs about {:.1} GB more. Free some space and run the install again.",
+            "The disk holding {} has too little free space: the converted game needs about {:.1} GB more. Free some space and start the converter again.",
             out.display(),
             to_gb(bytes)
         )),
