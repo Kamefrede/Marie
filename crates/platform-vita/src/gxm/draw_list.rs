@@ -848,6 +848,7 @@ impl Renderer {
         let program = self.fragment_program(Fragment::Filtered, Write::Opaque)?;
         let unit = self.draw_list_state()?.table_unit;
         for (index, bake) in bakes.iter().enumerate() {
+            self.source_texture(Source::Texture(bake.picture))?;
             let table = self.table(bake.filter)?;
             // SAFETY: every handle is live; the surface belongs to the target drawn, and the depth/stencil surface is
             // the renderer's own, larger than the target.
@@ -1330,12 +1331,23 @@ impl Renderer {
         Ok(id)
     }
 
-    /// Frees texture `id`, and its block with the block's last texture. The caller makes sure the GPU finished
-    /// every frame that drew it; a later draw list naming it fails.
+    /// Frees texture `id`, and its block with the block's last texture. The caller frees it only after a submit that
+    /// does not draw it: one the last submit drew is waited for and counted ([`super::Updates::early_frees`]), as the
+    /// GPU faults on a block unmapped under it. A later draw list naming `id` fails.
     ///
     /// # Errors
     /// When the draw-list state cannot be made.
     pub fn free(&mut self, id: TextureId) -> Result<(), Error> {
+        let state = self.draw_list_state()?;
+        let in_flight = usize::try_from(id.0)
+            .ok()
+            .and_then(|index| state.textures.get(index + 1))
+            .and_then(Option::as_ref)
+            .is_some_and(|entry| entry.drawn != 0 && entry.drawn == state.submits);
+        if in_flight {
+            self.wait_gpu();
+            self.updates.early_frees += 1;
+        }
         let state = self.draw_list_state()?;
         state.ahead.retain(|bake| bake.picture != id);
         let copies: Vec<TextureId> = state

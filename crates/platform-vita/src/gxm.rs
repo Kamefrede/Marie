@@ -216,12 +216,14 @@ pub struct Renderer {
     pub submits: Submits,
 }
 
-/// The cost of texture updates: how many waited for the GPU, and the microseconds spent waiting and writing.
+/// The cost of texture updates: how many waited for the GPU, and the microseconds spent waiting and writing; and the
+/// textures freed while the last submit drew them, each a fault of the caller's the free waited out.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Updates {
     pub waited: u32,
     pub wait_us: u64,
     pub write_us: u64,
+    pub early_frees: u32,
 }
 
 /// The parts of a draw-list submit, in microseconds: waiting for the GPU to finish the last frame (`sceGxmFinish`),

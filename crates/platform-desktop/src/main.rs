@@ -276,12 +276,12 @@ impl Loader {
         self.slots.insert(key, slot);
     }
 
-    /// Ends `frame`: pictures past the budget that `engine` no longer draws are evicted.
-    fn end_frame(&mut self, frame: u64, referenced: impl IntoIterator<Item = TextureId>) {
-        for key in self.residency.end_frame(frame, referenced) {
+    /// Ends the frame: pictures past the budget that `engine` no longer draws are evicted.
+    fn end_frame(&mut self, referenced: impl IntoIterator<Item = TextureId>) {
+        for key in self.residency.end_frame(self.frame, referenced) {
             self.slots.remove(&key);
         }
-        self.frame = frame + 1;
+        self.frame += 1;
     }
 
     /// Bakes `texture`'s copy through `filter` ahead of the frame that draws it, when the copy fits beside the pinned
@@ -311,8 +311,11 @@ impl Loader {
         self.renderer.submit(list)
     }
 
-    /// Frees the evicted textures the GPU finished drawing by frame `completed`.
-    fn free(&mut self, completed: u64) {
+    /// Frees the evicted textures the GPU finished drawing: those of the frames before the last ended one.
+    fn free(&mut self) {
+        let Some(completed) = self.frame.checked_sub(2) else {
+            return;
+        };
         for texture in self.residency.fenced(completed) {
             self.movies.remove(&texture);
             self.movie_paths.remove(&texture);
@@ -1216,7 +1219,7 @@ fn run(
             loader.bake_ahead(texture, filter);
         }
         engine.file_io(&mut store, &mut loader)?;
-        loader.end_frame(frame, engine.textures());
+        loader.end_frame(engine.textures());
         let step_us = started.elapsed().as_micros();
         let movie = loader.play_movies(engine.scene.movie_clocks(engine::frame_time(frame)))?;
         let audio = std::mem::take(&mut engine.audio);
@@ -1370,9 +1373,7 @@ fn draw_or_record(
         }
         None => loader.submit(list)?,
     }
-    if let Some(completed) = frame.checked_sub(1) {
-        loader.free(completed);
-    }
+    loader.free();
     Ok(())
 }
 

@@ -31,7 +31,8 @@
 //! `global.dat`, when present, is a PC global save: its records fill the script's global variables before `main`, as
 //! on the PC, so with `g_pro` set the title waits for a press instead of playing the prologue. The pad and the front panel answer the title, key waits and choices;
 //! `inputs.txt`, when present, adds scripted input as `marie --inputs` reads it, so runs stay unattended, plus the R
-//! button's hold: `<frame> r down` presses and holds it as the pad's does, `<frame> r up` lets it go. `shots.txt`,
+//! button's hold: `<frame> r down` presses and holds it as the pad's does, `<frame> r up` lets it go. Its frames and
+//! `frames.txt`'s are the run's, which a load does not set back. `shots.txt`,
 //! when present, lists frames to write as `shot-<frame>.ppm`, as `marie --shots` does, or holds `waits`: each key wait's
 //! or choice's first frame, the Nth as `wait-<N>.ppm`. `skips.txt`, when present, holds N:
 //! every Nth frame goes undrawn, as when the clock has passed it, unless a capture, a shot or `compare.txt` needs it.
@@ -600,6 +601,8 @@ mod vita {
         residency: Residency,
         /// Set while the engine's lookahead asks for pictures.
         ahead: bool,
+        /// The run's frame, one more after each. [`Engine::frame`] goes back when an older save loads, and by it what was
+        /// drawn before the load would neither be evicted nor freed until the story came that far again.
         frame: u64,
         /// The last frame drawn: the GPU finished every frame before it.
         drawn: Option<u64>,
@@ -750,14 +753,13 @@ mod vita {
             stats
         }
 
-        /// Ends `frame`: pictures past the budget that the engine no longer draws are evicted, and the evicted textures
+        /// Ends the frame: pictures past the budget that the engine no longer draws are evicted, and the evicted textures
         /// the GPU no longer reads are freed ([`Loader::free_fenced`]).
         fn end_frame(
             &mut self,
-            frame: u64,
             referenced: impl IntoIterator<Item = TextureId>,
         ) -> Result<(), String> {
-            let mut evicted = self.residency.end_frame(frame, referenced);
+            let mut evicted = self.residency.end_frame(self.frame, referenced);
             let wanted = platform_vita::take_wanted_texture_bytes();
             if wanted > 0 {
                 evicted.extend(self.residency.make_room(wanted));
@@ -777,12 +779,12 @@ mod vita {
                 }
                 shown
             });
-            self.frame = frame + 1;
+            self.frame += 1;
             self.free_fenced()
         }
 
-        /// Draws `frame`, counting each filtered picture's copy with the picture ([`Residency::copy`]).
-        fn submit(&mut self, frame: u64, list: &gfx::DrawList) -> Result<(), String> {
+        /// Draws the frame last ended, counting each filtered picture's copy with the picture ([`Residency::copy`]).
+        fn submit(&mut self, list: &gfx::DrawList) -> Result<(), String> {
             for quad in list.passes.iter().flat_map(|pass| &pass.quads) {
                 let (gfx::Program::Filtered { filter, .. }, gfx::Source::Texture(picture)) =
                     (quad.program, quad.source)
@@ -800,7 +802,7 @@ mod vita {
             self.renderer
                 .submit(list)
                 .map_err(|error| error.to_string())?;
-            self.drawn = Some(frame);
+            self.drawn = self.frame.checked_sub(1);
             Ok(())
         }
 
@@ -2735,7 +2737,8 @@ mod vita {
         Ok(memory)
     }
 
-    fn sample_memory(memory: &mut Spooled, frame: u64, loader: &Loader) -> Result<(), String> {
+    fn sample_memory(memory: &mut Spooled, loader: &Loader) -> Result<(), String> {
+        let frame = loader.frame;
         if !frame.is_multiple_of(MEMORY_EVERY) {
             return Ok(());
         }
@@ -2939,14 +2942,15 @@ mod vita {
             inputs
         }
 
-        /// The frame's inputs the system's keyboard leaves to the game.
+        /// The inputs of the run's frame `frame` the system's keyboard leaves to the game.
         fn take(
             &mut self,
+            frame: u64,
             keyboard: &mut Option<Keyboard>,
             engine: &mut Engine<'_>,
             renderer: &mut Renderer,
         ) -> Vec<Input> {
-            let inputs = self.inputs(engine.frame, engine.reading());
+            let inputs = self.inputs(frame, engine.reading());
             type_text(inputs, (keyboard, &mut self.pad), engine, renderer)
         }
 
@@ -3058,6 +3062,12 @@ mod vita {
             let work: [usize; 3] = std::array::from_fn(|kind| now[kind] - self.counted[kind]);
             self.counted = now;
             let updates = std::mem::take(&mut loader.renderer.updates);
+            if updates.early_frees > 0 {
+                log(&format!(
+                    "marie: {} textures freed while drawn, before frame {}",
+                    updates.early_frees, loader.frame
+                ));
+            }
             let submits = loader.renderer.submits;
             writeln!(
                 self.times,
@@ -3130,7 +3140,7 @@ mod vita {
                 )
                 .map_err(|error| error.to_string())?;
             store.frame_due = true;
-            log(&format!("marie: thumbnail asked at frame {}", engine.frame));
+            log(&format!("marie: thumbnail asked at frame {}", loader.frame));
         }
         if store.frame_due {
             let started = process_time_us();
@@ -3143,7 +3153,7 @@ mod vita {
                 store.frame_due = false;
                 log(&format!(
                     "marie: thumbnail read at frame {} in {} us",
-                    engine.frame,
+                    loader.frame,
                     process_time_us() - started
                 ));
             }
@@ -3540,12 +3550,13 @@ mod vita {
         let (mut worked, mut store, mut keyboard) = (0, saves_dir(), None);
         let mut ticked = None;
         report.counted = text.work(&engine);
+        loader.frame = engine.frame;
         let end = loop {
-            if engine.frame >= max_frames {
+            if loader.frame >= max_frames {
                 break "frame limit".to_owned();
             }
             let frame = engine.frame;
-            if frame.is_multiple_of(MEMORY_EVERY) && stop_asked() {
+            if loader.frame.is_multiple_of(MEMORY_EVERY) && stop_asked() {
                 break "stop.txt".to_owned();
             }
             writer.set_time(engine::frame_time(frame) / 1000, frame);
@@ -3555,9 +3566,14 @@ mod vita {
             // A change frame or a shot is benchmark output, so it is drawn even when the clock has passed it.
             let draw = draws(&mut clock, loader, &mut player.pad, frame, worked) || ppms.is_some();
             let resting = shots.resting(&engine);
-            sample_memory(&mut memory, frame, loader)?;
+            sample_memory(&mut memory, loader)?;
             try_save(&engine, &mut save_at)?;
-            for input in player.take(&mut keyboard, &mut engine, &mut loader.renderer) {
+            for input in player.take(
+                loader.frame,
+                &mut keyboard,
+                &mut engine,
+                &mut loader.renderer,
+            ) {
                 engine.input(input, &mut writer)?;
             }
             engine.skip.held = player.skip_held();
@@ -3570,7 +3586,7 @@ mod vita {
             report_store_errors(&mut engine);
             let shot = shots.take(frame, resting, &engine);
             let draw = draw || shot.is_some() || engine.scene.captures(engine::frame_time(frame));
-            loader.end_frame(frame, engine.textures())?;
+            loader.end_frame(engine.textures())?;
             loader.exact(
                 engine.skip.on,
                 engine.load_covers(engine::frame_time(frame)),
@@ -3603,7 +3619,7 @@ mod vita {
         report_store_errors(&mut engine);
         finish_trace(writer)?;
         write_defects(&mut changes, &engine)?;
-        close_memory(memory, engine.frame)?;
+        close_memory(memory, loader.frame)?;
         flush([
             &mut report.times,
             &mut report.underruns,
@@ -3628,7 +3644,7 @@ mod vita {
         if let Some((texture, filter)) = engine.bake_ahead() {
             loader.bake_ahead(texture, filter)?;
         }
-        loader.submit(frame, list)?;
+        loader.submit(list)?;
         let unbaked = loader
             .renderer
             .take_unbaked()

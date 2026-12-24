@@ -164,7 +164,7 @@ pub fn run(
             loader.bake_ahead(texture, filter);
         }
         engine.file_io(&mut store, &mut loader)?;
-        loader.end_frame(frame, engine.textures());
+        loader.end_frame(engine.textures());
         let movie = loader.play_movies(engine.scene.movie_clocks(time))?;
         let audio = std::mem::take(&mut engine.audio);
         engine.sounding = sound.frame(frame, movie, audio, output.wants())?;
@@ -180,9 +180,7 @@ pub fn run(
         if draws {
             surface.present(&loader.renderer)?;
         }
-        if let Some(completed) = frame.checked_sub(1) {
-            loader.free(completed);
-        }
+        loader.free();
     };
     engine.close_system(&mut store);
     summarise(&engine, &end);

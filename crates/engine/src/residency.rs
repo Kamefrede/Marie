@@ -428,7 +428,8 @@ impl Residency {
     }
 
     /// Ends `frame`: keys holding a texture in `referenced` are marked used, and unpinned keys are evicted least
-    /// recently used first until the resident and loading bytes fit the budget. Returns the evicted keys.
+    /// recently used first until the resident and loading bytes fit the budget. Returns the evicted keys. `frame` is the
+    /// caller's own count and never goes back, as [`crate::Engine::frame`] does when an older save loads.
     pub fn end_frame(
         &mut self,
         frame: u64,
