@@ -25,6 +25,7 @@ went into this note.
 | What `System_GetResult` returns | 0 after `main@title`'s message 157; 1 once, right after a scenario's `MALIE_END` | trace seq 2247, 70138, 70143 |
 | Which button has focus | New Game (`onComplete` calls `E("newgame_btn").focus()`) | `title.nut` |
 | Where `g_pro` is set | inside `r_0_1_pro`, at code `0x3dc4`, before the prologue's two closing `MALIE_END` calls | `exec.dat` |
+| What `g_pro` clear refuses | Title (`0x61f438`), the jump to the next choice (`0x64f6a2`) and the Load screen's Save tab (`0x4f0010`), all through `0x61eb70`, which reads the variable at each use and passes when the script has none | `malie_fabula.exe`; prologue-gates runs |
 
 ## `main` in `exec.dat`
 

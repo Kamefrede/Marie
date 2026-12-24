@@ -3,12 +3,13 @@
 
 use engine::file_screen::Mode as FileMode;
 use engine::{Audio, Engine, Input, MaskError, Mode, Pictures, SystemSe};
-use format::exec::{Exec, Function, Label};
+use format::exec::{Exec, Function, Label, Variable};
 use gfx::{Blend, TextureId};
 use scene::{Content, Layer, Tile, Tween};
 use trace::{Event, Sink};
 
 const SEND_MESSAGE: u8 = 0;
+const G_PRO: u32 = 0;
 const FRAME_TEXTURE: u32 = 50;
 const SAVE_FOCUS_TEXTURE: u32 = 51;
 
@@ -2225,30 +2226,138 @@ fn over_a_film_the_menu_saves_nothing_and_its_other_screens_open() {
     }
 }
 
-/// Over a film the PC's Title plays `error` and asks nothing, its Auto stays off and its Skip leaves an unread film
-/// playing, and its backlog stays shut (film-menu `o3`, `o5`, `s4`). Its quick save is silent too.
+/// Over a film the PC's Auto stays off, its Skip leaves an unread film playing, and its backlog stays shut (film-menu
+/// `o3`, `s4`). Its quick save is silent too.
 #[test]
-fn over_a_film_title_plays_error_and_auto_skip_and_the_backlog_do_nothing() {
+fn over_a_film_auto_skip_the_quick_save_and_the_backlog_do_nothing() {
     let exec = film_exec();
-    for (x, clicked, closed) in [
-        (TITLE_X, system(SystemSe::Ok), system(SystemSe::Error)),
-        (QSAVE_X, NONE, NONE),
-        (AUTO_X, NONE, NONE),
-        (BACKLOG_X, NONE, NONE),
-        (SKIP_X, NONE, NONE),
-    ] {
+    for x in [QSAVE_X, AUTO_X, BACKLOG_X, SKIP_X] {
         let mut engine = in_a_film(&exec, engine::Pad::Vita);
         input(&mut engine, Input::Menu);
         steps(&mut engine, 1);
-        assert_eq!(
-            input(&mut engine, Input::Tap { x, y: 30.0 }),
-            clicked,
-            "{x}"
-        );
-        assert_eq!(steps(&mut engine, CLOSE_FRAMES + 2), closed, "{x}");
+        assert_eq!(input(&mut engine, Input::Tap { x, y: 30.0 }), NONE, "{x}");
+        assert_eq!(steps(&mut engine, CLOSE_FRAMES + 2), NONE, "{x}");
         assert_eq!(engine.tap_targets().0, "reader", "{x}: nothing opens");
         assert!(!engine.auto.on && !engine.skip.on, "{x}");
         assert_eq!(engine.page, [] as [u32; 0], "{x}: the film plays on");
+    }
+}
+
+/// Past the first boot's prologue the PC's Title asks over a film, and No gives the film back (prologue-gates `f-title`).
+/// The film's end waits for the answer.
+#[test]
+fn over_a_film_title_asks_and_the_script_waits_for_the_answer() {
+    let exec = film_exec();
+    let mut engine = in_a_film(&exec, engine::Pad::Vita);
+    input(&mut engine, Input::Menu);
+    steps(&mut engine, 1);
+    let title = Input::Tap {
+        x: TITLE_X,
+        y: 30.0,
+    };
+    assert_eq!(input(&mut engine, title), system(SystemSe::Ok));
+    assert_eq!(steps(&mut engine, CLOSE_FRAMES + 2), NONE);
+    assert!(engine.yes_no.is_some());
+    steps(&mut engine, 120);
+    assert_eq!(engine.page, [] as [u32; 0], "the film's end waits");
+    input(&mut engine, Input::Cancel);
+    steps(&mut engine, 60);
+    assert!(engine.yes_no.is_none());
+    assert_eq!(engine.page, [7], "the script goes on");
+}
+
+/// [`exec`] as the first boot's prologue: `g_pro` is clear at message 7 and the script sets it before message 8.
+fn prologue_exec() -> Exec {
+    let mut exec = exec_of(&[7]);
+    let end = exec.code.pop();
+    exec.code.extend([0x11, 1, 0x0D]);
+    exec.code.extend(G_PRO.to_le_bytes());
+    exec.code.extend([0x07, 0x0E]);
+    exec.code.extend(exec_of(&[8]).code);
+    assert_eq!(exec.code.last().copied(), end);
+    exec.variables.push(Variable {
+        name: "g_pro".into(),
+        class: 3,
+        address: G_PRO,
+        size: 4,
+        convention: 0,
+    });
+    exec
+}
+
+/// Runs Title by the `T` key and by the menu's button: whether each asked, with No given back.
+fn title_asks(engine: &mut Engine<'_>) -> [bool; 2] {
+    let asked = |engine: &mut Engine<'_>, played: Vec<Audio>| {
+        let asks = engine.yes_no.is_some();
+        let refused = system(SystemSe::Error);
+        assert_eq!(played, if asks { NONE } else { refused });
+        if asks {
+            steps(engine, 16);
+            input(engine, Input::Cancel);
+            steps(engine, 16);
+        }
+        assert!(engine.yes_no.is_none() && engine.menu.is_none());
+        asks
+    };
+    let key = input(engine, Input::Shortcut(engine::menu::Command::Title));
+    let by_key = asked(engine, key);
+    input(engine, Input::Menu);
+    steps(engine, 1);
+    let click = Input::Tap {
+        x: TITLE_X,
+        y: 30.0,
+    };
+    assert_eq!(
+        input(engine, click),
+        system(SystemSe::Ok),
+        "the button is live"
+    );
+    let closed = steps(engine, CLOSE_FRAMES);
+    [by_key, asked(engine, closed)]
+}
+
+/// The PC's Title plays `error` until the script sets `g_pro` at the prologue's end (`0x61f430`; prologue-gates
+/// `p-menu`, `f-title`). The flag is global, so a load neither locks Title again nor frees it.
+#[test]
+fn title_plays_error_until_the_script_sets_g_pro_and_a_load_changes_nothing() {
+    let exec = prologue_exec();
+    let mut engine = at_page_wait(&exec);
+    let in_prologue = engine.save().unwrap();
+    assert_eq!(title_asks(&mut engine), [false; 2]);
+    input(&mut engine, Input::Confirm);
+    steps(&mut engine, 3);
+    assert_eq!(engine.page, [7, 8]);
+    let after = engine.save().unwrap();
+    assert_eq!(title_asks(&mut engine), [true; 2]);
+
+    engine.load(in_prologue, &mut Menu).unwrap();
+    steps(&mut engine, 60);
+    assert_eq!(engine.page, [7]);
+    assert_eq!(title_asks(&mut engine), [true; 2], "the flag stays set");
+
+    let mut first_boot = at_page_wait(&exec);
+    first_boot.load(after, &mut Menu).unwrap();
+    steps(&mut first_boot, 60);
+    assert_eq!(first_boot.page, [7, 8]);
+    assert_eq!(title_asks(&mut first_boot), [false; 2], "it stays clear");
+}
+
+/// The Load screen's Save tab is dead until the script sets `g_pro`, though the menu's Save opens (`0x4f0010`).
+#[test]
+fn the_save_tab_is_dead_until_the_script_sets_g_pro() {
+    use engine::menu::Command;
+    let exec = prologue_exec();
+    for (pages, live) in [(0, false), (1, true)] {
+        for command in [Command::Save, Command::Load] {
+            let mut engine = at_page_wait(&exec);
+            for _ in 0..pages {
+                input(&mut engine, Input::Confirm);
+                steps(&mut engine, 3);
+            }
+            input(&mut engine, Input::Shortcut(command));
+            let (file, _) = engine.file.as_ref().expect("the screen opens");
+            assert_eq!(file.can_save, live, "{command:?} after {pages} pages");
+        }
     }
 }
 
@@ -2357,31 +2466,31 @@ fn skip_ends_a_film_only_when_the_page_after_it_may_be_passed() {
     }
 }
 
-/// The PC's keys over a story film (film-last `film-a`, `film-l`): `S` and `F9` do nothing, `T` plays `error` and asks
-/// nothing, `L` opens Load, and the film's next page comes once Load closes. `C` opens Config as the menu's button does.
+/// The PC's keys over a story film (film-last `film-a`, `film-l`): `S` and `F9` do nothing, `L` opens Load, and the
+/// film's next page comes once Load closes. `C` opens Config and `T` asks as the menu's buttons do.
 #[test]
 fn the_shortcut_keys_over_a_film_do_what_the_menus_buttons_do() {
     use engine::menu::Command;
     let exec = film_exec();
-    for (command, sounds) in [
-        (Command::Save, NONE),
-        (Command::QSave, NONE),
-        (Command::Title, system(SystemSe::Error)),
-        (Command::Load, NONE),
-        (Command::Config, NONE),
+    for command in [
+        Command::Save,
+        Command::QSave,
+        Command::Title,
+        Command::Load,
+        Command::Config,
     ] {
         let mut engine = in_a_film(&exec, engine::Pad::Pc);
         assert_eq!(
             input(&mut engine, Input::Shortcut(command)),
-            sounds,
+            NONE,
             "{command:?}"
         );
         steps(&mut engine, 2);
-        assert!(engine.yes_no.is_none(), "{command:?}");
+        assert_eq!(engine.yes_no.is_some(), command == Command::Title);
         assert_eq!(engine.file.is_some(), command == Command::Load);
         assert_eq!(engine.config.is_some(), command == Command::Config);
         steps(&mut engine, 150);
-        let waits = matches!(command, Command::Load | Command::Config);
+        let waits = matches!(command, Command::Load | Command::Config | Command::Title);
         assert_eq!(engine.page.is_empty(), waits, "{command:?}");
     }
 }

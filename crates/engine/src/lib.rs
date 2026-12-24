@@ -2397,6 +2397,13 @@ impl<'a> Engine<'a> {
         self.script_variable(name).is_some_and(|value| value != 0)
     }
 
+    /// Whether a first boot's prologue has yet to reach its end, where the script sets `g_pro`: until then the PC refuses
+    /// Title, the jump to the next choice and the Load screen's Save tab (`0x61eb70`, read at each use, so neither a load
+    /// nor a new start changes it). A script without the flag refuses nothing.
+    fn in_first_prologue(&self) -> bool {
+        self.script_variable("g_pro") == Some(0)
+    }
+
     /// The lengths of the engine's own lists that live across pages, as `name n` pairs, for a long run's leak check.
     #[must_use]
     pub fn list_lengths(&self) -> String {
@@ -4483,25 +4490,21 @@ impl<'a> Engine<'a> {
         }
     }
 
-    /// Whether the PC does nothing for the menu's `command` over a story film (film-menu `o3`, `o5`): its save gate
-    /// (`0x64ec00`) needs `0x7bd31c`, set only at a page wait or a choice, auto stays off, Title plays `error` and asks
-    /// nothing, skip passes no film after an unread page, and the
-    /// backlog stays shut with entries in it too (`s4`).
-    fn refused_over_a_film(&mut self, command: menu::Command, sink: &mut impl Sink) -> bool {
+    /// Whether the PC does nothing for the menu's `command` over a story film (film-menu `o3`): its save gate
+    /// (`0x64ec00`) needs `0x7bd31c`, set only at a page wait or a choice, auto stays off, skip passes no film after an
+    /// unread page, and the backlog stays shut with entries in it too (`s4`). Title asks (prologue-gates `f-title`).
+    fn refused_over_a_film(&self, command: menu::Command) -> bool {
         match command {
             menu::Command::Save
             | menu::Command::QSave
             | menu::Command::Auto
             | menu::Command::Backlog => true,
-            menu::Command::Title => {
-                self.play(Audio::System(SystemSe::Error), sink);
-                true
-            }
             menu::Command::Skip => !self.may_pass_segment(),
             menu::Command::Load
             | menu::Command::QLoad
             | menu::Command::Config
-            | menu::Command::Voice => false,
+            | menu::Command::Voice
+            | menu::Command::Title => false,
         }
     }
 
@@ -4517,7 +4520,7 @@ impl<'a> Engine<'a> {
         if saves_or_loads && self.replaying.is_some() {
             return;
         }
-        if self.rest == Some(Wait::Movie) && self.refused_over_a_film(command, sink) {
+        if self.rest == Some(Wait::Movie) && self.refused_over_a_film(command) {
             return;
         }
         if matches!(
@@ -4527,6 +4530,9 @@ impl<'a> Engine<'a> {
             self.switch_auto(false);
         }
         match command {
+            menu::Command::Title if self.in_first_prologue() => {
+                self.play(Audio::System(SystemSe::Error), sink);
+            }
             menu::Command::Title => {
                 // In a replay `0x61f4df` plays system sound 0, `SYSTEMSE`'s `OK`, before the box (vita-checks-7).
                 let key = if self.replaying.is_some() {
@@ -4796,7 +4802,8 @@ impl<'a> Engine<'a> {
             }
             _ => None,
         };
-        let screen = prepared.unwrap_or_else(|| FileScreen::new(mode, time));
+        let mut screen = prepared.unwrap_or_else(|| FileScreen::new(mode, time));
+        screen.can_save = !self.in_first_prologue();
         self.file = Some((screen, Some(page)));
         self.dialog_sweep = Some(Sweep::Due {
             mask: Some(file_screen::OPEN_MASK),
@@ -5590,6 +5597,7 @@ impl<'a> Engine<'a> {
             && self.skip.auto_out == Segment::Unread
             && !self.skip.on
             && self.yes_no.is_none()
+            && !self.in_first_prologue()
         {
             self.play(Audio::System(SystemSe::Ok), sink);
             let prompt = self.prompt(translation::NEXT_CHOICE);

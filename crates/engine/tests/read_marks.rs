@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use engine::{Audio, Engine, Input, MaskError, Mode, Pictures, config};
-use format::exec::{Exec, Function, Label};
+use format::exec::{Exec, Function, Label, Variable};
 use gfx::TextureId;
 use scene::Layer;
 use trace::{Event, Sink};
@@ -509,6 +509,25 @@ fn skip_mode_auto_asks_on_read_text_and_yes_jumps_to_the_choice() {
     steps(&mut engine, 20);
     assert!(engine.choice().is_some(), "the jump stopped at the choice");
     assert!(!engine.skip.on);
+}
+
+/// In the first boot's prologue, `g_pro` clear, `SkipMode` `auto` asks nothing at read text: the PC posts 40041, whose
+/// gate wants the flag (`0x64f6a2`).
+#[test]
+fn skip_mode_auto_asks_nothing_while_g_pro_is_clear() {
+    let mut exec = exec_out(true);
+    exec.variables.push(Variable {
+        name: "g_pro".into(),
+        class: 3,
+        address: 0,
+        size: 4,
+        convention: 0,
+    });
+    let mut store = read_pages(&exec, 2, "auto");
+    let mut engine = boot_unchecked(&exec, &mut store);
+    steps(&mut engine, 30);
+    assert!(engine.yes_no.is_none());
+    assert_eq!(engine.page, [7]);
 }
 
 /// `exec` with every message a text of two screens, and that text.
