@@ -441,6 +441,15 @@ impl Font {
     }
 }
 
+/// The layout work done so far.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Work {
+    /// Runs of letters measured: a page's, a name's or a reading's, once each time it is split or placed.
+    pub layouts: usize,
+    /// The letters in them.
+    pub letters: usize,
+}
+
 /// The story's fonts, and what they were asked for so far.
 pub struct Fonts {
     upright: Font,
@@ -449,6 +458,7 @@ pub struct Fonts {
     metrics: HashMap<(u32, bool, u32), Metrics>,
     baked: HashMap<Key, Baked>,
     pictures: Arc<[Option<Picture>]>,
+    pub work: Work,
 }
 
 impl Fonts {
@@ -465,6 +475,7 @@ impl Fonts {
             metrics: HashMap::new(),
             baked: HashMap::new(),
             pictures,
+            work: Work::default(),
         })
     }
 
@@ -575,6 +586,8 @@ impl Fonts {
 
     /// Each letter's pen place from the first, and one past the last's end, `letters` set on one line.
     fn pens(&mut self, letters: &[Letter], ppem: u32) -> (Vec<Metrics>, Vec<f32>) {
+        self.work.layouts += 1;
+        self.work.letters += letters.len();
         let metrics: Vec<Metrics> = letters
             .iter()
             .map(|&letter| self.metrics(letter, ppem))

@@ -165,9 +165,18 @@ struct Loader {
     names: HashMap<TextureId, trace::drawlist::Named>,
     /// The engine's own uploads it freed, each with the frame it freed it in: the GPU may draw it until that frame ends.
     freed: Vec<(u64, TextureId)>,
+    /// The files the frame thread read itself, and their bytes.
+    read: [usize; 2],
 }
 
 impl Loader {
+    fn read(&mut self, path: &str) -> Result<Vec<u8>, String> {
+        let bytes = read(&self.vfs, path)?;
+        self.read[0] += 1;
+        self.read[1] += bytes.len();
+        Ok(bytes)
+    }
+
     fn start(
         vfs: &Arc<Vfs<Archives>>,
         packs: Option<&Path>,
@@ -215,6 +224,7 @@ impl Loader {
             movie_paths: HashMap::new(),
             names: HashMap::new(),
             freed: Vec::new(),
+            read: [0; 2],
         }
     }
 
@@ -1000,7 +1010,7 @@ impl Pictures for Loader {
 
     fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
         let path = format!("data/{path}");
-        let bytes = read(&self.vfs, &path)?;
+        let bytes = self.read(&path)?;
         String::from_utf8(bytes)
             .map(Some)
             .map_err(|error| format!("{path}: {error}"))
@@ -1019,8 +1029,8 @@ impl Pictures for Loader {
         else {
             return Ok(Some(Found::Flat));
         };
-        let text = String::from_utf8(read(&self.vfs, &path)?)
-            .map_err(|error| format!("{path}: {error}"))?;
+        let text =
+            String::from_utf8(self.read(&path)?).map_err(|error| format!("{path}: {error}"))?;
         if !svg::story(&text) {
             return Ok(Some(Found::Flat));
         }
@@ -1084,10 +1094,31 @@ fn frames_csv(out: &Path) -> Result<BufWriter<File>, String> {
     );
     writeln!(
         frames,
-        "frame,step_us,vita_bytes,vm_us,apply_us,ahead_us,draw_us,stage_us,dialogs_us"
+        "frame,step_us,vita_bytes,vm_us,apply_us,ahead_us,draw_us,stage_us,dialogs_us,text_us,commands,layouts,letters,baked,\
+         files,file_bytes"
     )
     .map_err(|error| error.to_string())?;
     Ok(frames)
+}
+
+/// The run's work so far: layouts, the letters in them, glyphs baked, files the frame thread read and their bytes.
+fn work(engine: &Engine<'_>, text: &TextLog, loader: &Loader) -> [usize; 5] {
+    let drawn = text.story.work();
+    let split = engine
+        .run
+        .fonts
+        .as_ref()
+        .map(|fonts| fonts.work)
+        .unwrap_or_default();
+    let bakes = text.story.bakes;
+    let [files, bytes] = loader.read;
+    [
+        drawn.layouts + split.layouts,
+        drawn.letters + split.letters,
+        bakes.ahead + bakes.late,
+        files,
+        bytes,
+    ]
 }
 
 fn write_times(
@@ -1096,16 +1127,20 @@ fn write_times(
     step_us: u128,
     vita_bytes: usize,
     times: engine::StepTimes,
+    text_us: u128,
+    work: [usize; 5],
 ) -> Result<(), String> {
     writeln!(
         frames,
-        "{frame},{step_us},{vita_bytes},{},{},{},{},{},{}",
+        "{frame},{step_us},{vita_bytes},{},{},{},{},{},{},{text_us},{},{}",
         times.vm_us,
         times.apply_us,
         times.ahead_us,
         times.draw_us,
         times.stage_us,
-        times.dialogs_us
+        times.dialogs_us,
+        times.commands,
+        work.map(|count| count.to_string()).join(",")
     )
     .map_err(|error| error.to_string())
 }
@@ -1140,6 +1175,7 @@ fn run(
     let mut frames = frames_csv(out)?;
     let mut sound = sound::Sound::new(out, Arc::clone(&vfs))?;
     let mut written = 0;
+    let mut worked = work(&engine, &text, &loader);
     let mut store = saves::dir::Dir::new(out.join("saves"), clock::local_seconds);
     load_system(&mut engine, &mut store, options)?;
     let end = loop {
@@ -1180,7 +1216,9 @@ fn run(
         let audio = std::mem::take(&mut engine.audio);
         engine.sounding = sound.frame(frame, movie, audio, sound::WAV_FRAME)?;
         text.pages(&exec, &mut engine)?;
+        let typeset = Instant::now();
         let texts = text.draw(&exec, &engine, &mut list, &mut loader.renderer)?;
+        let drawn_us = typeset.elapsed().as_micros();
         let at_lists = match &mut recorder {
             Some(recorder) => record_at(
                 recorder,
@@ -1193,7 +1231,12 @@ fn run(
             )?,
             None => Vec::new(),
         };
+        let typeset = Instant::now();
         text.prepare(&exec, &engine, &mut loader.renderer)?;
+        let text_us = drawn_us + typeset.elapsed().as_micros();
+        let now = work(&engine, &text, &loader);
+        let done: [usize; 5] = std::array::from_fn(|kind| now[kind] - worked[kind]);
+        worked = now;
         draw_or_record(pages.as_mut(), &engine, &list, &text, &mut loader, white)?;
         write_times(
             &mut frames,
@@ -1201,6 +1244,8 @@ fn run(
             step_us,
             loader.residency.resident(),
             engine.times,
+            text_us,
+            done,
         )?;
         print_memory(frame, &text, &loader);
         if pages.is_none() {

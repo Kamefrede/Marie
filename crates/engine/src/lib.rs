@@ -1628,6 +1628,8 @@ pub struct StepTimes {
     pub vm_us: u64,
     /// Applying held commands to the scene.
     pub apply_us: u64,
+    /// The commands applied.
+    pub commands: u32,
     /// The lookahead: copies of the script run ahead, and their picture requests.
     pub ahead_us: u64,
     /// Composing the layers and the draw list.
@@ -7310,6 +7312,7 @@ impl<'a> Engine<'a> {
         let Some(command) = self.next_held() else {
             return false;
         };
+        self.times.commands += 1;
         let counts = (
             self.run.missing.len(),
             self.run.missing_masks.len(),

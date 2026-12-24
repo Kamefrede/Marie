@@ -15,7 +15,7 @@ use glyph::raster::Bitmap;
 
 use crate::story::{
     BACKLOG, BACKLOG_NAME, BACKLOG_NAME_STYLE, BASELINE_Y, Column, Fonts, Key, NAME, PITCH, Page,
-    Placed, Style,
+    Placed, Style, Work,
 };
 use crate::text::{
     Align, BacklogItem, BacklogText, DISPLAY_SCALE, Item, Labels, Picture, Reveal, in_marks_order,
@@ -327,6 +327,11 @@ impl Story {
             open_face: true,
             bakes: Bakes::default(),
         })
+    }
+
+    #[must_use]
+    pub const fn work(&self) -> Work {
+        self.fonts.work
     }
 
     /// Lays out the screen of `shown` that holds `letters`, unless it stands already.
