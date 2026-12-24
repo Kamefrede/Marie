@@ -65,6 +65,26 @@ impl Button {
     }
 }
 
+/// Whose title shows. `data4`'s, until the last route is cleared (`g_ru`); `data3`'s from then on (scoreboard A10).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Edition {
+    #[default]
+    Fabula,
+    Amantes,
+}
+
+impl Edition {
+    /// When `onComplete` runs, in ms from `showTitle`: hit boxes on, New Game focused. `data3`'s `title.nut` hangs it on
+    /// the frame's fade; `data4`'s waits for a second tween of 1 s, 0.2 s after that fade.
+    #[must_use]
+    pub const fn complete_ms(self) -> u32 {
+        match self {
+            Self::Fabula => 8200,
+            Self::Amantes => SLIDE_MS + SLIDE_LENGTH_MS,
+        }
+    }
+}
+
 /// What the script's flags unlock as the title opens.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Unlocked {
@@ -72,6 +92,7 @@ pub struct Unlocked {
     pub extra: bool,
     /// Whether any side story is unlocked; `None` for a script without them, whose title has no Story button.
     pub story: Option<bool>,
+    pub edition: Edition,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -141,13 +162,12 @@ pub const LOGO_FADE_MS: u32 = 1000;
 /// The title starts centred on
 /// the screen at [`TITLE_START_SCALE`] and alpha [`HIDDEN`]; from [`TITLE_IN_MS`] it fades in and shrinks to scale 1
 /// over [`TITLE_FADE_MS`] (easeOutExpo); from [`SLIDE_MS`] it slides to its own centre while the frame fades in, both
-/// linear over [`SLIDE_LENGTH_MS`]. `onComplete` runs at [`COMPLETE_MS`]: hit boxes on, New Game focused.
+/// linear over [`SLIDE_LENGTH_MS`]. `onComplete` follows at [`Edition::complete_ms`].
 pub const TITLE_IN_MS: u32 = 1000;
 pub const TITLE_FADE_MS: u32 = 1000;
 pub const TITLE_START_SCALE: f32 = 1.1;
 pub const SLIDE_MS: u32 = 2000;
 pub const SLIDE_LENGTH_MS: u32 = 5000;
-pub const COMPLETE_MS: u32 = 8200;
 /// The screen's centre, where the title starts, in the page's 1024x576 units. It ends at its own centre in `title.svg`.
 pub const TITLE_START_CENTRE: [f32; 2] = [512.0, 288.0];
 

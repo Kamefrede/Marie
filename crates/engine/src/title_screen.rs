@@ -2,12 +2,12 @@
 //! in the display by architecture §2.5's logical space.
 //!
 //! A script with the side stories takes Story, Extra and End from
-//! `data3`'s title, which places them for seven buttons.
+//! `data3`'s title, which places them for seven buttons. Once the last route is cleared `data3`'s title shows whole.
 
 use gfx::Blend;
 use scene::screen::{Paint, Placed};
 use scene::{Ease, Layer, Micros, Tween};
-use title::{BUTTONS, Button, Unlocked};
+use title::{BUTTONS, Button, Edition, Unlocked};
 
 use crate::Pictures;
 use crate::dialog::{Buttons, Dialog, SCALE, TOP};
@@ -15,6 +15,13 @@ use crate::dialog::{Buttons, Dialog, SCALE, TOP};
 const SVG: &str = "screen/title/title.svg";
 /// `data3`'s title, which `data4`'s hides on the PC (`res::AMANTES_TITLE_FOLDER`).
 const AMANTES_SVG: &str = "screen/title.aa/title.svg";
+const fn svg(edition: Edition) -> &'static str {
+    match edition {
+        Edition::Fabula => SVG,
+        Edition::Amantes => AMANTES_SVG,
+    }
+}
+
 /// The page point the title dialog sits at.
 const ORIGIN: [f32; 2] = [0.0, 0.0];
 
@@ -52,6 +59,7 @@ pub struct Logo {
     called: bool,
     /// Whether the scenario follows (`g_pro` clear) rather than the title.
     pub scenario: bool,
+    edition: Edition,
     /// `title.svg`, once loaded.
     dialog: Option<Dialog>,
     /// What failed to load, reported once each.
@@ -62,7 +70,7 @@ pub struct Logo {
 
 impl Logo {
     #[must_use]
-    pub const fn new(start: Micros, scenario: bool, logo: bool) -> Self {
+    pub const fn new(start: Micros, scenario: bool, logo: bool, edition: Edition) -> Self {
         let show_step = pc_steps(title::OPEN_MS) + 1;
         let end_step = if logo {
             show_step + pc_steps(title::LOGO_END_MS)
@@ -75,6 +83,7 @@ impl Logo {
             end_step,
             end: pc_step(start, end_step),
             scenario,
+            edition,
             opened: false,
             called: false,
             dialog: None,
@@ -126,7 +135,7 @@ impl Logo {
                 reported.push(error);
             }
         };
-        load(&mut self.dialog, SVG, pictures, |error| {
+        load(&mut self.dialog, svg(self.edition), pictures, |error| {
             report(&mut self.reported, error);
         });
         let Some(dialog) = &self.dialog else {
@@ -259,7 +268,7 @@ impl Sweep {
 pub struct TitleScreen {
     /// `title.svg`, parsed once: in `Vita3K` a parse took 544 us against 89 us for a frame's resolve.
     dialog: Option<Dialog>,
-    /// `data3`'s title, whose Story, Extra and End show in place of `data4`'s Extra and End.
+    /// `data3`'s title, whose Story, Extra and End show in place of `data4`'s Extra and End while `dialog` is `data4`'s.
     amantes: Option<Dialog>,
     /// When `showTitle` ran: the entrance's times count from this PC step.
     start: Micros,
@@ -306,7 +315,7 @@ impl TitleScreen {
             buttons: Buttons::new(
                 BUTTONS,
                 Some(title::FOCUSED),
-                start + ms(title::COMPLETE_MS),
+                start + ms(unlocked.edition.complete_ms()),
             ),
             resident: Vec::new(),
             reported: Vec::new(),
@@ -325,7 +334,7 @@ impl TitleScreen {
     /// Whether `onComplete` has run by `time`: hit boxes and the focus are live, and input is taken.
     #[must_use]
     pub const fn ready(&self, time: Micros) -> bool {
-        time >= self.start + ms(title::COMPLETE_MS)
+        time >= self.start + ms(self.unlocked.edition.complete_ms())
     }
 
     /// Loads what `time` shows and keeps its layers. Pictures still loading are left out; failures join `missing`
@@ -343,10 +352,15 @@ impl TitleScreen {
                 reported.push(error);
             }
         };
-        load(&mut self.dialog, SVG, pictures, |error| {
-            report(&mut self.reported, error);
-        });
-        if self.unlocked.story.is_some() {
+        load(
+            &mut self.dialog,
+            svg(self.unlocked.edition),
+            pictures,
+            |error| {
+                report(&mut self.reported, error);
+            },
+        );
+        if self.joins_amantes() {
             load(&mut self.amantes, AMANTES_SVG, pictures, |error| {
                 report(&mut self.reported, error);
             });
@@ -379,20 +393,25 @@ impl TitleScreen {
         &self.layers
     }
 
-    /// The title's files, bottom first, each with whether it is `data3`'s.
+    /// The title's files, bottom first, each with whether it is `data3`'s, joined to `data4`'s.
     fn dialogs(&self) -> impl Iterator<Item = (&Dialog, bool)> {
         let data4 = self.dialog.iter().map(|dialog| (dialog, false));
         data4.chain(self.amantes.iter().map(|dialog| (dialog, true)))
     }
 
-    /// Whether what `button` draws and takes comes from `data3`'s file (`amantes`) or from `data4`'s: with the side
+    /// Whether what `button` draws and takes comes from `data3`'s joined file (`amantes`) or from the title's own: with the side
     /// stories Story, Extra and End are `data3`'s, and everything else is `data4`'s.
     fn takes(&self, amantes: bool, button: Option<&str>) -> bool {
         let below_config = matches!(
             button.and_then(Button::from_id),
             Some(Button::Story | Button::Extra | Button::End)
         );
-        amantes == (below_config && self.unlocked.story.is_some())
+        amantes == (below_config && self.joins_amantes())
+    }
+
+    /// Whether `data4`'s title shows with `data3`'s buttons for the side stories.
+    fn joins_amantes(&self) -> bool {
+        self.unlocked.edition == Edition::Fabula && self.unlocked.story.is_some()
     }
 
     /// What the title shows with each button in `state(button id)`, each picture with the file it is from.
@@ -514,7 +533,8 @@ impl TitleScreen {
         };
         let stagger = title::BUTTON_STAGGER_MS * u32::try_from(index).unwrap_or(0);
         Tween {
-            start: self.start + ms(title::COMPLETE_MS + title::BUTTONS_IN_MS + stagger),
+            start: self.start
+                + ms(self.unlocked.edition.complete_ms() + title::BUTTONS_IN_MS + stagger),
             duration: ms(title::BUTTON_FADE_MS),
             from: title::HIDDEN,
             to,
@@ -623,7 +643,10 @@ mod tests {
     }
 
     fn title(extra: bool) -> TitleScreen {
-        let unlocked = Unlocked { extra, story: None };
+        let unlocked = Unlocked {
+            extra,
+            ..Unlocked::default()
+        };
         let mut title = TitleScreen::new(0, unlocked, true);
         title.draw(0, 0, &mut Svg, &mut Vec::new());
         title

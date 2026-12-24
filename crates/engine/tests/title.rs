@@ -2748,3 +2748,66 @@ fn a_save_inside_a_story_loads_from_the_title() {
     assert_eq!(loaded.page, []);
     assert_eq!(loaded.run.missing, []);
 }
+
+/// [`Title`] with `data3`'s own title under `title.aa`, and the folders its pictures were asked from.
+#[derive(Default)]
+struct Editions {
+    asked: std::collections::BTreeSet<String>,
+}
+
+impl Pictures for Editions {
+    fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
+        Title.picture(name)
+    }
+
+    fn mask(&mut self, name: &str) -> Result<Option<scene::Mask>, MaskError> {
+        Title.mask(name)
+    }
+
+    fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
+        if path == "screen/title.aa/title.svg" {
+            return Ok(Some(SVG.to_owned()));
+        }
+        Title.screen(path)
+    }
+
+    fn screen_picture(&mut self, path: &str) -> Result<Option<Layer>, String> {
+        let (folder, name) = path.rsplit_once('/').unwrap();
+        self.asked.insert(folder.to_owned());
+        Title.screen_picture(&format!("screen/title/{name}"))
+    }
+}
+
+/// The last route's flag brings `data3`'s title whole, from the logo on, and its input 1.2 s sooner than `data4`'s.
+#[test]
+fn the_title_is_data4s_until_the_last_route_is_cleared() {
+    // The script's `g_ex` under the last route's name.
+    let mut cleared = exec();
+    let mut variables = cleared.variables.iter_mut();
+    variables.find(|flag| flag.name == "g_ex").unwrap().name = "g_ru".to_owned();
+    let mut last_route = ROUTE_CLEARED;
+    let name = last_route
+        .windows(4)
+        .rposition(|at| at == b"e\0x\0")
+        .unwrap();
+    last_route[name] = b'r';
+    last_route[name + 2] = b'u';
+    let fabula = exec();
+    for (exec, save, folder, ready) in [
+        (&cleared, &PROLOGUE_SEEN[..], "screen/title", 8_200_000),
+        (&fabula, &ROUTE_CLEARED[..], "screen/title", 8_200_000),
+        (&cleared, &last_route[..], "screen/title.aa", 7_000_000),
+    ] {
+        let mut engine = Engine::new(exec, Vec::new(), TextureId(0)).unwrap();
+        engine.load_global(save).unwrap();
+        let mut pictures = Editions::default();
+        until_ready(&mut engine, &mut pictures);
+        let title = engine.title.as_ref().unwrap();
+        assert!(!title.ready(SHOW_TITLE + ready - 1) && title.ready(SHOW_TITLE + ready));
+        assert!(engine.audio.contains(&title_music()), "both play one track");
+        engine.step(&mut Ignore, &mut pictures).unwrap();
+        let folders: Vec<_> = pictures.asked.iter().map(String::as_str).collect();
+        assert_eq!(folders, [folder]);
+        assert_eq!(engine.run.missing, []);
+    }
+}

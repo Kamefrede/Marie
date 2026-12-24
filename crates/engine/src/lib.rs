@@ -2978,7 +2978,7 @@ impl<'a> Engine<'a> {
         self.exec.labels.iter().any(|each| each.name == label)
     }
 
-    /// What the title's Extra and Story buttons go by. A script without the side stories (`data4`'s own, as an older
+    /// What the title goes by. A script without the side stories (`data4`'s own, as an older
     /// install's `game.dat` holds) has no Story button.
     fn unlocked(&self) -> title::Unlocked {
         let stories = &self.run.gallery.stories;
@@ -2988,6 +2988,11 @@ impl<'a> Engine<'a> {
                 .iter()
                 .any(|story| self.has_label(&story.label))
                 .then(|| stories.iter().any(|story| self.flag(&story.flag))),
+            edition: if self.flag("g_ru") {
+                title::Edition::Amantes
+            } else {
+                title::Edition::Fabula
+            },
         }
     }
 
@@ -3056,8 +3061,13 @@ impl<'a> Engine<'a> {
         self.set_variable(SCENE_FLAG, 0)?;
         self.back_to_title = None;
         let time = frame_time(self.frame);
-        let settled = time.saturating_sub(Micros::from(title::COMPLETE_MS) * 1_000);
-        self.title = Some(TitleScreen::new(settled, self.unlocked(), false));
+        let unlocked = self.unlocked();
+        let complete = Micros::from(unlocked.edition.complete_ms()) * 1_000;
+        self.title = Some(TitleScreen::new(
+            time.saturating_sub(complete),
+            unlocked,
+            false,
+        ));
         if let Some(title) = &mut self.title {
             title.take_first_focus(time);
             title.focus_on(time, title::Button::Extra);
@@ -4817,7 +4827,12 @@ impl<'a> Engine<'a> {
                     | None => false,
                 };
                 let logo = self.back_to_title.take().is_none();
-                self.logo = Some(Logo::new(frame_time(self.frame), scenario, logo));
+                self.logo = Some(Logo::new(
+                    frame_time(self.frame),
+                    scenario,
+                    logo,
+                    self.unlocked().edition,
+                ));
                 self.dialog_sweep = Some(Sweep::OPEN);
             }
             Stop::Wait(Wait::ScenarioEnd) => self.end_scenario()?,
