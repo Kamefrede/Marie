@@ -3604,6 +3604,17 @@ mod vita {
         *ticked = Some(now);
     }
 
+    /// Steps `engine` a frame. The pages it cleared are for the desktop's log: left there they would pile up all run.
+    fn step(
+        engine: &mut Engine<'_>,
+        writer: &mut Writer<Spooled>,
+        loader: &mut Loader,
+    ) -> Result<gfx::DrawList, String> {
+        let list = engine.step(writer, loader)?;
+        engine.pages.clear();
+        Ok(list)
+    }
+
     /// Runs the game from the loaded engine until it ends.
     fn play(
         spool: &mut Option<Spool>,
@@ -3663,9 +3674,7 @@ mod vita {
             text.open_backlog(&exec, &mut engine)?;
             loader.load_us = 0;
             let started = process_time_us();
-            let mut list = engine.step(&mut writer, loader)?;
-            // The cleared pages are for the desktop's log. Left here they would pile up all run.
-            engine.pages.clear();
+            let mut list = step(&mut engine, &mut writer, loader)?;
             engine.file_io(&mut store, loader)?;
             report_store_errors(&mut engine);
             let shot = shots.take(frame, resting, &engine);
