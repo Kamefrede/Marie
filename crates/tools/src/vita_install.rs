@@ -1,14 +1,10 @@
 //! `vita-install` and `vita-install-check`: the install crate's conversion and its decode check, timed, with the
 //! `FFmpeg` on `PATH`.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Instant;
 
 use install::movie::{self, Encoder};
-use install::voice_pauses::Found;
-use res::{Source as _, Storage, Vfs};
-use scene::story::{Fonts, SHORT, Style, TALL};
 
 pub struct Options {
     /// Convert every `stride`-th DZI only; 1 converts them all.
@@ -19,8 +15,6 @@ pub struct Options {
     pub pictures: Vec<String>,
     /// List each movie's length, size and sound, and convert nothing.
     pub list_movies: bool,
-    /// List each cut inside a voice, with the ms of its share and of its pause, and convert nothing.
-    pub list_pauses: bool,
     /// Print the estimated bytes still to write, packs and movies apart, and convert nothing.
     pub estimate: bool,
 }
@@ -32,7 +26,6 @@ impl Options {
             check: false,
             pictures: Vec::new(),
             list_movies: false,
-            list_pauses: false,
             estimate: false,
         };
         let mut flags = flags.iter();
@@ -40,7 +33,6 @@ impl Options {
             match flag.as_str() {
                 "--check" => options.check = true,
                 "--list-movies" => options.list_movies = true,
-                "--list-pauses" => options.list_pauses = true,
                 "--estimate" => options.estimate = true,
                 "--every" => {
                     options.stride = flags
@@ -85,110 +77,14 @@ fn show(progress: install::Progress) {
     }
 }
 
-/// The cuts our split makes in the pages of `exec` that one voice reads, each with its pause: a page whose frame the
-/// script walks do not tell is split in both boxes.
-fn voice_pauses(
-    vfs: &Vfs<impl Storage>,
-    exec: &format::exec::Exec,
-    threads: usize,
-) -> Result<Vec<Found>, String> {
-    let started = Instant::now();
-    let read = |path: &str| {
-        let entry = vfs.lookup(path).ok_or_else(|| format!("{path}: missing"))?;
-        let len = usize::try_from(entry.read_len()).map_err(|_| format!("{path}: too large"))?;
-        vfs.read(entry, 0, len)
-    };
-    let pictures = scene::text::pictures(|path| {
-        let mut rgba = Vec::new();
-        let image = codec::decode_png(&read(&format!("data/{path}")).ok()?, &mut rgba).ok()?;
-        Some(scene::text::picture(image.width, image.height, &rgba))
-    });
-    let mut fonts = Fonts::new(
-        std::sync::Arc::<[u8]>::from(read(scene::text::FONT)?),
-        pictures,
-    )
-    .map_err(|error| error.to_string())?;
-
-    let shown: BTreeSet<_> = crate::script_sweep::pages(exec)?
-        .into_iter()
-        .flatten()
-        .collect();
-    let mut frames: BTreeMap<u32, BTreeSet<String>> = BTreeMap::new();
-    for page in &shown {
-        if let &[message] = page.messages.as_slice() {
-            frames
-                .entry(message)
-                .or_default()
-                .extend(page.frame.clone());
-        }
-    }
-    let mut pages: BTreeMap<u32, (String, Vec<engine::voice_pauses::Cut>)> = BTreeMap::new();
-    for page in &shown {
-        let (&[message], [voice]) = (page.messages.as_slice(), page.voices.as_slice()) else {
-            continue;
-        };
-        let columns = if frames[&message].is_empty() {
-            vec![SHORT, TALL]
-        } else {
-            frames[&message]
-                .iter()
-                .map(|frame| engine::message_window::frame_column(frame))
-                .collect()
-        };
-        for column in columns {
-            let style = Style::new(page.font_size);
-            let cuts = engine::voice_pauses::cuts(exec, &mut fonts, &[message], column, style);
-            if cuts.is_empty() {
-                continue;
-            }
-            let (_, known) = pages
-                .entry(message)
-                .or_insert_with(|| (voice.clone(), Vec::new()));
-            known.extend(cuts);
-        }
-    }
-    for (_, cuts) in pages.values_mut() {
-        cuts.sort_by_key(|cut| cut.record);
-        cuts.dedup_by_key(|cut| cut.record);
-    }
-    println!(
-        "voice pauses: walked in {:.1} s",
-        started.elapsed().as_secs_f64()
-    );
-    install::voice_pauses::find(vfs, &pages, threads)
-}
-
 /// Writes into `folder` the folder the player copies to the Vita: `game.dat`, and the packs and movies under `install/`.
 pub fn run(steam_dir: &Path, data4: &Path, folder: &Path, options: &Options) -> Result<(), String> {
     let started = Instant::now();
     let vfs = install::mount(steam_dir, data4)?;
     let out = &folder.join(install::INSTALL);
     let threads = std::thread::available_parallelism().map_or(1, usize::from);
-    let exec = install::script(&vfs)?;
-    let pauses = voice_pauses(&vfs, &exec, threads)?;
-    let table = install::voice_pauses::table(&pauses);
-    let messages: BTreeSet<u32> = pauses.iter().map(|cut| cut.message).collect();
-    println!(
-        "voice pauses: {} of {} cuts on {} pages, {:.1} s",
-        table.len(),
-        pauses.len(),
-        messages.len(),
-        started.elapsed().as_secs_f64()
-    );
-    if options.list_pauses {
-        for cut in &pauses {
-            let pause = cut
-                .pause_ms
-                .map_or_else(|| "-".to_owned(), |ms| ms.to_string());
-            println!("{} {} {} {pause}", cut.message, cut.record, cut.share_ms);
-        }
-        return Ok(());
-    }
-    let own = vec![
-        (install::EXEC, exec.to_bytes()?),
-        (engine::voice_pauses::FILE, table.to_bytes(&exec)),
-    ];
-    let game = install::game::Layout::of(vfs.index().iter(), own)?;
+    let pauses = crate::voice_pauses::file(&vfs, threads)?;
+    let game = install::game::Layout::of(vfs.index().iter(), vec![pauses])?;
     let encoder = Encoder {
         ffmpeg: "ffmpeg".into(),
         ffprobe: "ffprobe".into(),

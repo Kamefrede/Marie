@@ -53,7 +53,10 @@
 //! `ux0:data/marie/`: `game.dat`, the one archive the Vita reads, and under `install/` the picture packs, one per DZI level,
 //! and the movies; last, when nothing failed, the manifest of every file written with its SHA-256 and size, and the
 //! card space the folder needs; a rerun removes the manifest first and keeps `game.dat`, packs and movies already written. `--every <n>` takes every n-th
-//! DZI only; `--picture <dzi>` (repeatable) takes only those DZIs. `--list-pauses` lists where auto leaves each screen cut inside a voice (message, record, the share's ms, the pause's) and converts nothing; `--estimate` prints the bytes still to write and converts nothing; a converting run first checks the disk has them free (`install::reserve`). `--check` instead decodes each pack and compares it byte for byte with the source encoded and decoded without a pack.
+//! DZI only; `--picture <dzi>` (repeatable) takes only those DZIs. `--estimate` prints the bytes still to write and converts nothing; a converting run first checks the disk has them free (`install::reserve`). `--check` instead decodes each pack and compares it byte for byte with the source encoded and decoded without a pack.
+//!
+//! `tools voice-pauses <steam-data-dir> <data4.dat>` lists where auto leaves each screen cut inside a voice: message,
+//! record, the share's ms and the pause's (`voice_pauses`).
 //!
 //! `tools replay <data4.dat> <out-dir> <frame>...` builds the draw list of build step 3's scene change from `data4`,
 //! draws it through wgpu and writes the asked frames, their edge bands and the art benchmark's data folder for the
@@ -112,6 +115,7 @@ mod texture_compare;
 mod trace_align;
 mod vita_install;
 mod vm_run;
+mod voice_pauses;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -175,6 +179,9 @@ fn main() -> ExitCode {
                     &options,
                 )
             })
+        }
+        Some((command, [steam, data4])) if command == "voice-pauses" => {
+            voice_pauses::run(&PathBuf::from(steam), &PathBuf::from(data4))
         }
         Some((command, [data4, out, frames @ ..])) if command == "replay" => frame_numbers(frames)
             .and_then(|frames| replay::run(&PathBuf::from(data4), &PathBuf::from(out), &frames)),
