@@ -1,0 +1,273 @@
+//! The story text as [`Story`] draws it, on made-up pages: which quads, in what order, how opaque, and what is baked when.
+
+use std::sync::Arc;
+
+use format::exec::Exec;
+use gfx::{DrawList, Pass, Quad, Target, TextureId};
+use scene::page::{BAKES_AHEAD, Logged, Shown, Story};
+use scene::story::{SHORT, Style};
+use scene::text::{Align, Labels, Reveal};
+use scene::{Mark, Text};
+
+const PAGE: u32 = 0;
+const NAME: &str = "Anna";
+const WHOLE: Reveal = Reveal {
+    from: 0,
+    to: usize::MAX,
+    progress: 1.0,
+};
+
+#[derive(Default)]
+struct Writes(usize);
+
+impl gfx::Renderer for Writes {
+    type Error = ();
+
+    fn upload(&mut self, _: u32, _: u32, _: &[u8]) -> Result<TextureId, ()> {
+        Ok(TextureId(0))
+    }
+
+    fn update(&mut self, _: TextureId, _: &[u8]) -> Result<(), ()> {
+        Ok(())
+    }
+
+    fn write(&mut self, _: TextureId, _: [u32; 2], _: [u32; 2], _: &[u8]) -> Result<(), ()> {
+        self.0 += 1;
+        Ok(())
+    }
+
+    fn bake_ahead(&mut self, _: TextureId, _: gfx::Filter) -> Result<(), ()> {
+        Ok(())
+    }
+
+    fn submit(&mut self, _: &DrawList) -> Result<(), ()> {
+        Ok(())
+    }
+
+    fn read_frame(&mut self) -> Result<Vec<u8>, ()> {
+        Ok(Vec::new())
+    }
+}
+
+fn exec(messages: &[&str]) -> Exec {
+    let mut bytes = Vec::new();
+    let mut index = Vec::new();
+    for message in messages {
+        let start = u32::try_from(bytes.len()).unwrap();
+        bytes.extend(message.encode_utf16().flat_map(u16::to_le_bytes));
+        index.push(start..u32::try_from(bytes.len()).unwrap());
+    }
+    Exec {
+        variables: Vec::new(),
+        memory_size: 0,
+        functions: Vec::new(),
+        labels: Vec::new(),
+        data: Vec::new(),
+        code: Vec::new(),
+        message_index: index,
+        messages: bytes,
+    }
+}
+
+fn shown(name: Option<&str>) -> Shown {
+    Shown {
+        messages: vec![PAGE],
+        column: SHORT,
+        style: Style::new(None),
+        align: Align::TOP,
+        name: name.map(str::to_owned),
+    }
+}
+
+fn story() -> (Story, Labels) {
+    let font: Arc<[u8]> = glyph::story::UPRIGHT.into();
+    (
+        Story::new(Arc::clone(&font), Arc::new([]), &mut Writes::default()).unwrap(),
+        Labels::new(font, &mut Writes::default()).unwrap(),
+    )
+}
+
+/// The quads `text` draws on a frame.
+fn draw((story, labels): &mut (Story, Labels), text: Text, reveal: Reveal) -> Vec<Quad> {
+    let mut list = DrawList {
+        passes: vec![Pass {
+            target: Target::Display,
+            clear: [0; 4],
+            quads: Vec::new(),
+        }],
+    };
+    let marks = [Mark {
+        pass: 0,
+        index: 0,
+        text,
+    }];
+    story
+        .draw(
+            &mut list,
+            &marks,
+            (reveal, 1.0),
+            labels,
+            &mut Writes::default(),
+        )
+        .unwrap();
+    list.passes.remove(0).quads
+}
+
+fn bits(colour: [f32; 4]) -> [u32; 4] {
+    colour.map(f32::to_bits)
+}
+
+#[test]
+fn every_shadow_lies_under_every_letter_two_quads_a_glyph() {
+    let exec = exec(&["one two"]);
+    let mut text = story();
+    text.0.colour = [1.0, 0.5, 0.25];
+    text.0.show(&exec, &shown(Some(NAME)), 0..7).unwrap();
+
+    let quads = draw(&mut text, Text::Page, WHOLE);
+
+    let glyphs = "onetwo".len() + NAME.len();
+    assert_eq!(quads.len(), 2 * glyphs, "none for the space");
+    let (shadows, letters) = quads.split_at(glyphs);
+    assert!(
+        shadows
+            .iter()
+            .all(|quad| bits(quad.colour) == bits([0.0, 0.0, 0.0, 1.0]))
+    );
+    assert!(
+        letters
+            .iter()
+            .all(|quad| bits(quad.colour) == bits([1.0, 0.5, 0.25, 1.0]))
+    );
+}
+
+#[test]
+fn a_glyph_is_drawn_one_texel_to_a_pixel_on_whole_pixels() {
+    let exec = exec(&["one two"]);
+    let mut text = story();
+    text.0.show(&exec, &shown(None), 0..7).unwrap();
+    let quads = draw(&mut text, Text::Page, WHOLE);
+
+    let (_, side, cells) = text.0.letters();
+    #[expect(clippy::cast_precision_loss, reason = "a sheet's side")]
+    let side = side as f32;
+    for quad in quads {
+        let [left, top] = quad.corners[0];
+        let [right, bottom] = quad.corners[3];
+        let [from_x, from_y, to_x, to_y] = quad.uv.map(|part| part * side);
+        assert_eq!(left.fract().to_bits(), 0.0f32.to_bits());
+        assert_eq!(top.fract().to_bits(), 0.0f32.to_bits());
+        assert_eq!((right - left).to_bits(), (to_x - from_x).to_bits());
+        assert_eq!((bottom - top).to_bits(), (to_y - from_y).to_bits());
+        assert!(!cells.is_empty());
+    }
+}
+
+#[test]
+fn open_face_off_leaves_the_letters_alone() {
+    let exec = exec(&["one two"]);
+    let mut text = story();
+    text.0.show(&exec, &shown(None), 0..7).unwrap();
+    let both = draw(&mut text, Text::Page, WHOLE);
+
+    text.0.open_face = false;
+
+    assert_eq!(draw(&mut text, Text::Page, WHOLE), both[both.len() / 2..]);
+}
+
+#[test]
+fn the_reveal_fades_the_page_and_not_the_name() {
+    let exec = exec(&["abcdefgh"]);
+    let mut text = story();
+    text.0.show(&exec, &shown(Some(NAME)), 0..8).unwrap();
+    let reveal = Reveal {
+        from: 2,
+        to: 8,
+        progress: 0.5,
+    };
+
+    let quads = draw(&mut text, Text::Page, reveal);
+
+    let page: Vec<f32> = (0..8)
+        .map(|index| reveal.alpha(index))
+        .filter(|&alpha| alpha > 0.0)
+        .collect();
+    assert!(
+        page.len() > 2 && page.len() < 8,
+        "{} letters show",
+        page.len()
+    );
+    assert!(page.iter().any(|&alpha| alpha < 1.0));
+    let expected = [page, vec![1.0; NAME.len()]].concat().repeat(2);
+    assert_eq!(quads.len(), expected.len());
+    for (quad, alpha) in quads.iter().zip(expected) {
+        // The PC's alpha is a byte.
+        assert!((quad.colour[3] - alpha).abs() <= 1.0 / 255.0);
+    }
+}
+
+#[test]
+fn a_page_prepared_ahead_bakes_nothing_on_the_frame_that_shows_it() {
+    let exec = exec(&["The quick brown fox jumps over the lazy dog."]);
+    let page = shown(Some(NAME));
+    let mut text = story();
+    let mut renderer = Writes::default();
+    for _ in 0..60 {
+        let before = renderer.0;
+        text.0
+            .prepare(
+                &exec,
+                std::slice::from_ref(&page),
+                std::iter::empty(),
+                BAKES_AHEAD,
+                &mut renderer,
+            )
+            .unwrap();
+        assert!(renderer.0 - before <= 2 * BAKES_AHEAD);
+    }
+
+    text.0.show(&exec, &page, 0..usize::MAX).unwrap();
+    assert!(!draw(&mut text, Text::Page, WHOLE).is_empty());
+
+    assert_eq!(text.0.bakes.late, 0);
+}
+
+#[test]
+fn a_page_shown_unprepared_still_shows_whole() {
+    let exec = exec(&["one two"]);
+    let mut text = story();
+    text.0.show(&exec, &shown(None), 0..7).unwrap();
+
+    assert_eq!(draw(&mut text, Text::Page, WHOLE).len(), 12);
+
+    assert!(text.0.bakes.late > 0);
+}
+
+#[test]
+fn the_backlog_stacks_its_entries_by_their_lines() {
+    let exec = exec(&["one", "two"]);
+    let mut text = story();
+    let entry = |message, name: Option<&str>| Logged {
+        messages: vec![message],
+        name: name.map(str::to_owned),
+        flags: 0,
+    };
+    let laid = text
+        .0
+        .open_log(&exec, [entry(0, Some(NAME)), entry(1, None)].into_iter())
+        .unwrap();
+    assert_eq!(laid.heights.len(), 2);
+
+    let view = |entries| Text::Backlog {
+        entries,
+        shift: 100.0,
+        alpha: 1.0,
+    };
+    let quads = draw(&mut text, view(0..2), WHOLE);
+    let second = draw(&mut text, view(1..2), WHOLE);
+
+    assert_eq!(quads.len(), 2 * ("onetwo".len() + NAME.len()));
+    // Where the second entry alone starts at the shift, it stands the first one's height, a line and the gap, lower here.
+    let lower = quads.last().unwrap().corners[0][1] - second.last().unwrap().corners[0][1];
+    assert_eq!(lower.to_bits(), 55.0f32.to_bits());
+}

@@ -55,10 +55,11 @@ pub const TALL: Column = Column {
     height: 455,
 };
 
-/// The speaker's name, one line centred in the `normal` frame's name box: the SVG's 203, 444, 290 x 27, wrapping at 288.
+/// The speaker's name, one line centred across the `normal` frame's name box, the SVG's 203 and 288 wide. Its capitals, rows
+/// 345 to 360, stand in the middle of the plate: under its line, rows 338 to 341, down to the end of the panel's, row 363.
 pub const NAME: Column = Column {
     left: 152.25,
-    top: 328,
+    top: 334,
     width: 216.0,
     height: 35,
 };
