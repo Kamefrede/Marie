@@ -4390,16 +4390,19 @@ impl<'a> Engine<'a> {
 
     /// Whether the PC does nothing for the menu's `command` over a story film (film-menu `o3`, `o5`): its save gate
     /// (`0x64ec00`) needs `0x7bd31c`, set only at a page wait or a choice, auto stays off, Title plays `error` and asks
-    /// nothing, skip passes no film after an unread page, and the backlog needs an entry.
+    /// nothing, skip passes no film after an unread page, and the
+    /// backlog stays shut with entries in it too (`s4`).
     fn refused_over_a_film(&mut self, command: menu::Command, sink: &mut impl Sink) -> bool {
         match command {
-            menu::Command::Save | menu::Command::QSave | menu::Command::Auto => true,
+            menu::Command::Save
+            | menu::Command::QSave
+            | menu::Command::Auto
+            | menu::Command::Backlog => true,
             menu::Command::Title => {
                 self.play(Audio::System(SystemSe::Error), sink);
                 true
             }
             menu::Command::Skip => !self.may_pass_segment(),
-            menu::Command::Backlog => self.run.backlog.entries().next().is_none(),
             menu::Command::Load
             | menu::Command::QLoad
             | menu::Command::Config

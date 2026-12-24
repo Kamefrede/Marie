@@ -2179,9 +2179,9 @@ fn over_a_film_the_menu_saves_nothing_and_its_other_screens_open() {
 }
 
 /// Over a film the PC's Title plays `error` and asks nothing, its Auto stays off and its Skip leaves an unread film
-/// playing, as does the backlog with nothing in it (film-menu `o3`, `o5`). Its quick save is silent too.
+/// playing, and its backlog stays shut (film-menu `o3`, `o5`, `s4`). Its quick save is silent too.
 #[test]
-fn over_a_film_title_plays_error_and_auto_skip_and_the_empty_backlog_do_nothing() {
+fn over_a_film_title_plays_error_and_auto_skip_and_the_backlog_do_nothing() {
     let exec = film_exec();
     for (x, clicked, closed) in [
         (TITLE_X, system(SystemSe::Ok), system(SystemSe::Error)),
