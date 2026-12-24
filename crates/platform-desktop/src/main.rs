@@ -1087,28 +1087,10 @@ fn create(path: &Path) -> Result<BufWriter<File>, String> {
         .map_err(|error| format!("{}: {error}", path.display()))
 }
 
-fn frames_csv(out: &Path) -> Result<BufWriter<File>, String> {
-    let path = out.join("frames.csv");
-    let mut frames = BufWriter::new(
-        File::create(&path).map_err(|error| format!("{}: {error}", path.display()))?,
-    );
-    writeln!(
-        frames,
-        "frame,step_us,vita_bytes,vm_us,apply_us,ahead_us,draw_us,stage_us,dialogs_us,text_us,commands,layouts,letters,baked,\
-         files,file_bytes"
-    )
-    .map_err(|error| error.to_string())?;
-    Ok(frames)
-}
-
 /// The run's work so far: layouts, the letters in them, glyphs baked, files the frame thread read and their bytes.
 fn work(engine: &Engine<'_>, text: &TextLog, loader: &Loader) -> [usize; 5] {
     let drawn = text.story.work();
-    let split = engine
-        .run
-        .fonts
-        .as_ref()
-        .map_or_default(|fonts| fonts.work);
+    let split = engine.run.fonts.as_ref().map_or_default(|fonts| fonts.work);
     let bakes = text.story.bakes;
     let [files, bytes] = loader.read;
     [
@@ -1120,28 +1102,54 @@ fn work(engine: &Engine<'_>, text: &TextLog, loader: &Loader) -> [usize; 5] {
     ]
 }
 
-fn write_times(
-    frames: &mut impl std::io::Write,
-    frame: u64,
-    step_us: u128,
-    vita_bytes: usize,
-    times: engine::StepTimes,
-    text_us: u128,
-    work: [usize; 5],
-) -> Result<(), String> {
-    writeln!(
-        frames,
-        "{frame},{step_us},{vita_bytes},{},{},{},{},{},{},{text_us},{},{}",
-        times.vm_us,
-        times.apply_us,
-        times.ahead_us,
-        times.draw_us,
-        times.stage_us,
-        times.dialogs_us,
-        times.commands,
-        work.map(|count| count.to_string()).join(",")
+/// `frames.csv`, and the run's [`work`] up to its last row.
+struct FrameTimes {
+    csv: BufWriter<File>,
+    worked: [usize; 5],
+}
+
+impl FrameTimes {
+    fn new(out: &Path, worked: [usize; 5]) -> Result<Self, String> {
+        let path = out.join("frames.csv");
+        let mut csv = BufWriter::new(
+            File::create(&path).map_err(|error| format!("{}: {error}", path.display()))?,
+        );
+        writeln!(
+        csv,
+        "frame,step_us,vita_bytes,vm_us,apply_us,ahead_us,draw_us,stage_us,dialogs_us,text_us,commands,layouts,letters,baked,\
+         files,file_bytes"
     )
-    .map_err(|error| error.to_string())
+    .map_err(|error| error.to_string())?;
+        Ok(Self { csv, worked })
+    }
+
+    fn write(
+        &mut self,
+        frame: u64,
+        [step_us, text_us]: [u128; 2],
+        engine: &Engine<'_>,
+        text: &TextLog,
+        loader: &Loader,
+    ) -> Result<(), String> {
+        let now = work(engine, text, loader);
+        let done: [usize; 5] = std::array::from_fn(|kind| now[kind] - self.worked[kind]);
+        self.worked = now;
+        let times = engine.times;
+        writeln!(
+            self.csv,
+            "{frame},{step_us},{},{},{},{},{},{},{},{text_us},{},{}",
+            loader.residency.resident(),
+            times.vm_us,
+            times.apply_us,
+            times.ahead_us,
+            times.draw_us,
+            times.stage_us,
+            times.dialogs_us,
+            times.commands,
+            done.map(|count| count.to_string()).join(",")
+        )
+        .map_err(|error| error.to_string())
+    }
 }
 
 fn run(
@@ -1171,10 +1179,9 @@ fn run(
     take_voice_pauses(packs, &mut engine)?;
     let mut text = TextLog::new(&vfs, text_out, &mut engine, &mut loader.renderer)?;
     let mut save_at = options.save_at.clone();
-    let mut frames = frames_csv(out)?;
+    let mut frames = FrameTimes::new(out, work(&engine, &text, &loader))?;
     let mut sound = sound::Sound::new(out, Arc::clone(&vfs))?;
     let mut written = 0;
-    let mut worked = work(&engine, &text, &loader);
     let mut store = saves::dir::Dir::new(out.join("saves"), clock::local_seconds);
     load_system(&mut engine, &mut store, options)?;
     let end = loop {
@@ -1233,19 +1240,8 @@ fn run(
         let typeset = Instant::now();
         text.prepare(&exec, &engine, &mut loader.renderer)?;
         let text_us = drawn_us + typeset.elapsed().as_micros();
-        let now = work(&engine, &text, &loader);
-        let done: [usize; 5] = std::array::from_fn(|kind| now[kind] - worked[kind]);
-        worked = now;
+        frames.write(frame, [step_us, text_us], &engine, &text, &loader)?;
         draw_or_record(pages.as_mut(), &engine, &list, &text, &mut loader, white)?;
-        write_times(
-            &mut frames,
-            frame,
-            step_us,
-            loader.residency.resident(),
-            engine.times,
-            text_us,
-            done,
-        )?;
         print_memory(frame, &text, &loader);
         if pages.is_none() {
             write_changes(&engine, &list, &mut loader.renderer, out, &mut written)?;
@@ -1258,7 +1254,7 @@ fn run(
     writer.finish().map_err(|error| error.to_string())?;
     recorder.map(drawlist::Recorder::finish).transpose()?;
     pages.map(drawlist::Pages::finish).transpose()?;
-    frames.flush().map_err(|error| error.to_string())?;
+    frames.csv.flush().map_err(|error| error.to_string())?;
     println!("{text}");
     sound.finish()?;
     summarise(&engine, &end);

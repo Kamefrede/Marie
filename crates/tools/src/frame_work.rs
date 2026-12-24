@@ -147,7 +147,7 @@ fn walk(
     let mut story = Story::new(symbols.clone(), inline, &mut Nowhere)?;
     let mut labels = Labels::new(symbols, &mut Nowhere).map_err(|error| format!("{error:?}"))?;
     let mut pictures = Measure::new(archives);
-    let mut store = saves::slot::Memory::default();
+    let mut slots = saves::slot::Memory::default();
     let mut sink = Pages::default();
     let mut most = Work::default();
     while sink.0 < pages {
@@ -166,7 +166,7 @@ fn walk(
         engine.skip.held = pace == Pace::Skip;
         let first = sink.0 == 0;
         let mut list = engine.step(&mut sink, &mut pictures)?;
-        engine.file_io(&mut store, &mut pictures)?;
+        engine.file_io(&mut slots, &mut pictures)?;
         engine.audio.clear();
         engine.pages.clear();
         story.show(

@@ -2939,47 +2939,76 @@ mod vita {
             .map_err(|error| format!("{path}: {error}"))
     }
 
-    /// Writes `frame`'s `frames.csv` row. `phases` holds the frame thread's step, text, typeset, upload and submit
-    /// microseconds, in column order, then the process time the frame started at. `flipped_vcount` is the
-    /// vblank count at which the last drawn frame before it became visible. `work` is the frame's [`Text::work`].
-    fn write_times(
-        times: &mut Spooled,
-        frame: u64,
-        loader: &mut Loader,
-        engine: &Engine,
-        underrun_frames: u64,
-        phases: [u64; 6],
-        work: [usize; 3],
-    ) -> Result<(), String> {
-        let [step_us, text_us, typeset_us, upload_us, submit_us, at_us] = phases;
-        let updates = std::mem::take(&mut loader.renderer.updates);
-        let submits = loader.renderer.submits;
-        writeln!(
-            times,
-            "{frame},{step_us},{},{text_us},{typeset_us},{upload_us},{},{},{},{submit_us},{},{},{},{},{},\
+    /// What each frame cost: its `frames.csv` row and the sound it left short.
+    struct FrameReport {
+        times: Spooled,
+        underruns: Spooled,
+        /// The run's [`Text::work`] up to the last frame written.
+        counted: [usize; 3],
+    }
+
+    impl FrameReport {
+        fn new(spool: &mut Option<Spool>) -> Result<Self, String> {
+            Ok(Self {
+                times: frames_csv(spool)?,
+                underruns: underruns_csv(spool)?,
+                counted: [0; 3],
+            })
+        }
+
+        /// Writes `frame`'s rows. `marks` holds the process times it started, stepped, typeset, uploaded its text and
+        /// submitted at. `flipped_vcount` is the vblank count at which the last drawn frame before it became visible.
+        fn write(
+            &mut self,
+            frame: u64,
+            loader: &mut Loader,
+            engine: &Engine<'_>,
+            text: &Text,
+            sound: Option<&mut crate::sound::Sound>,
+            marks: [u64; 5],
+        ) -> Result<(), String> {
+            let [at_us, stepped, typeset, texted, submitted] = marks;
+            let step_us = stepped - at_us - loader.load_us;
+            let (text_us, typeset_us) = (texted - stepped, typeset - stepped);
+            let (upload_us, submit_us) = (texted - typeset, submitted - texted);
+            let underrun_frames = sound.as_deref().map_or(0, crate::sound::Sound::underruns);
+            let now = text.work(engine);
+            let work: [usize; 3] = std::array::from_fn(|kind| now[kind] - self.counted[kind]);
+            self.counted = now;
+            let updates = std::mem::take(&mut loader.renderer.updates);
+            let submits = loader.renderer.submits;
+            writeln!(
+                self.times,
+                "{frame},{step_us},{},{text_us},{typeset_us},{upload_us},{},{},{},{submit_us},{},{},{},{},{},\
              {underrun_frames},{},{},{},{},{},{},{at_us},{},{},{},{},{}",
-            loader.load_us,
-            updates.waited,
-            updates.wait_us,
-            updates.write_us,
-            submits.gpu_wait,
-            submits.display_wait,
-            submits.vertex,
-            submits.draw,
-            loader.residency.resident(),
-            engine.times.vm_us,
-            engine.times.apply_us,
-            engine.times.ahead_us,
-            engine.times.draw_us,
-            engine.times.stage_us,
-            engine.times.dialogs_us,
-            platform_vita::flipped_at(),
-            engine.times.commands,
-            work[0],
-            work[1],
-            work[2]
-        )
-        .map_err(|error| error.to_string())
+                loader.load_us,
+                updates.waited,
+                updates.wait_us,
+                updates.write_us,
+                submits.gpu_wait,
+                submits.display_wait,
+                submits.vertex,
+                submits.draw,
+                loader.residency.resident(),
+                engine.times.vm_us,
+                engine.times.apply_us,
+                engine.times.ahead_us,
+                engine.times.draw_us,
+                engine.times.stage_us,
+                engine.times.dialogs_us,
+                platform_vita::flipped_at(),
+                engine.times.commands,
+                work[0],
+                work[1],
+                work[2]
+            )
+            .map_err(|error| error.to_string())?;
+            sound.map_or(Ok(()), |sound| {
+                sound
+                    .log_underruns(&mut self.underruns, frame, step_us, submit_us)
+                    .map_err(|error| error.to_string())
+            })
+        }
     }
 
     fn movies_csv(spool: &mut Option<Spool>) -> Result<Spooled, String> {
@@ -3106,11 +3135,7 @@ mod vita {
         /// The run's layouts so far, the letters in them, and the glyphs baked.
         fn work(&self, engine: &Engine<'_>) -> [usize; 3] {
             let drawn = self.story.work();
-            let split = engine
-                .run
-                .fonts
-                .as_ref()
-                .map_or_default(|fonts| fonts.work);
+            let split = engine.run.fonts.as_ref().map_or_default(|fonts| fonts.work);
             let bakes = self.story.bakes;
             [
                 drawn.layouts + split.layouts,
@@ -3398,9 +3423,9 @@ mod vita {
     ) -> Result<String, String> {
         let exec = load_exec(vfs)?;
         site(c"trace and text");
-        let (mut writer, mut times) = (trace_writer(spool, &exec)?, frames_csv(spool)?);
+        let mut writer = trace_writer(spool, &exec)?;
         let mut changes = spooled(spool, &format!("{OUT}/changes.txt"))?;
-        let (mut underruns, mut movies) = (underruns_csv(spool)?, movies_csv(spool)?);
+        let (mut report, mut movies) = (FrameReport::new(spool)?, movies_csv(spool)?);
         site(c"engine and load");
         let mut player = Player::start()?;
         let mut engine = start_engine(&exec, white, &player, loader)?;
@@ -3415,7 +3440,7 @@ mod vita {
         let mut clock = (engine::Clock::start(engine.frame, process_time_us()), skips);
         let (mut worked, mut store, mut keyboard) = (0, saves_dir(), None);
         let mut ticked = None;
-        let mut counted = text.work(&engine);
+        report.counted = text.work(&engine);
         let end = loop {
             if engine.frame >= max_frames {
                 break "frame limit".to_owned();
@@ -3463,36 +3488,10 @@ mod vita {
                 submit_baking(&mut engine, loader, &mut copy_dump, frame, &list)?;
             }
             let submitted = process_time_us();
-            let step_us = stepped - started - loader.load_us;
-            let submit_us = submitted - texted;
-            let underrun_frames = sound.as_ref().map_or(0, crate::sound::Sound::underruns);
-            let phases = [
-                step_us,
-                texted - stepped,
-                typeset - stepped,
-                texted - typeset,
-                submit_us,
-                started,
-            ];
-            let now = text.work(&engine);
-            let work = std::array::from_fn(|kind| now[kind] - counted[kind]);
-            counted = now;
-            write_times(
-                &mut times,
-                frame,
-                loader,
-                &engine,
-                underrun_frames,
-                phases,
-                work,
-            )?;
+            let marks = [started, stepped, typeset, texted, submitted];
+            report.write(frame, loader, &engine, &text, sound.as_mut(), marks)?;
             if let Some(name) = &shot {
                 write_shot(loader, name)?;
-            }
-            if let Some(sound) = &mut sound {
-                sound
-                    .log_underruns(&mut underruns, frame, step_us, submit_us)
-                    .map_err(|error| error.to_string())?;
             }
             if draw {
                 write_ended_changes(&mut changes, &mut ppms, frame, &engine, loader, &list)?;
@@ -3503,7 +3502,12 @@ mod vita {
         finish_trace(writer)?;
         write_defects(&mut changes, &engine)?;
         close_memory(memory, engine.frame)?;
-        flush([&mut times, &mut underruns, &mut movies, &mut changes])?;
+        flush([
+            &mut report.times,
+            &mut report.underruns,
+            &mut movies,
+            &mut changes,
+        ])?;
         Ok(format!(
             "{}; {:?}",
             summary(&engine, &end, boot_ms),
