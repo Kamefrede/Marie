@@ -950,6 +950,39 @@ fn autovoice_off_under_auto_keeps_a_voiced_pages_window_down() {
     assert!(engine.message_window.shown(), "set back on mid-scene");
 }
 
+/// The PC's auto asks again whether the window shows as it starts and as it stops (`0x61e0b0`, `0x61e100` ->
+/// `0x662600`): with `autovoice` off a voiced page's text comes back when auto stops, before any press can turn it.
+#[test]
+fn autovoice_off_shows_the_voiced_page_when_auto_stops() {
+    let exec = exec(8);
+    let steps = |engine: &mut Engine| {
+        for _ in 0..20 {
+            engine.step(&mut Ignore, &mut NoPictures).unwrap();
+        }
+    };
+    for stop in [
+        engine::Input::Auto,
+        engine::Input::Cancel,
+        engine::Input::Shortcut(engine::menu::Command::Config),
+    ] {
+        let mut engine = at_second_wait(&exec);
+        engine.pad = engine::Pad::Vita;
+        engine.run.characters = vec!["others".into()];
+        engine.set_config("IsAutoMSG", "FALSE".to_owned());
+        engine.sounding.voice = true;
+        input(&mut engine, engine::Input::Auto);
+        steps(&mut engine);
+        assert!(!engine.message_window.shown(), "auto on: only the voice");
+        let filed = entries(&engine).len();
+
+        input(&mut engine, stop);
+        assert!(!engine.auto.on, "{stop:?} stops auto");
+        steps(&mut engine);
+        assert!(engine.message_window.shown(), "{stop:?} shows the page");
+        assert_eq!(entries(&engine).len(), filed, "{stop:?} turns no page");
+    }
+}
+
 /// Config's `EnableShowAnimation` off: the window's hide and its next show land at once, as under skip (`0x661df0`);
 /// on, each fades. Each fade reads the item as it starts, so a change made mid-scene holds from the next one.
 #[test]

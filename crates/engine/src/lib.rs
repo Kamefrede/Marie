@@ -2674,7 +2674,7 @@ impl<'a> Engine<'a> {
             return Ok(());
         }
         if input == Input::Cancel && self.auto.on {
-            self.auto.on = false;
+            self.switch_auto(false);
             self.play(Audio::System(SystemSe::Check), sink);
             return Ok(());
         }
@@ -2717,7 +2717,7 @@ impl<'a> Engine<'a> {
     /// was one.
     fn command_input(&mut self, input: Input, sink: &mut impl Sink) -> bool {
         if input == Input::Auto {
-            self.auto.on = !self.auto.on;
+            self.switch_auto(!self.auto.on);
             if self.auto.on {
                 self.advance();
             }
@@ -2872,7 +2872,7 @@ impl<'a> Engine<'a> {
             return;
         }
         self.touch_down = Some(Touch::Held);
-        self.auto.on = !self.auto.on;
+        self.switch_auto(!self.auto.on);
         if self.auto.on {
             self.advance();
         }
@@ -4279,7 +4279,7 @@ impl<'a> Engine<'a> {
             command,
             menu::Command::Save | menu::Command::Load | menu::Command::Config
         ) {
-            self.auto.on = false;
+            self.switch_auto(false);
         }
         match command {
             menu::Command::Title => {
@@ -4327,7 +4327,7 @@ impl<'a> Engine<'a> {
                 }
             }
             menu::Command::Auto => {
-                self.auto.on = true;
+                self.switch_auto(true);
                 self.advance();
             }
         }
@@ -5322,6 +5322,16 @@ impl<'a> Engine<'a> {
                     config::character(&self.run.characters, name),
                 )
             })
+    }
+
+    /// Switches auto as the PC does (`0x61e0b0` on, `0x61e100` off): each asks again whether the window shows
+    /// (`0x662600`), so a voiced page auto left without its text shows it when auto stops.
+    fn switch_auto(&mut self, on: bool) {
+        self.auto.on = on;
+        if !self.window.hidden && !self.reader_hidden {
+            self.message_window
+                .show(!self.voice_only(), frame_time(self.frame), self.skip.on);
+        }
     }
 
     /// `_ms_out` at `time`: the next segment, up to the next click pause or the page's end, starts its reveal once
