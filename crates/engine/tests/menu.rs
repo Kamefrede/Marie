@@ -2306,7 +2306,7 @@ fn the_auto_key_over_a_film_leaves_auto_off() {
     }
 }
 
-/// Message 7's page, the story film, then message 8's page.
+/// Message 7's page, the story film, then message 8's page and 9's.
 fn page_film_page() -> Exec {
     Script::new().page(7).film("film").page(8).page(9).build()
 }
@@ -2332,17 +2332,25 @@ fn before_the_film<'a>(exec: &'a Exec, pad: engine::Pad, mark: u32, mode: &str) 
     engine
 }
 
+/// Steps until the story film plays: the message window the page showed fades out first.
+fn until_the_film(engine: &mut Engine<'_>) {
+    while !engine.runs_by_itself() {
+        assert!(engine.frame < 60, "the film never starts");
+        steps(engine, 1);
+    }
+}
+
 /// The page after a story film decides for the PC's skip, not the page before it: read in an earlier play, or with
 /// Config's skip set to all, the film ends at once and the skip goes on; unread, the film plays to its end and that page
 /// waits (film-keys: `menu-read2`, `f8-read`, `ctrl-read`, `on-read`; `menu-all`, `f8-all`, `ctrl-all`, `on-all`;
-/// `f8-41`, `on-41`).
+/// `f8-41`, `on-41`). The skip then stops at the first page that may not be passed.
 #[test]
 fn skip_ends_a_film_only_when_the_page_after_it_may_be_passed() {
     let exec = page_film_page();
-    for (mark, mode, passes) in [
-        (8, "readonly", true),
-        (7, "all", true),
-        (7, "readonly", false),
+    for (mark, mode, passes, stops_at) in [
+        (8, "readonly", true, Some(9)),
+        (7, "all", true, None),
+        (7, "readonly", false, Some(8)),
     ] {
         for start in ["running", "menu", "right", "ctrl"] {
             let pad = if start == "ctrl" {
@@ -2353,10 +2361,11 @@ fn skip_ends_a_film_only_when_the_page_after_it_may_be_passed() {
             let mut engine = before_the_film(&exec, pad, mark, mode);
             if start == "running" {
                 engine.skip.on = true;
+                steps(&mut engine, 5);
             } else {
                 input(&mut engine, Input::Confirm);
+                until_the_film(&mut engine);
             }
-            steps(&mut engine, 5);
             match start {
                 "menu" => {
                     input(&mut engine, Input::Menu);
@@ -2375,9 +2384,9 @@ fn skip_ends_a_film_only_when_the_page_after_it_may_be_passed() {
             let films_on = engine.page.is_empty() && engine.end.is_none();
             assert_eq!(films_on, !passes, "{case}: the film plays");
             steps(&mut engine, 120);
-            assert_eq!(engine.end.is_some(), passes, "{case}: the skip went on");
-            if !passes {
-                assert_eq!(engine.page, [8], "{case}: the unread page waits");
+            assert_eq!(engine.end.is_none(), stops_at.is_some(), "{case}");
+            if let Some(unread) = stops_at {
+                assert_eq!(engine.page, [unread], "{case}: the unread page waits");
                 assert!(!engine.skip.on, "{case}");
             }
         }

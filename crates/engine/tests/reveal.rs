@@ -411,7 +411,7 @@ fn second_segment_after_a_press_in_a_wait(read: bool, skip_mode: &str, press: In
         first.run.mode = Mode::Play;
         first.load_system(&mut store).unwrap();
         for frame in 0..300 {
-            if first.read_mark().is_some() {
+            if first.end.is_some() {
                 break;
             }
             if frame % 10 == 0 {
@@ -419,10 +419,7 @@ fn second_segment_after_a_press_in_a_wait(read: bool, skip_mode: &str, press: In
             }
             first.step(&mut Ignore, &mut NoPictures).unwrap();
         }
-        assert!(
-            first.read_mark().is_some(),
-            "the first pass marks its text read"
-        );
+        assert!(first.end.is_some(), "the first pass reads the page whole");
         first.store_system(&mut store).unwrap();
     }
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
@@ -432,6 +429,7 @@ fn second_segment_after_a_press_in_a_wait(read: bool, skip_mode: &str, press: In
     for _ in 0..20 {
         engine.step(&mut Ignore, &mut NoPictures).unwrap();
     }
+    assert_eq!(engine.read_mark(), read.then_some(0));
     engine.input(Input::Confirm, &mut Ignore).unwrap();
     for _ in 0..5 {
         engine.step(&mut Ignore, &mut NoPictures).unwrap();

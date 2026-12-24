@@ -257,7 +257,7 @@ fn exec_typed() -> Exec {
 }
 
 /// Skip turns a typed page once its page wait comes and normal skip's 41.6 ms are due: the second page turns two frames
-/// after the first, not held a frame more to show whole first.
+/// after the first, not held a frame more to show whole first, and the third at 83.2 ms, one frame on.
 #[test]
 fn skip_turns_a_typed_page_a_frame() {
     let exec = exec_typed();
@@ -274,11 +274,11 @@ fn skip_turns_a_typed_page_a_frame() {
         let shown = engine.page.clone();
         steps(&mut engine, 1);
         if engine.page != shown {
-            turns.push(frame);
+            turns.push((frame, shown));
         }
     }
-    assert_eq!(turns, [0, 2, 3], "a page each 41.6 ms");
-    assert_eq!(engine.page, [9]);
+    let each_41_6_ms = [(0, vec![7]), (2, vec![8]), (3, vec![9])];
+    assert_eq!(turns, each_41_6_ms);
 }
 
 /// Pages 7, 8 and 9, the first with tags `tags` after it.
