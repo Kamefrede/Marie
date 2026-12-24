@@ -332,3 +332,96 @@ fn the_jump_to_the_next_choice_asks_only_for_the_pictures_it_ends_on() {
     );
     assert!(slow.asked.len() <= 5, "{:?}", slow.asked);
 }
+
+/// What a frame shows: the story's textures and the page's messages.
+type Drawn = (BTreeSet<u32>, Vec<u32>);
+
+fn drawn(engine: &Engine<'_>) -> Drawn {
+    let tiles = engine.scene.layers.iter().flat_map(Layer::tiles);
+    (
+        tiles.map(|tile| tile.texture.0).collect(),
+        engine.shown().messages,
+    )
+}
+
+/// Every page as it stands whole, read through with instant loads.
+fn whole_pages(exec: &Exec) -> Vec<Drawn> {
+    let mut engine = boot(exec, &mut saves::slot::Memory::default());
+    let mut pictures = Slow::new(0);
+    let mut pages: Vec<Drawn> = Vec::new();
+    for _ in 0..4000 {
+        engine.step(&mut Ignore, &mut pictures).unwrap();
+        let (tiles, messages) = drawn(&engine);
+        if !messages.is_empty() && engine.reveal().progress >= 1.0 {
+            if pages.last().is_none_or(|(_, last)| *last != messages) {
+                pages.push((tiles, messages));
+            }
+            engine.input(Input::Confirm, &mut Ignore).unwrap();
+        }
+        if engine.choice().is_some() {
+            break;
+        }
+    }
+    assert_eq!(pages.len(), PAGES as usize);
+    pages
+}
+
+/// A high skip over pages read up to `read`, its button let go after `held` frames: the page the script stands on and
+/// what shows, each frame.
+fn fly(exec: &Exec, read: u32, held: usize, delay: usize) -> Vec<(Option<u32>, Drawn)> {
+    let mut store = saves::slot::Memory::default();
+    let system = saves::system::System {
+        read: vec![("main".to_owned(), read)],
+        ..Default::default()
+    };
+    saves::system::store(&mut store, &system).unwrap();
+    let mut engine = boot(exec, &mut store);
+    engine.set_config("SkipMode", "read".to_owned());
+    engine.set_config("SkipSpeedHigh", "TRUE".to_owned());
+    let mut pictures = Slow::new(delay);
+    let mut frames = Vec::new();
+    for frame in 0..80 {
+        // The first page stands whole before the skip starts.
+        engine.skip.held = (30..30 + held).contains(&frame);
+        pictures.frame = frame;
+        engine.step(&mut Ignore, &mut pictures).unwrap();
+        frames.push((engine.page.last().copied(), drawn(&engine)));
+    }
+    frames
+}
+
+#[test]
+fn a_high_skip_runs_as_fast_with_slow_pictures_and_stops_on_a_whole_page() {
+    let exec = exec();
+    let pages = whole_pages(&exec);
+    let stop = 17;
+    let instant = fly(&exec, stop - 1, 50, 0);
+    let slow = fly(&exec, stop - 1, 50, 6);
+    // Up to the frame the stopping page's own pictures hold its message.
+    let stops = instant.iter().position(|(page, _)| *page == Some(stop));
+    let stops = stops.expect("the instant skip stops");
+    let messages = |frames: &[(Option<u32>, Drawn)]| -> Vec<Option<u32>> {
+        frames[30..stops].iter().map(|(page, _)| *page).collect()
+    };
+    assert_eq!(messages(&slow), messages(&instant));
+    for (frame, (_, shows)) in slow.iter().enumerate().skip(30) {
+        assert!(pages.contains(shows), "frame {frame} shows {shows:?}");
+    }
+    assert_eq!(slow.last().unwrap().1, pages[stop as usize]);
+    let whole = slow
+        .iter()
+        .position(|(_, shows)| *shows == pages[stop as usize]);
+    assert!(whole.unwrap() <= stops + 14, "{whole:?} after {stops}");
+}
+
+#[test]
+fn a_high_skip_let_go_shows_the_page_it_stands_on_whole() {
+    let exec = exec();
+    let pages = whole_pages(&exec);
+    let slow = fly(&exec, PAGES, 2, 6);
+    for (frame, (_, shows)) in slow.iter().enumerate().skip(30) {
+        assert!(pages.contains(shows), "frame {frame} shows {shows:?}");
+    }
+    let (page, shows) = slow.last().unwrap();
+    assert_eq!(*shows, pages[page.unwrap() as usize]);
+}

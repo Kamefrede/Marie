@@ -3315,6 +3315,7 @@ impl<'a> Engine<'a> {
         self.turn_auto(time);
         self.skip_read(time, sink);
         self.play_due_sounds(time, sink);
+        self.freeze();
         let mut lap = started;
         let mut look_ahead = false;
         for page in 1..=SKIP_HIGH_PAGES {
@@ -3329,8 +3330,13 @@ impl<'a> Engine<'a> {
             self.times.apply_us += micros(applied - ran);
             // A page's next screen runs no script, so the page's own lookahead stays due.
             look_ahead &= self.stopped.is_none();
+            let stops = self
+                .stopped
+                .as_ref()
+                .is_some_and(|stop| self.stops_for_passed(stop));
             if self.held.is_empty()
                 && time >= self.hidden_at
+                && !stops
                 && let Some(stop) = self.stopped.take()
             {
                 self.settle(&stop)?;
@@ -3355,8 +3361,11 @@ impl<'a> Engine<'a> {
             lap = Instant::now();
         }
         self.fetch_passed(time, pictures);
-        // A high skip's passed pages never show, so only the page the frame ends on looks ahead.
-        if look_ahead {
+        self.thaw();
+        // A high skip runs past the pages ahead before their pictures load, so only the page it stops on looks ahead.
+        self.passing.ahead_due |= look_ahead;
+        if self.passing.ahead_due && !self.flies() && self.passing.frozen.is_none() {
+            self.passing.ahead_due = false;
             let ahead = Instant::now();
             self.look_ahead_now(pictures);
             self.times.ahead_us += micros(ahead.elapsed());
@@ -3367,6 +3376,8 @@ impl<'a> Engine<'a> {
         self.start_dialog_sweep(time, sink, pictures);
         self.scene.layers = if self.story_covered() {
             Vec::new()
+        } else if let Some(frozen) = &self.passing.frozen {
+            frozen.layers.clone()
         } else {
             self.stage_layers(time)
         };
@@ -3375,6 +3386,9 @@ impl<'a> Engine<'a> {
         self.scene.layers.push(text_layer(Content::Window));
         let (prev, prevprev) = passes_before(time);
         self.draw_window(prev, prevprev, pictures);
+        if let Some(frozen) = self.drawn_frozen() {
+            self.scene.window = frozen.window.clone();
+        }
         let held = self
             .config
             .as_mut()
@@ -3389,7 +3403,11 @@ impl<'a> Engine<'a> {
         self.arrivals(time, sink);
         self.prepare(time, pictures);
         self.times.dialogs_us = micros(dialogs.elapsed());
-        self.scene.effect = self.effect_at(time, prevprev);
+        self.scene.effect = if self.passing.frozen.is_some() {
+            None
+        } else {
+            self.effect_at(time, prevprev)
+        };
         let (list, marks) = self.scene.marked_frame(time);
         self.marks = marks;
         self.times.draw_us = micros(drawing.elapsed());
@@ -3428,6 +3446,7 @@ impl<'a> Engine<'a> {
             || self.menu.is_some()
             || self.config.is_some()
             || self.backlog_open()
+            || self.page_comes()
             || self.reader_wait == ReaderWait::Advance;
         if self.end.is_none() && self.stopped.is_none() && self.restoring == 0 && !waiting && due {
             self.resume_at = None;
@@ -4097,6 +4116,7 @@ impl<'a> Engine<'a> {
             && self.title.is_none()
             && self.logo.is_none()
             && self.restoring == 0
+            && !self.page_comes()
             && !self.natives.menu_disabled
     }
 
@@ -4897,7 +4917,7 @@ impl<'a> Engine<'a> {
     /// ends. Once the segment shows whole, it resumes play mode's key wait. Returns whether
     /// it did either: between segments it does nothing.
     fn advance(&mut self) -> bool {
-        if self.restoring > 0 {
+        if self.restoring > 0 || self.page_comes() {
             return true;
         }
         let time = frame_time(self.frame);
@@ -4982,6 +5002,9 @@ impl<'a> Engine<'a> {
     /// window.
     #[must_use]
     pub fn reveal_at(&self, time: Micros) -> scene::text::Reveal {
+        if let Some(frozen) = self.drawn_frozen() {
+            return frozen.reveal;
+        }
         if self.window.hidden && self.text_alpha() <= 0.0 {
             return scene::text::Reveal {
                 from: 0,
@@ -5116,6 +5139,9 @@ impl<'a> Engine<'a> {
     /// before, under `EnableReadColor` (`0x65fc60`, asked at each `_ms_out` and as Config closes).
     #[must_use]
     pub fn text_colour(&self) -> [f32; 3] {
+        if let Some(frozen) = self.drawn_frozen() {
+            return frozen.colour;
+        }
         if self.shown_as == Segment::Read && config::flag(&self.run.system, "EnableReadColor") {
             config::READ_COLOUR
         } else {
@@ -5201,6 +5227,9 @@ impl<'a> Engine<'a> {
     /// The page as the window lays it out, for [`scene::page::Story`].
     #[must_use]
     pub fn shown(&self) -> scene::page::Shown {
+        if let Some(frozen) = self.drawn_frozen() {
+            return frozen.page.clone();
+        }
         message_window::shown(
             &self.page,
             &self.window,
@@ -5213,6 +5242,9 @@ impl<'a> Engine<'a> {
     /// The letters of the page's screen on show, by [`scene::story::Page`]'s count: none without [`Run::fonts`].
     #[must_use]
     pub fn screen(&self) -> Option<std::ops::Range<usize>> {
+        if let Some(frozen) = self.drawn_frozen() {
+            return frozen.screen.clone();
+        }
         self.screens.at(self.reveal_to)
     }
 
@@ -5285,6 +5317,9 @@ impl<'a> Engine<'a> {
     /// frame on: 57 of 58 appearances and every drop in the run).
     #[must_use]
     pub fn name(&self) -> Option<&str> {
+        if let Some(frozen) = self.drawn_frozen() {
+            return frozen.name.as_deref();
+        }
         let framed = self.text_boxes().name.is_some();
         self.speaker.as_deref().filter(|_| framed)
     }
@@ -5292,6 +5327,9 @@ impl<'a> Engine<'a> {
     /// Where the window's frame lays out the page and the speaker name plate.
     #[must_use]
     pub fn text_boxes(&self) -> scene::text::Boxes {
+        if let Some(frozen) = self.drawn_frozen() {
+            return frozen.boxes;
+        }
         self.message_window.boxes(&self.window)
     }
 
@@ -5309,6 +5347,9 @@ impl<'a> Engine<'a> {
     pub fn text_alpha_at(&self, prev: Micros, prevprev: Micros) -> f32 {
         if self.story_covered() && !matches!(self.dialog_sweep, Some(Sweep::Running { .. })) {
             return 0.0;
+        }
+        if let Some(frozen) = self.drawn_frozen() {
+            return frozen.alpha;
         }
         self.message_window.text_alpha(prev, prevprev)
     }
@@ -5608,6 +5649,9 @@ impl<'a> Engine<'a> {
         if let Some(overlap) = &self.scene.overlap {
             nested_textures(&overlap.old, &mut old);
             nested_textures(overlap.window.iter().flatten(), &mut old);
+        }
+        if let Some(frozen) = &self.passing.frozen {
+            nested_textures(frozen.layers.iter().chain(&frozen.window), &mut old);
         }
         let page = self
             .message_window
@@ -5954,12 +5998,16 @@ impl<'a> Engine<'a> {
                 .layers
                 .splice(from..from + count, file.layers_at(time));
         }
-        if !self.story_covered() {
+        if !self.story_covered() && self.passing.frozen.is_none() {
             scene
                 .layers
                 .splice(..self.parts.staged, self.stage_layers(time));
         }
         scene.effect = self.effect_at(time, prevprev);
+        if let Some(frozen) = self.drawn_frozen() {
+            scene.window.clone_from(&frozen.window);
+            scene.effect = None;
+        }
         scene
     }
 
@@ -6896,7 +6944,8 @@ impl<'a> Engine<'a> {
         // The PC asks to jump through a modal box (`0x6217a0`): the script stands until the answer (reader-8 run 2: no
         // page message in the 115 s the box stood).
         while !(self.yes_no.is_some() && self.asking == Ask::NextChoice)
-            && (self.pass_picture(time, sink) || self.apply_one(time, sink, pictures))
+            && (self.pass_picture(time, sink)
+                || !self.waits_for_passed() && self.apply_one(time, sink, pictures))
         {}
     }
 
