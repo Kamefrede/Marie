@@ -239,7 +239,11 @@ impl Pictures for Measure<'_> {
         }
         let size = self.size(&path, Kind::Png).map_err(MaskError::Failed)?;
         let texture = self.texture(&format!("mask:{path}"), size.map(|extent| extent + 1));
-        Ok(Some(scene::Mask { texture, size }))
+        Ok(Some(scene::Mask {
+            texture,
+            size,
+            aspect: format::tf::Aspect::Wide,
+        }))
     }
 
     fn chara(
@@ -277,6 +281,7 @@ impl Pictures for Measure<'_> {
         }
         let framing = picture::framing(
             &path,
+            format::tf::Aspect::Wide,
             |path| self.archives.exists(path),
             |path| self.archives.read(path),
         )?;
