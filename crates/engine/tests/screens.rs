@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use engine::voice_pauses::{self, VoicePauses};
 use engine::{Audio, Engine, Input, MaskError, Mode, Pictures, VoiceClock};
 use format::exec::{Exec, Function, Label};
 use gfx::TextureId;
@@ -42,7 +43,8 @@ fn send(code: &mut Vec<u8>, args: &[u32]) {
 }
 
 /// `main` shows each of `pages`: its message, an `_ms_out` and a page wait a segment, then `_ms_clear`. In a page's text `|`
-/// is a click pause and `~` starts [`VOICE`], which the script plays before the page's first `_ms_out`.
+/// is a click pause and `~` starts [`VOICE`], which the script plays before the page's
+/// first `_ms_out`.
 fn exec(pages: &[String]) -> Exec {
     let mut code = Vec::new();
     let mut messages = Vec::new();
@@ -66,7 +68,7 @@ fn exec(pages: &[String]) -> Exec {
         message_index.push(start..u32::try_from(messages.len()).unwrap());
 
         send(&mut code, &[0, 224, 0, page]);
-        if text.contains('~') {
+        for _ in text.matches('~') {
             send(&mut code, &[0, 142, 0, vm::DATA_BASE]);
         }
         for _ in 0..=text.matches('|').count() {
@@ -319,7 +321,7 @@ fn auto_with_no_voice_gives_each_screen_its_own_letters_time() {
 }
 
 /// Auto at the first screen's cut under a voice of 10 s, whose clock the test sets.
-fn auto_under_a_voice(text: String, played: [u64; 2]) {
+fn auto_under_a_voice(text: String, pause: Option<u32>, played: [u64; 2]) {
     let exec = exec(&[text, "Short.".to_owned()]);
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
     engine.run.mode = Mode::Play;
@@ -329,6 +331,9 @@ fn auto_under_a_voice(text: String, played: [u64; 2]) {
     engine.sounding.voice_clock = Some(ten_seconds(0));
     whole(&mut engine);
     let cut = screen(&engine).1;
+    if let Some(ms) = pause {
+        engine.run.voice_pauses.insert(0, cut, ms);
+    }
     let [before, after] = played;
     engine.sounding.voice_clock = Some(ten_seconds(before));
     steps(&mut engine, 300);
@@ -362,13 +367,63 @@ fn auto_leaves_a_screen_once_the_voice_has_played_its_share() {
     let probe = exec(std::slice::from_ref(&text));
     let sentences = u64::try_from(screen(&boot(&probe)).1 / SENTENCE.len()).unwrap();
     let share = 10_000 * sentences / 14;
-    auto_under_a_voice(format!("~{text}"), [share - 20, share + 20]);
+    auto_under_a_voice(format!("~{text}"), None, [share - 20, share + 20]);
     // A voice that starts two sentences in covers the 12 after them.
     let share = 10_000 * (sentences - 2) / 12;
     auto_under_a_voice(
         format!("{}~{}", SENTENCE.repeat(2), SENTENCE.repeat(12)),
+        None,
         [share - 20, share + 20],
     );
+}
+
+#[test]
+fn auto_leaves_a_screen_in_the_pause_the_install_found_on_a_page_of_one_voice() {
+    let text = SENTENCE.repeat(14);
+    auto_under_a_voice(format!("~{text}"), Some(1_234), [1_233, 1_234]);
+    // Two voices, the second two sentences in: its share, whatever the table says.
+    let text = format!("~{}~{}", SENTENCE.repeat(2), SENTENCE.repeat(12));
+    let probe = exec(std::slice::from_ref(&text));
+    let sentences = u64::try_from(screen(&boot(&probe)).1 / SENTENCE.len()).unwrap();
+    let share = 10_000 * (sentences - 2) / 12;
+    auto_under_a_voice(text, Some(1_234), [share - 20, share + 20]);
+}
+
+/// The install lists the cuts by the records the engine asks for.
+#[test]
+fn the_cuts_listed_are_those_the_engine_makes_in_a_page_of_one_voice() {
+    let cuts = |text: String| {
+        let exec = exec(&[text]);
+        let style = scene::story::Style::new(None);
+        let cuts = voice_pauses::cuts(&exec, &mut fonts(), &[0], scene::story::SHORT, style);
+        let shown = screen(&boot(&exec)).1;
+        (cuts, shown)
+    };
+    let (found, shown) = cuts(format!("~{}", SENTENCE.repeat(14)));
+    assert_eq!(found[0].record, shown);
+    let sentences = f32::from(u8::try_from(shown / SENTENCE.len()).unwrap());
+    assert!((found[0].share - sentences / 14.0).abs() < 0.01);
+    let half = SENTENCE.repeat(6);
+    assert_eq!(cuts(format!("~{half}|{half}")).0, [], "a click pause's cut");
+    assert_eq!(cuts(format!("~{half}~{half}")).0, [], "two voices");
+}
+
+#[test]
+fn a_table_of_pauses_reads_back_only_with_its_script_and_version() {
+    let script = exec(&["One.".to_owned(), "Two.".to_owned()]);
+    let mut table = VoicePauses::default();
+    table.insert(1, 300, 4_567);
+    table.insert(1, 600, 9_000);
+    let mut bytes = table.to_bytes(&script);
+    let read = VoicePauses::from_bytes(&bytes, &script).unwrap();
+    assert_eq!(read, table);
+    assert_eq!(read.leaves_ms(1, 300), Some(4_567));
+    assert_eq!(read.leaves_ms(1, 301), None, "another cut");
+    let other = exec(&["One.".to_owned(), "Too.".to_owned()]);
+    assert_eq!(VoicePauses::from_bytes(&bytes, &other), None);
+    assert_eq!(VoicePauses::from_bytes(&bytes[..20], &script), None);
+    bytes[7] += 1;
+    assert_eq!(VoicePauses::from_bytes(&bytes, &script), None);
 }
 
 #[test]

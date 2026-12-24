@@ -3,8 +3,11 @@
 
 use std::ops::Range;
 
-use scene::story::{Column, Fonts, Page, Style};
+use format::exec::Exec;
+use scene::story::{self, Column, Fonts, Page, Style};
 use scene::text::Item;
+
+use crate::voice_pauses;
 
 /// What a split was made for: the messages on the page, their box and their size.
 pub type For = (usize, Column, Style);
@@ -22,12 +25,27 @@ struct Screen {
     letters: Range<usize>,
     /// The page's records up to the screen's end: its letters and their readings.
     end: usize,
+    /// Whether it ends inside a segment, not at a click pause or the page's end.
+    in_segment: bool,
 }
 
 impl Screens {
-    /// Splits the page of `items`, whose voices start at the items `voices`.
-    pub fn split(fonts: &mut Fonts, made_for: For, items: &[Item], voices: &[usize]) -> Self {
-        let (_, column, style) = made_for;
+    /// Splits the page of `messages`.
+    pub fn split(
+        fonts: &mut Fonts,
+        exec: &Exec,
+        messages: &[u32],
+        column: Column,
+        style: Style,
+    ) -> Self {
+        let mut items = Vec::new();
+        let mut voices = Vec::new();
+        for &index in messages {
+            let units = exec.message_utf16(index).unwrap_or_default();
+            let (message, starts) = scene::text::voiced_items(&units);
+            voices.extend(starts.into_iter().map(|start| items.len() + start));
+            items.extend(message);
+        }
         let mut letters = 0;
         let mut records = 0;
         let mut voice_letters = Vec::new();
@@ -47,15 +65,16 @@ impl Screens {
         }
         before.push(records);
         let screens = fonts
-            .split(&Page::new(items), column, style)
+            .split(&Page::new(&items), column, style)
             .into_iter()
             .map(|screen| Screen {
                 end: before[screen.letters.end],
+                in_segment: screen.cut.is_some_and(|cut| cut != story::Cut::Pause),
                 letters: screen.letters,
             })
             .collect();
         Self {
-            made_for: Some(made_for),
+            made_for: Some((messages.len(), column, style)),
             all: screens,
             voices: voice_letters,
         }
@@ -101,5 +120,22 @@ impl Screens {
         )]
         let share = (shown.min(end) - from) as f32 / (end - from) as f32;
         Some(share)
+    }
+
+    /// The cuts inside a segment that fall in the page's voice, none on a page of several.
+    pub fn voice_cuts(&self) -> Vec<voice_pauses::Cut> {
+        if self.voices.len() > 1 {
+            return Vec::new();
+        }
+        self.all
+            .iter()
+            .filter(|screen| screen.in_segment)
+            .filter_map(|screen| {
+                Some(voice_pauses::Cut {
+                    record: screen.end,
+                    share: self.voice_share(0, screen.end)?,
+                })
+            })
+            .collect()
     }
 }

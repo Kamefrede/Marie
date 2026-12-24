@@ -24,6 +24,7 @@ mod screens;
 pub mod story_screen;
 pub mod title_screen;
 pub mod translation;
+pub mod voice_pauses;
 pub mod yes_no;
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
@@ -1374,6 +1375,8 @@ pub struct Run {
     /// The story text's fonts, set by a platform that draws the page with them: a page too long for its frame's box
     /// then shows a screen at a time. Without them every page is one screen.
     pub fonts: Option<scene::story::Fonts>,
+    /// Where auto leaves a screen under its voice, from the install: empty without it.
+    pub voice_pauses: voice_pauses::VoicePauses,
 }
 
 /// What the mixer reports of its channels, for the next step.
@@ -3765,10 +3768,16 @@ impl<'a> Engine<'a> {
         }
     }
 
-    /// The ms into the page's voice, `length_ms` long, at which the voice has read the shown screen out: its share of the
-    /// voice's letters. None when the screen shows none of them.
+    /// The ms into the page's voice, `length_ms` long, at which the voice has read the shown screen out: the pause the
+    /// install found there on a page of one voice, else the screen's share of the voice's letters. None when the screen
+    /// shows none of them.
     fn screen_leaves_ms(&self, length_ms: u64) -> Option<u64> {
         let voice = self.run.backlog.page_voices().len().checked_sub(1)?;
+        if let (0, &[message]) = (voice, self.page.as_slice())
+            && let Some(ms) = self.run.voice_pauses.leaves_ms(message, self.reveal_to)
+        {
+            return Some(ms.into());
+        }
         let share = self.screens.voice_share(voice, self.reveal_to)?;
         #[expect(
             clippy::cast_precision_loss,
@@ -5147,15 +5156,8 @@ impl<'a> Engine<'a> {
         if self.screens.is_for(made_for) {
             return;
         }
-        let mut page = Vec::new();
-        let mut voices = Vec::new();
-        for &index in &self.page {
-            let units = self.exec.message_utf16(index).unwrap_or_default();
-            let (items, starts) = scene::text::voiced_items(&units);
-            voices.extend(starts.into_iter().map(|start| page.len() + start));
-            page.extend(items);
-        }
-        self.screens = screens::Screens::split(fonts, made_for, &page, &voices);
+        let (_, column, style) = made_for;
+        self.screens = screens::Screens::split(fonts, self.exec, &self.page, column, style);
     }
 
     /// The page as the window lays it out, for [`scene::page::Story`].
