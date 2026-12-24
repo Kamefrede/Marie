@@ -27,7 +27,7 @@ const NAME: usize = 0x16;
 
 /// What `game.dat` holds of an archive file: all of it, its name alone, or nothing.
 ///
-/// `install/` replaces two kinds: each DZI's tiles (under a `tex/` folder, read through its pack) and each `WebM` (its
+/// The converted files replace two kinds: each DZI's tiles (under a `tex/` folder, read through its pack) and each `WebM` (its
 /// MP4 or frames file). A `WebM` keeps a zero-byte entry: `res::picture::find` tells a movie by its name in the index.
 ///
 /// A DZI's full-size tiles stay whole (`tex/<picture>/0/<NN>`): the Vita decodes the exact texels from them in the

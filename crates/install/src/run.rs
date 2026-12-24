@@ -8,7 +8,7 @@ use res::{Storage, Vfs};
 
 use crate::game::Layout;
 use crate::movie::{self, Encoder};
-use crate::{INSTALL, Job, Progress, Summary};
+use crate::{Job, Progress, Summary};
 
 /// The parts of a run, in order, for the caller to name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,6 +81,7 @@ pub fn open(
     let game = Layout::of(vfs.index().iter(), own)?;
     let mut jobs = crate::jobs(&vfs, stride, pictures)?;
     jobs.extend(crate::blur::blurred_jobs(&vfs, pictures)?);
+    crate::check_depth(&jobs)?;
     let movies = movie::movie_paths(&vfs, pictures)?;
     Ok(Install {
         vfs,
@@ -96,7 +97,6 @@ impl<S: Storage + Sync> Install<S> {
     /// # Errors
     /// When a DZI cannot be read or parsed.
     pub fn left(&self, folder: &Path) -> Result<Left, String> {
-        let out = folder.join(INSTALL);
         let game = if self.game.is_written(folder) {
             0
         } else {
@@ -104,12 +104,12 @@ impl<S: Storage + Sync> Install<S> {
         };
         Ok(Left {
             game,
-            pictures: crate::estimate(&self.vfs, &self.pictures, &[], &out)?,
-            movies: crate::estimate(&self.vfs, &[], &self.movies, &out)?,
+            pictures: crate::estimate(&self.vfs, &self.pictures, &[], folder)?,
+            movies: crate::estimate(&self.vfs, &[], &self.movies, folder)?,
         })
     }
 
-    /// Writes into `folder` what the Vita reads: `game.dat`, the packs and movies under `install/` and, last, the
+    /// Writes into `folder` what the Vita reads: `game.dat`, the packs and movies under `data/` and, last, the
     /// manifest. The disk is checked for room first. What a stopped run finished is kept.
     ///
     /// # Errors
@@ -121,7 +121,6 @@ impl<S: Storage + Sync> Install<S> {
         threads: usize,
         progress: impl Fn(Step, Progress) + Sync,
     ) -> Result<Written, String> {
-        let out = folder.join(INSTALL);
         fs::create_dir_all(folder).map_err(|error| crate::io_error(folder, &error))?;
         crate::begin(folder)?;
         let left = self.left(folder)?.total();
@@ -129,7 +128,7 @@ impl<S: Storage + Sync> Install<S> {
         let game = self
             .game
             .write(&self.vfs, folder, |now| progress(Step::Game, now))?;
-        let pictures = crate::convert(&self.vfs, &self.pictures, &out, threads, |now| {
+        let pictures = crate::convert(&self.vfs, &self.pictures, folder, threads, |now| {
             progress(Step::Pictures, now);
         });
         if let Some(first) = pictures.failed.first() {
@@ -138,7 +137,7 @@ impl<S: Storage + Sync> Install<S> {
                 pictures.failed.len()
             ));
         }
-        let movies = movie::movies(encoder, &self.vfs, &self.movies, &out, |now| {
+        let movies = movie::movies(encoder, &self.vfs, &self.movies, folder, |now| {
             progress(Step::Movies, now);
         })?;
         crate::write_manifest(&self.pictures, &self.movies, folder, |now| {

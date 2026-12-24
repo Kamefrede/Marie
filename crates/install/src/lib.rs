@@ -1,5 +1,5 @@
 //! The PC-side install step: reads the player's Dies irae archives and writes the folder the player copies to the
-//! Vita: [`game::GAME`], the one archive the Vita reads, and under [`INSTALL`] the picture packs (`format::pack`), one per DZI from its level 0 (each tile carries its own second level; no draw reads the
+//! Vita: [`game::GAME`], the one archive the Vita reads, and, beside it by archive path, the picture packs (`format::pack`), one per DZI from its level 0 (each tile carries its own second level; no draw reads the
 //! DZI's smaller levels) and one per blurred picture ([`blur`]), the movies ([`movie`]), and last a manifest of every
 //! file written, with its SHA-256 and size.
 //!
@@ -34,8 +34,24 @@ use codec::tiles::{self, Level};
 
 pub const MANIFEST: &str = "manifest.sha256";
 
-/// The folder, beside [`game::GAME`], that holds the packs and movies.
-pub const INSTALL: &str = "install";
+/// The most names the Vita takes in a path after its device, and those of `ux0:data/marie/dies-irae` among them.
+const VITA_NAMES: usize = 10;
+const FOLDER_NAMES: usize = 3;
+
+/// Refuses a pack whose path the Vita could not open.
+fn check_depth(jobs: &[Job]) -> Result<(), String> {
+    let deepest = jobs
+        .iter()
+        .map(|job| job.pack_path(Path::new("")))
+        .max_by_key(|path| path.components().count());
+    match deepest {
+        Some(path) if FOLDER_NAMES + path.components().count() > VITA_NAMES => Err(format!(
+            "{} lies too many folders deep for the Vita.",
+            path.display()
+        )),
+        _ => Ok(()),
+    }
+}
 
 pub(crate) struct Files(pub(crate) Vec<File>);
 
@@ -643,8 +659,8 @@ fn size_and_path(line: &str) -> Option<(u64, &str)> {
 
 /// Writes `folder`'s manifest, for a run in which nothing failed: a line per file the Vita opens in it.
 ///
-/// Each line is `<sha256>  <bytes>  <path>`, sorted by path, `/`-separated, from `folder`: [`game::GAME`], and under
-/// [`INSTALL`] each job's pack and each movie's MP4, frames file and sound (whichever its conversion wrote). It is
+/// Each line is `<sha256>  <bytes>  <path>`, sorted by path, `/`-separated, from `folder`: [`game::GAME`], and
+/// each job's pack and each movie's MP4, frames file and sound (whichever its conversion wrote). It is
 /// written under a temporary name and renamed, so it is whole or absent.
 ///
 /// # Errors
@@ -655,10 +671,9 @@ pub fn write_manifest(
     folder: &Path,
     progress: impl Fn(Progress),
 ) -> Result<(), String> {
-    let install = folder.join(INSTALL);
-    let packs = jobs.iter().map(|job| job.pack_path(&install));
+    let packs = jobs.iter().map(|job| job.pack_path(folder));
     let movie_files = movies.iter().flat_map(|path| {
-        ["mp4", "frames", "ogg"].map(|extension| install.join(path).with_extension(extension))
+        ["mp4", "frames", "ogg"].map(|extension| folder.join(path).with_extension(extension))
     });
     let paths: Vec<PathBuf> = std::iter::once(folder.join(game::GAME))
         .chain(packs)
@@ -908,6 +923,18 @@ mod tests {
         std::fs::remove_dir_all(&out).unwrap();
     }
 
+    /// The Vita refuses a path of more than ten names: `ux0:data/marie/dies-irae/` takes three.
+    #[test]
+    fn a_pack_too_deep_for_the_vita_is_refused() {
+        let job = |dzi: &str| super::Job {
+            dzi: dzi.to_owned(),
+            level: 0,
+            blur: None,
+        };
+        super::check_depth(&[job("data/a.dzi"), job("data/2/3/4/5/6.dzi")]).unwrap();
+        super::check_depth(&[job("data/a.dzi"), job("data/2/3/4/5/6/7.dzi")]).unwrap_err();
+    }
+
     /// The manifest lists every file the Vita opens, packs and movies alike, with its size, and a rerun's
     /// [`super::begin`] removes it.
     #[test]
@@ -915,7 +942,7 @@ mod tests {
         let folder = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../target/test-scratch/install-manifest");
         let _ = std::fs::remove_dir_all(&folder);
-        let out = folder.join(super::INSTALL);
+        let out = folder.clone();
         let job = super::Job {
             dzi: "data/a/b.dzi".to_owned(),
             level: 0,
@@ -946,14 +973,14 @@ mod tests {
             listed,
             [
                 ("11", "game.dat"),
-                ("5", "install/data/a/b/0@blur 4.mpk"),
-                ("7", "install/data/m/long.mp4"),
-                ("2", "install/data/m/short.frames"),
-                ("3", "install/data/m/short.ogg"),
+                ("5", "data/a/b/0@blur 4.mpk"),
+                ("7", "data/m/long.mp4"),
+                ("2", "data/m/short.frames"),
+                ("3", "data/m/short.ogg"),
             ]
         );
-        let long = folder.join("install/data/m/long.mp4");
-        let short = folder.join("install/data/m/short.frames");
+        let long = folder.join("data/m/long.mp4");
+        let short = folder.join("data/m/short.frames");
         std::fs::write(&long, [0; 6]).unwrap();
         super::begin(&folder).unwrap();
         assert!(!long.exists(), "a cut file goes, to be written again");

@@ -45,7 +45,7 @@ VitaShell.
    `manifest.sha256` and `log.txt`. Leave `dies-irae/`. Do the same in `ux0:data/marie-bench/`, except `out/` and `prev/`.
 4. Copy the PC's `data` folder and `Dies irae.vpk` to the top of `ux0:` over USB. Time the copy: it is row R8's number.
 5. Install the VPK. Delete the old `lang-check` bubble. Look at the new bubble and its LiveArea page, which no emulator run has shown.
-6. For the first chapter, measured: move `game.dat`, `install/` and `manifest.sha256` from `ux0:data/marie/dies-irae/` into
+6. For the first chapter, measured: move `game.dat`, `data/` and `manifest.sha256` from `ux0:data/marie/dies-irae/` into
    `ux0:data/marie-bench/`, and add there an empty file `bench` and a `frames.txt` that holds a large number,
    such as 100000. Without `frames.txt` the run ends after 3,000 frames. Pull `out/` afterwards.
 7. For the rest, as a player: move the three back and delete `bench`. The first start checks the folder and shows the title.

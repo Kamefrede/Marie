@@ -51,7 +51,7 @@ pub struct Sound {
 }
 
 impl Sound {
-    /// Starts the decode and mixer threads on `vfs`, the run's `game.dat`; the preview's sound comes from `install/`
+    /// Starts the decode and mixer threads on `vfs`, the run's `game.dat`; the preview's sound comes from `data/`
     /// under `dir`.
     pub fn start(
         dir: &str,

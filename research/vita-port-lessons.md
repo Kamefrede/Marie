@@ -32,6 +32,7 @@ The original engine's file layer is described in `research/libmalie.md`, "Storag
 - **A save load read 83 KiB in 4,678 `read()` calls**, 18 B each, on other threads. The save file itself took 484 reads for 3 KiB. Read a save whole, then parse it in memory. **Vita3K**.
 - **Read a tile in one card read.** A 12.3 KB config tile reads in 4–5 ms at 2.9 MB/s. **estimate, unverified speed**.
 - **Data folder and saves.** A homebrew app reads its data from `ux0:data/<name>/`. Installing or deleting a VPK never touches `ux0:data`, so saves there survive a reinstall. A data update that swaps the whole folder deletes them. **static**.
+- **A path holds at most 10 names after its device.** An eleventh gives 0x80010016 on `sceIoGetstat`, with the file there. `ux0:data/marie/dies-irae/install/data/picture/chara/…/0.mpk` had 11. **Vita3K** (its `io.cpp`, `IO_PATH_NAMES_MAX`), not tried on a Vita by us.
 - **Vita paths accept a double slash** (`ux0:data/marie//savedata/…`). **Vita3K**.
 - **Symlinked data files open in Vita3K.** **Vita3K**.
 - **Install writes survive an interrupt** when they go to `.<id>.partial` and swap in by rename. **static**.

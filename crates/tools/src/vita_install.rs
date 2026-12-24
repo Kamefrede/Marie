@@ -77,10 +77,10 @@ fn show(progress: install::Progress) {
     }
 }
 
-/// Writes into `folder` the folder the player copies to the Vita: `game.dat`, and the packs and movies under `install/`.
+/// Writes into `folder` the folder the player copies to the Vita: `game.dat`, and the packs and movies under `data/`.
 pub fn run(steam_dir: &Path, data4: &Path, folder: &Path, options: &Options) -> Result<(), String> {
     let started = Instant::now();
-    let out = &folder.join(install::INSTALL);
+    let out = folder;
     let threads = std::thread::available_parallelism().map_or(1, usize::from);
     let encoder = Encoder {
         ffmpeg: "ffmpeg".into(),

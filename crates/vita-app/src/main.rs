@@ -9,7 +9,7 @@
 //! A benchmark run is one whose `ux0:data/marie-bench/` holds a file `bench`: it reads that folder instead, with the
 //! control files below, ends after 3,000 frames unless `frames.txt` says otherwise, and writes its logs to `out/`.
 //!
-//! The folder is the converter's output, copied whole: `game.dat`, the one archive, `install/` and `manifest.sha256`.
+//! The folder is the converter's output, copied whole: `game.dat`, the one archive, `data/` and `manifest.sha256`.
 //! Before the engine starts, it is checked: `game.dat`, the manifest and, once per new manifest or `game.dat` size,
 //! every file it lists (its size). A missing `game.dat` or manifest shows the system's message box, naming it and
 //! saying to rerun the converter; a short or missing listed file says the converted files are incomplete, its path
@@ -21,7 +21,7 @@
 //! writes its line.
 //!
 //! It reads `game.dat` (exec.dat, the SVGs, DZIs, PNG pictures, the masks and the sound), and the picture packs and
-//! movies the converter wrote under `install/`. It writes into `out/`: the trace (`trace.jsonl`), the frame each
+//! movies the converter wrote under `data/`. It writes into `out/`: the trace (`trace.jsonl`), the frame each
 //! picture change ends on (`change-N.ppm`, with `compare.txt`), the frame times (`frames.csv`) and `done.txt` last. `frames.txt`, when
 //! present, holds the frame limit. Sound plays from `game.dat`; `frames.csv` counts the mixer's underrun frames so far, and `underruns.csv` gives each
 //! frame and channel that starved; `movies.csv` gives, per frame and playing movie, the packet count its clock asks for,
@@ -143,7 +143,7 @@ mod vita {
         *BENCH.get_or_init(|| fs::exists(BENCH_MARKER).unwrap_or(false))
     }
 
-    /// The folder holding the converter's output: `game.dat` and `install/`.
+    /// The folder holding the converter's output: `game.dat` and `data/`.
     fn dir() -> &'static str {
         if bench() { BENCH_DIR } else { PLAYER_DIR }
     }
@@ -1490,11 +1490,7 @@ mod vita {
                     ))
                 }
                 Job::ScreenMovie(path) => {
-                    let frames = format!(
-                        "{}/install/{}.frames",
-                        dir(),
-                        path.trim_end_matches(".webm")
-                    );
+                    let frames = format!("{}/{}.frames", dir(), path.trim_end_matches(".webm"));
                     short_movie(&frames)
                 }
                 Job::Story(path) => self.unit(path),
@@ -1687,7 +1683,7 @@ mod vita {
                 return Err(format!("{path} has no level {LEVEL}"));
             }
             let stem = path.trim_end_matches(".dzi");
-            let pack_path = format!("{}/install/{stem}/{pack}.mpk", dir());
+            let pack_path = format!("{}/{stem}/{pack}.mpk", dir());
             Ok((self.inflate(&pack_path)?, dzi.width, dzi.height))
         }
 
@@ -1790,15 +1786,11 @@ mod vita {
     /// Opens the H.264 MP4 `tools vita-install` made of movie `path`, playing once. The frame thread waits for its first
     /// frame (`Loader::open_movies`), so this worker never blocks on the decoder.
     fn movie(path: &str) -> Result<Decoded, String> {
-        let frames = format!(
-            "{}/install/{}.frames",
-            dir(),
-            path.trim_end_matches(".webm")
-        );
+        let frames = format!("{}/{}.frames", dir(), path.trim_end_matches(".webm"));
         if fs::exists(&frames).unwrap_or(false) {
             return short_movie(&frames);
         }
-        let mp4 = format!("{}/install/{}.mp4", dir(), path.trim_end_matches(".webm"));
+        let mp4 = format!("{}/{}.mp4", dir(), path.trim_end_matches(".webm"));
         let len = fs::metadata(&mp4)
             .map_err(|error| format!("{mp4}: {error}"))?
             .len();
@@ -2242,7 +2234,7 @@ mod vita {
     const MANIFEST: &str = "manifest.sha256";
     /// What the last full check passed: a hash of the manifest and `game.dat`'s size.
     const CHECK_STAMP: &str = "install-checked.txt";
-    /// The box for a short or missing file the manifest lists. It names no path: one under `install/` means nothing
+    /// The box for a short or missing file the manifest lists. It names no path: one under `data/` means nothing
     /// to a player and a long one overflows the box; the path goes to [`ERROR_LOG`].
     const INCOMPLETE: &str =
         "The converted files are incomplete.\nRun the converter again and copy all of its output.";

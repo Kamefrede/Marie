@@ -460,11 +460,10 @@ fn read(vfs: &Vfs<Archives>, path: &str) -> Result<Vec<u8>, String> {
     vfs.read(entry, 0, len)
 }
 
-/// Hands `engine` the table of voice pauses in the `game.dat` beside `packs`, the Vita install's folder. The PC's own
+/// Hands `engine` the table of voice pauses in the `game.dat` in `packs`, the Vita install's folder. The PC's own
 /// files hold none: auto then leaves a screen by its letters' share.
 fn take_voice_pauses(packs: Option<&Path>, engine: &mut Engine<'_>) -> Result<(), String> {
     let Some(game) = packs
-        .and_then(Path::parent)
         .map(|folder| folder.join(res::GAME))
         .filter(|game| game.is_file())
     else {
