@@ -41,12 +41,15 @@ use file_screen::FileScreen;
 use format::exec::Exec;
 use format::screen::{self, Screen};
 use format::splice::{ALL_AGES, Edition, Editions, ROUTE};
-use format::tf::Aspect;
+use format::svg;
+use format::tf::Framing;
 use gfx::{CaptureSlot, DrawList, TextureId};
 use menu::Menu;
 use message_window::MessageWindow;
 use natives::{Command, ImageBlock, LayerSource, Natives, Wait};
-use scene::{AREA_HEIGHT, AREA_TOP, Content, Crossfade, Ease, Layer, Mask, Micros, Scene, Tween};
+use scene::{
+    AREA_HEIGHT, AREA_TOP, Content, Crossfade, Ease, Layer, Mask, Micros, Reframe, Scene, Tween,
+};
 use title_screen::{Logo, Sweep, TitleScreen};
 use trace::{Event, Sink};
 use vm::{Stop, Vm};
@@ -170,6 +173,30 @@ pub fn place_svg_picture(
     let (scale, offset) = place_svg_image(placement.0, placement.1);
     let stretch = image_box_scale(size, texels);
     ([scale[0] * stretch[0], scale[1] * stretch[1]], offset)
+}
+
+/// What `framing`'s `4:3` line changes of the page place `wide` its `16:9` line gives picture SVG `bytes`, whose image is
+/// `texels` wide and tall.
+#[must_use]
+pub fn reframe(
+    bytes: &[u8],
+    framing: &Framing,
+    texels: [u32; 2],
+    wide: ([f32; 2], [f32; 2]),
+) -> Option<Reframe> {
+    let svg::Picture::Image {
+        scale,
+        offset,
+        size,
+        ..
+    } = svg::picture(bytes, framing.standard)?
+    else {
+        return None;
+    };
+    Reframe::between(
+        wide,
+        place_svg_picture(false, (scale, offset), size, texels),
+    )
 }
 
 /// Where a movie `width` by `height` goes on the display, as `(scale, offset)`.
@@ -532,14 +559,21 @@ enum Ahead {
 pub enum Found {
     /// Through [`Pictures::picture`].
     Flat,
-    /// Resolved per frame from the SVG `text`, its hrefs relative to archive directory `dir`.
-    Svg { dir: String, text: String },
+    /// Resolved per frame from the SVG `text`, its hrefs relative to archive directory `dir`; `standard` is the text
+    /// framed by the picture's `4:3` line, when it has a `.tf`.
+    Svg {
+        dir: String,
+        text: String,
+        standard: Option<String>,
+    },
 }
 
 /// A story picture read as an SVG: what it shows is resolved each frame from the time it showed.
 #[derive(Clone)]
 struct StorySvg {
     screen: Screen,
+    /// The same elements framed by the picture's `4:3` line, when it has a `.tf`.
+    standard: Option<Screen>,
     start: Micros,
     /// Set by a load: the SVG stands at the cell it showed then (saves-6: after a PC boot from a save, `r_1_1_d`'s
     /// `noise` held one of its three flips for 25 s, the flip it showed at the save, while the unbroken run cycled).
@@ -725,8 +759,17 @@ impl Story {
         };
         let page = PAGE_SCALE * scale;
         let mut layers = Vec::new();
-        for placed in scene::screen::play(&svg.screen, seconds) {
+        let standard = svg
+            .standard
+            .as_ref()
+            .map(|screen| scene::screen::play(screen, seconds))
+            .unwrap_or_default();
+        for (index, placed) in scene::screen::play(&svg.screen, seconds)
+            .into_iter()
+            .enumerate()
+        {
             let [left, top, right, bottom] = placed.rect;
+            let standard = standard.get(index).map(|placed| placed.rect);
             let blend = if placed.add {
                 gfx::Blend::Screen
             } else {
@@ -745,6 +788,14 @@ impl Story {
                     opacity: opacity(placed.opacity),
                     blend,
                     filter: None,
+                    standard: standard.and_then(|to| {
+                        let scale = [0, 1].map(|axis| {
+                            (to[axis + 2] - to[axis]) / (placed.rect[axis + 2] - placed.rect[axis])
+                        });
+                        let moved =
+                            [0, 1].map(|axis| scale[axis].mul_add(-placed.rect[axis], to[axis]));
+                        Reframe::between(([1.0; 2], [0.0; 2]), (scale, moved))
+                    }),
                 }),
                 scene::screen::Paint::Picture(href) => {
                     let Some(unit) = svg.pictures.get(href) else {
@@ -764,6 +815,9 @@ impl Story {
                         opacity: opacity(placed.opacity),
                         blend,
                         filter: None,
+                        standard: standard.and_then(|to| {
+                            Reframe::between(in_box(unit, placed.rect), in_box(unit, to))
+                        }),
                     });
                 }
             }
@@ -782,8 +836,18 @@ impl Story {
             opacity: self.opacity_at(time),
             blend: gfx::Blend::Alpha,
             filter: None,
+            standard: base.standard,
         })
     }
+}
+
+/// Where a story SVG's picture, `unit` in the unit square, goes in page box `rect`, as `(scale, offset)`.
+fn in_box(unit: &Layer, rect: [f32; 4]) -> ([f32; 2], [f32; 2]) {
+    let size = [rect[2] - rect[0], rect[3] - rect[1]];
+    (
+        [0, 1].map(|axis| unit.scale[axis] * size[axis]),
+        [0, 1].map(|axis| unit.offset[axis].mul_add(size[axis], rect[axis])),
+    )
 }
 
 /// The `<cg>` picture under every other layer. The PC draws a picture by one rule for `<cg>` and `<layer>`, so a story
@@ -1162,8 +1226,6 @@ pub struct Engine<'a> {
     vm: Vm<'a>,
     pub natives: Natives<'a>,
     pub scene: Scene,
-    /// The stage's shape ([`Engine::set_aspect`]).
-    aspect: Aspect,
     pub frame: u64,
     resume_at: Option<u64>,
     /// What the skip does to the timed or layer wait now running.
@@ -1774,6 +1836,7 @@ impl Pass {
             opacity: Tween::constant(alpha),
             blend: self.blend,
             filter: None,
+            standard: None,
         }
     }
 }
@@ -2058,8 +2121,6 @@ impl SystemSe {
 /// Where a frame's parts sit among the scene's layers.
 #[derive(Default)]
 struct Parts {
-    /// How many of the scene's first layers [`Engine::stage_layers`] composed: the rest are the window and dialogs.
-    staged: usize,
     /// How many layers after the staged ones the title's start: the logo's come first.
     titled: usize,
     /// Where the menu's layers start, and how many the last step drew.
@@ -2076,13 +2137,6 @@ fn started(exec: &Exec) -> Result<Vm<'_>, String> {
 }
 
 impl<'a> Engine<'a> {
-    /// The stage's shape from the next frame on. The caller loads its pictures by the same line of their `.tf`.
-    ///
-    /// Nothing a player sets reaches it yet: the screens, the page's text and the pointer still take the 16:9 display.
-    pub const fn set_aspect(&mut self, aspect: Aspect) {
-        self.aspect = aspect;
-    }
-
     /// Starts at label `main` with every script global at 0, as a fresh install does, choices answered from
     /// `picks`.
     ///
@@ -2096,7 +2150,6 @@ impl<'a> Engine<'a> {
             vm: started(exec)?,
             natives: Natives::new(exec, picks),
             scene: Scene::new(white),
-            aspect: Aspect::Wide,
             frame: 0,
             resume_at: None,
             wait_skip: WaitSkip::End,
@@ -3655,6 +3708,7 @@ impl<'a> Engine<'a> {
         self.end_finished(time);
         self.ask_close_mask(pictures);
         self.start_dialog_sweep(time, sink, pictures);
+        self.take_aspect(time);
         self.stage_story(time);
         self.times.stage_us = micros(drawing.elapsed());
         self.scene.layers.push(text_layer(Content::Window));
@@ -3708,6 +3762,16 @@ impl<'a> Engine<'a> {
         }
     }
 
+    /// Draws the stage in the shape Config has now, from this frame on: the PC reshapes at once, whatever is on screen.
+    /// An `<ef>` ends there, as its capture holds the other shape.
+    fn take_aspect(&mut self, time: Micros) {
+        let aspect = config::aspect(&self.run.system);
+        if aspect != self.scene.aspect {
+            self.effect = None;
+            self.scene.switch(aspect, time);
+        }
+    }
+
     /// Stages the story, the last whole scene in its place while a high skip's page loads.
     fn stage_story(&mut self, time: Micros) {
         self.scene.layers = if self.story_covered() {
@@ -3717,7 +3781,7 @@ impl<'a> Engine<'a> {
         } else {
             self.stage_layers(time)
         };
-        self.parts.staged = self.scene.layers.len();
+        self.scene.staged = self.scene.layers.len();
     }
 
     /// Whether a high skip runs on past the page it just reached, nothing of it drawn, up to the frame's budget.
@@ -5065,7 +5129,7 @@ impl<'a> Engine<'a> {
             let shown = logo.draw(self.frame, time, pictures, &mut self.run.missing);
             self.scene.layers.extend_from_slice(shown);
         }
-        self.parts.titled = self.scene.layers.len() - self.parts.staged;
+        self.parts.titled = self.scene.layers.len() - self.scene.staged;
         self.draw_title(time, pictures);
         self.play_extra_music(time, sink);
         // PC main-15 `fade`: the options draw under the menu's bar, its yes/no boxes and the quick load's black.
@@ -5150,6 +5214,7 @@ impl<'a> Engine<'a> {
                 },
                 blend: gfx::Blend::Alpha,
                 filter: None,
+                standard: None,
             });
         }
     }
@@ -6446,6 +6511,7 @@ impl<'a> Engine<'a> {
             opacity: Tween::constant(1.0),
             blend: gfx::Blend::Over,
             filter: None,
+            standard: None,
         };
         let crossfade = |slot: u8, progress: Tween, old: Vec<Layer>, new: Vec<Layer>| {
             ruled(slot, progress, old, new, None)
@@ -6533,7 +6599,6 @@ impl<'a> Engine<'a> {
             .chain(over)
             .collect();
         self.camera.apply(&mut layers, time, self.shake_moved(time));
-        scene::fit_stage(&mut layers, self.aspect);
         layers
     }
 
@@ -6545,7 +6610,7 @@ impl<'a> Engine<'a> {
         let mut scene = self.scene.clone();
         scene.window = self.message_window.faded_at(prev, prevprev).collect();
         if let Some(title) = &self.title {
-            let from = self.parts.staged + self.parts.titled;
+            let from = self.scene.staged + self.parts.titled;
             scene
                 .layers
                 .splice(from..from + title.layers.len(), title.layers_at(time));
@@ -6563,9 +6628,9 @@ impl<'a> Engine<'a> {
                 .splice(from..from + count, file.layers_at(time));
         }
         if !self.story_covered() && self.passing.frozen.is_none() {
-            scene
-                .layers
-                .splice(..self.parts.staged, self.stage_layers(time));
+            let stage = self.stage_layers(time);
+            scene.staged = stage.len();
+            scene.layers.splice(..self.scene.staged, stage);
         }
         scene.effect = self.effect_at(time, prevprev);
         if let Some(frozen) = self.drawn_frozen() {
@@ -6587,10 +6652,7 @@ impl<'a> Engine<'a> {
         };
         match pictures.mask(name) {
             Ok(None) => Poll::Pending,
-            Ok(Some(mask)) => Poll::Ready(Some(Mask {
-                aspect: self.aspect,
-                ..mask
-            })),
+            Ok(Some(mask)) => Poll::Ready(Some(mask)),
             Err(MaskError::Passed) => Poll::Ready(None),
             Err(MaskError::Absent) => {
                 self.run.absent_masks.push((self.frame, name.to_owned()));
@@ -6873,6 +6935,7 @@ impl<'a> Engine<'a> {
                             opacity: Tween::constant(1.0),
                             blend: gfx::Blend::Alpha,
                             filter: None,
+                            standard: None,
                         },
                         leaving: None,
                         centre: SCREEN_CENTRE,
@@ -7074,14 +7137,8 @@ impl<'a> Engine<'a> {
         match (block, shade) {
             (true, _) => {}
             (false, true) => {
-                self.scene.begin_shade(
-                    captured,
-                    start,
-                    duration,
-                    OVERLAP_SLOT,
-                    SHADE_SLOT,
-                    self.aspect,
-                );
+                self.scene
+                    .begin_shade(captured, start, duration, OVERLAP_SLOT, SHADE_SLOT);
             }
             (false, false) => {
                 self.scene
@@ -7249,10 +7306,7 @@ impl<'a> Engine<'a> {
     /// none once both passes have ended.
     fn effect_at(&self, time: Micros, prevprev: Micros) -> Option<scene::Effect> {
         let running = self.effect.as_ref()?;
-        let mut layers = running.layers(time, prevprev);
-        if !layers.is_empty() {
-            layers.extend(scene::bars(self.aspect));
-        }
+        let layers = running.layers(time, prevprev);
         (!layers.is_empty()).then_some(scene::Effect {
             slot: EFFECT_SLOT,
             start: running.start,
@@ -7831,16 +7885,24 @@ fn story_source(
     pictures: &mut impl Pictures,
 ) -> Result<Option<Shown>, String> {
     let (name, query) = screen::split_query(src);
-    let (dir, text) = match pictures.story_svg(name)? {
+    let (dir, text, standard) = match pictures.story_svg(name)? {
         None => return Ok(None),
         Some(Found::Flat) => return Ok(pictures.picture(src)?.map(Shown::Flat)),
-        Some(Found::Svg { dir, text }) => (dir, text),
+        Some(Found::Svg {
+            dir,
+            text,
+            standard,
+        }) => (dir, text, standard),
     };
-    let bound = match query {
-        Some(query) => screen::bind(&text, query),
-        None => text,
+    let parse = |text: String| {
+        let bound = match query {
+            Some(query) => screen::bind(&text, query),
+            None => text,
+        };
+        screen::parse(&bound).map_err(|error| format!("{name}: {error}"))
     };
-    let parsed = screen::parse(&bound).map_err(|error| format!("{name}: {error}"))?;
+    let parsed = parse(text)?;
+    let standard = standard.map(parse).transpose()?;
     let mut hrefs = Vec::new();
     images(&parsed.nodes, &mut hrefs);
     let mut sounds = Vec::new();
@@ -7861,6 +7923,7 @@ fn story_source(
     }
     Ok(Some(Shown::Svg(StorySvg {
         screen: parsed,
+        standard,
         start: time,
         stands_at: None,
         pictures: resident,
@@ -7906,6 +7969,7 @@ fn back_source(
             opacity: Tween::constant(1.0),
             blend: gfx::Blend::Alpha,
             filter: None,
+            standard: None,
         };
         return Ok(Some(Back::Flat(black)));
     }
@@ -8002,6 +8066,7 @@ pub(crate) const fn text_layer(content: Content) -> Layer {
         opacity: Tween::constant(1.0),
         blend: gfx::Blend::Alpha,
         filter: None,
+        standard: None,
     }
 }
 

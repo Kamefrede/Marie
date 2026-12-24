@@ -982,6 +982,7 @@ pub const fn fill(rect: [f32; 4], colour: [u8; 4], alpha: f32) -> Layer {
         opacity: Tween::constant(alpha),
         blend: Blend::Alpha,
         filter: None,
+        standard: None,
     }
 }
 
@@ -1007,6 +1008,7 @@ fn thumbnail(texture: TextureId, [left, top, right, bottom]: [f32; 4]) -> Layer 
         opacity: Tween::constant(1.0),
         blend: Blend::Alpha,
         filter: None,
+        standard: None,
     }
 }
 

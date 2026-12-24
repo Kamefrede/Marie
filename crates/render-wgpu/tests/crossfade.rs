@@ -25,6 +25,7 @@ fn square(texture: TextureId, left: f32) -> Layer {
         opacity: Tween::constant(1.0),
         blend: gfx::Blend::Alpha,
         filter: None,
+        standard: None,
     }
 }
 
@@ -50,6 +51,7 @@ const fn crossfade(slot: u8, old: Vec<Layer>, new: Vec<Layer>) -> Layer {
         opacity: Tween::constant(1.0),
         blend: gfx::Blend::Over,
         filter: None,
+        standard: None,
     }
 }
 
@@ -97,6 +99,8 @@ fn main() {
         window: Vec::new(),
         overlap: None,
         effect: None,
+        aspect: format::tf::Aspect::Wide,
+        staged: 0,
     };
     let mut draw = |time| {
         renderer.submit(&scene.frame(time)).unwrap();

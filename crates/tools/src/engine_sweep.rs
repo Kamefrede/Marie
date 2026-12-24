@@ -135,6 +135,7 @@ impl<'a> Measure<'a> {
             opacity: Tween::constant(1.0),
             blend: gfx::Blend::Alpha,
             filter: None,
+            standard: None,
         }))
     }
 
@@ -281,13 +282,18 @@ impl Pictures for Measure<'_> {
         }
         let framing = picture::framing(
             &path,
-            format::tf::Aspect::Wide,
             |path| self.archives.exists(path),
             |path| self.archives.read(path),
         )?;
-        let text = format::svg::framed(text, framing);
+        let standard =
+            framing.map(|framing| format::svg::framed(text.clone(), Some(framing.standard)));
+        let text = format::svg::framed(text, framing.map(|framing| framing.wide));
         let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir).to_owned();
-        Ok(Some(engine::Found::Svg { dir, text }))
+        Ok(Some(engine::Found::Svg {
+            dir,
+            text,
+            standard,
+        }))
     }
 
     fn story_picture(&mut self, path: &str) -> Result<Option<Layer>, String> {

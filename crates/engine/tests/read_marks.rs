@@ -43,6 +43,7 @@ impl Pictures for None_ {
             opacity: scene::Tween::constant(1.0),
             blend: gfx::Blend::Alpha,
             filter: None,
+            standard: None,
         }))
     }
 

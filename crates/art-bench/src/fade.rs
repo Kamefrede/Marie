@@ -112,6 +112,8 @@ where
         window: Vec::new(),
         overlap: None,
         effect: None,
+        aspect: format::tf::Aspect::Wide,
+        staged: 0,
     })
 }
 
@@ -142,6 +144,7 @@ const fn still(content: Content, offset: [f32; 2]) -> Layer {
         opacity: Tween::constant(1.0),
         blend: gfx::Blend::Alpha,
         filter: None,
+        standard: None,
     }
 }
 

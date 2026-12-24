@@ -109,15 +109,6 @@ pub fn sidecar(path: &str) -> String {
 }
 
 impl Framing {
-    /// The line `aspect` shows a picture by.
-    #[must_use]
-    pub const fn line(&self, aspect: Aspect) -> Transform {
-        match aspect {
-            Aspect::Wide => self.wide,
-            Aspect::Standard => self.standard,
-        }
-    }
-
     /// # Errors
     /// When a line is malformed, or the 16:9 or 4:3 line is missing or repeated.
     pub fn parse(bytes: &[u8]) -> Result<Self, TextError> {

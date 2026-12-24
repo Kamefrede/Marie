@@ -40,6 +40,7 @@ fn picture(texture: TextureId, height: u32) -> Layer {
         opacity: Tween::constant(1.0),
         blend: gfx::Blend::Alpha,
         filter: None,
+        standard: None,
     }
 }
 
@@ -122,6 +123,7 @@ fn main() {
         opacity: Tween::constant(1.0),
         blend: gfx::Blend::Over,
         filter: None,
+        standard: None,
     };
     let scene = Scene {
         white,
@@ -129,6 +131,8 @@ fn main() {
         window: Vec::new(),
         overlap: None,
         effect: None,
+        aspect: format::tf::Aspect::Wide,
+        staged: 0,
     };
 
     let band_x = |band: u32| (band * BAND + BAND / 2) * 3 / 4;

@@ -3,6 +3,7 @@
 //! Each sits by its registry key name, its value the registry's string. A key the player never set reads as the PC's
 //! fresh-install default (research/screens.md, "Config's items, keys and defaults").
 
+use format::tf::Aspect;
 use saves::system::System;
 
 /// Every item the four pages set, with the default a fresh install runs on, given data4's `malie.ini` as shipped.
@@ -195,6 +196,16 @@ pub fn get<'s>(system: &'s System, key: &str) -> &'s str {
 #[must_use]
 pub fn flag(system: &System, key: &str) -> bool {
     get(system, key) == "TRUE"
+}
+
+/// Display Aspect Ratio: the stage's shape.
+#[must_use]
+pub fn aspect(system: &System) -> Aspect {
+    if get(system, "AspectRatio") == "4:3" {
+        Aspect::Standard
+    } else {
+        Aspect::Wide
+    }
 }
 
 /// An int item, its leading digits as `_wtoi` reads them, 0 when it has none.

@@ -107,6 +107,7 @@ const fn film_layer(texture: TextureId, length: u64) -> Layer {
         opacity: Tween::constant(1.0),
         blend: Blend::Alpha,
         filter: None,
+        standard: None,
     }
 }
 
@@ -165,6 +166,7 @@ impl Pictures for Menu {
             opacity: Tween::constant(1.0),
             blend: Blend::Alpha,
             filter: None,
+            standard: None,
         }))
     }
 }

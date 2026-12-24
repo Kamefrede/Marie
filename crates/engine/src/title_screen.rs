@@ -200,6 +200,7 @@ pub(crate) fn layer(
         },
         content: picture.content,
         filter: None,
+        standard: None,
     }
 }
 

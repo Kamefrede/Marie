@@ -59,6 +59,8 @@ The Game Setting tab of the settings has an "18+ scenes" switch: No plays the al
 Skip passes only text you have read, unless you choose otherwise in the settings. The story you have not reached stays locked
 until you get there: the Other Story button, the pictures under Extra, and the list of routes on New Game.
 
+Display Aspect Ratio in the settings shows the story in 4:3, whole between two black bars, or in 16:9, which fills the screen.
+
 ## Your saves
 
 Saves live in `ux0:data/marie/dies-irae/saves`. Reinstalling the VPK keeps them. To back them up, copy that folder.

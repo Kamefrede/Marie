@@ -745,6 +745,8 @@ mod tests {
             window: Vec::new(),
             overlap: None,
             effect: None,
+            aspect: format::tf::Aspect::Wide,
+            staged: 0,
         };
         let asked = std::cell::RefCell::new(Vec::new());
         let revealed = std::cell::RefCell::new(Vec::new());
@@ -801,6 +803,8 @@ mod tests {
             window: Vec::new(),
             overlap: None,
             effect: None,
+            aspect: format::tf::Aspect::Wide,
+            staged: 0,
         };
         scene.begin_overlap(
             frame_time,

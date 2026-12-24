@@ -34,19 +34,21 @@ const AREA_UV: [f32; 4] = [
 /// The part of the picture area's width the 4:3 stage takes: 720 of 960 px, all 540 px of the height.
 const STANDARD: f32 = 0.75;
 
-/// Fits `layers`, placed for the 16:9 stage, to the `aspect` one.
+/// Fits the first `staged` of `layers`, the stage's own, placed for the 16:9 stage, to the 4:3 one. The rest, the page's
+/// window and the screens, stay.
 ///
 /// The 4:3 stage shows the whole 800x600 page at 0.9 where the 16:9 one cuts 800x450 from it at 1.2, both about the
 /// picture area's centre, so every place scales by [`STANDARD`] about it. Bars drawn last cover what the camera or a
 /// wide picture puts beside the stage, as the edge of the PC's 4:3 view does.
-pub fn fit_stage(layers: &mut Vec<Layer>, aspect: Aspect) {
-    if aspect == Aspect::Wide {
+fn fit_stage(layers: &mut Vec<Layer>, staged: usize) {
+    let staged = staged.min(layers.len());
+    if staged == 0 {
         return;
     }
-    for layer in &mut *layers {
+    for layer in &mut layers[..staged] {
         shrink(layer);
     }
-    layers.extend(bars(aspect));
+    layers.splice(staged..staged, bars());
 }
 
 fn shrink(layer: &mut Layer) {
@@ -54,7 +56,13 @@ fn shrink(layer: &mut Layer) {
         for picture in crossfade.old.iter_mut().chain(&mut crossfade.new) {
             shrink(picture);
         }
+        if let Some(rule) = &mut crossfade.rule {
+            rule.mask.aspect = Aspect::Standard;
+        }
         return;
+    }
+    if let Some(reframe) = layer.standard.take() {
+        reframe.apply(layer);
     }
     let centre = [to_f32(WIDTH.into()) / 2.0, AREA_TOP + AREA_HEIGHT / 2.0];
     layer.scale = layer.scale.map(|scale| scale * STANDARD);
@@ -62,15 +70,17 @@ fn shrink(layer: &mut Layer) {
         [0, 1].map(|axis| STANDARD.mul_add(layer.offset[axis] - centre[axis], centre[axis]));
 }
 
-/// The black bars beside the `aspect` stage: none beside the 16:9 one.
-pub fn bars(aspect: Aspect) -> impl Iterator<Item = Layer> {
+/// The width of each bar beside the 4:3 stage.
+const fn bar_width() -> f32 {
+    to_f32(WIDTH as u64) * (1.0 - STANDARD) / 2.0
+}
+
+/// The black bars beside the 4:3 stage.
+fn bars() -> impl Iterator<Item = Layer> {
     let [width, height] = [WIDTH, HEIGHT].map(|extent| to_f32(extent.into()));
-    let bar = width * (1.0 - STANDARD) / 2.0;
-    let sides = match aspect {
-        Aspect::Wide => [None, None],
-        Aspect::Standard => [Some([0.0, bar]), Some([width - bar, width])],
-    };
-    sides.into_iter().flatten().map(move |[left, right]| Layer {
+    let bar = bar_width();
+    let sides = [[0.0, bar], [width - bar, width]];
+    sides.into_iter().map(move |[left, right]| Layer {
         content: Content::Fill {
             colour: [0, 0, 0, 255],
             rect: [left, 0.0, right, height],
@@ -81,6 +91,7 @@ pub fn bars(aspect: Aspect) -> impl Iterator<Item = Layer> {
         opacity: Tween::constant(1.0),
         blend: Blend::Alpha,
         filter: None,
+        standard: None,
     })
 }
 
@@ -448,6 +459,35 @@ pub struct Layer {
     pub blend: Blend,
     /// The filter a [`Content::Picture`] is drawn through: `MALIE_CGFILTER`'s or `MALIE_CHARFILTER`'s.
     pub filter: Option<Filter>,
+    /// What its picture's `4:3` line changes on the 4:3 stage; `scale` and `offset` place it by the `16:9` one.
+    pub standard: Option<Reframe>,
+}
+
+/// How a picture's `4:3` line places it against its `16:9` one, in the content's own units: content point `c` goes where
+/// the 16:9 place puts `scale * c + offset`. So it holds under every slide, zoom and turn applied over that place.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Reframe {
+    scale: [f32; 2],
+    offset: [f32; 2],
+}
+
+impl Reframe {
+    /// From the 16:9 place to the 4:3 one, each `(scale, offset)`; `None` when they are the same.
+    #[must_use]
+    pub fn between(wide: ([f32; 2], [f32; 2]), standard: ([f32; 2], [f32; 2])) -> Option<Self> {
+        (wide != standard).then(|| Self {
+            scale: [0, 1].map(|axis| standard.0[axis] / wide.0[axis]),
+            offset: [0, 1].map(|axis| (standard.1[axis] - wide.1[axis]) / wide.0[axis]),
+        })
+    }
+
+    fn apply(self, layer: &mut Layer) {
+        let (sin, cos) = layer.turn.sin_cos();
+        let [x, y] = [0, 1].map(|axis| layer.scale[axis] * self.offset[axis]);
+        layer.offset[0] += cos.mul_add(x, -sin * y);
+        layer.offset[1] += sin.mul_add(x, cos * y);
+        layer.scale = [0, 1].map(|axis| layer.scale[axis] * self.scale[axis]);
+    }
 }
 
 /// The PC's back buffer, in its own pixels: the picture area.
@@ -458,7 +498,7 @@ const PC_SIZE: [f32; 2] = [1280.0, 720.0];
 pub struct Mask {
     pub texture: TextureId,
     pub size: [u32; 2],
-    /// The stage it covers.
+    /// The stage it covers: the platform gives 16:9, and [`Scene::marked_frame`] fits a story's mask to the 4:3 one.
     pub aspect: Aspect,
 }
 
@@ -514,8 +554,8 @@ pub struct Overlap {
     /// `shade`: the capture blurs once each 60 Hz step from `captured`, ping-ponging between `slot` and this slot, and
     /// shows evenly faded, unmasked (research/scoreboard row 85).
     pub blur: Option<CaptureSlot>,
-    /// The stage a `shade` covers. The capture holds the stage's bars too, so the blur runs over them.
-    pub stage: Aspect,
+    /// How many of `old`'s first layers are the stage's ([`Scene::staged`]).
+    pub staged: usize,
     /// A screen's sweep: the page and its message window go with the pictures both ways, the old as the last frame
     /// showed them, this window included. `None` for a story change, which sweeps the pictures under the page.
     pub window: Option<Vec<Layer>>,
@@ -540,6 +580,10 @@ pub struct Scene {
     pub window: Vec<Layer>,
     pub overlap: Option<Overlap>,
     pub effect: Option<Effect>,
+    /// The stage's shape on the next frame drawn. Every layer is placed for the 16:9 one, whatever this is.
+    pub aspect: Aspect,
+    /// How many of the first `layers` are the stage's: the rest, the window and the screens, are the same on both.
+    pub staged: usize,
 }
 
 impl Scene {
@@ -552,6 +596,8 @@ impl Scene {
             window: Vec::new(),
             overlap: None,
             effect: None,
+            aspect: Aspect::Wide,
+            staged: 0,
         }
     }
 
@@ -578,7 +624,7 @@ impl Scene {
             },
             old: core::mem::take(&mut self.layers),
             blur: None,
-            stage: Aspect::Wide,
+            staged: core::mem::take(&mut self.staged),
             window: None,
         });
     }
@@ -600,7 +646,7 @@ impl Scene {
         }
     }
 
-    /// Schedules a `shade` of the `stage`: an even overlap whose capture blurs each 60 Hz step, between `slot` and `blur`.
+    /// Schedules a `shade`: an even overlap whose capture blurs each 60 Hz step, between `slot` and `blur`.
     pub fn begin_shade(
         &mut self,
         captured: Micros,
@@ -608,12 +654,10 @@ impl Scene {
         duration: Micros,
         slot: CaptureSlot,
         blur: CaptureSlot,
-        stage: Aspect,
     ) {
         self.begin_overlap(captured, start, duration, slot, None);
         if let Some(overlap) = &mut self.overlap {
             overlap.blur = Some(blur);
-            overlap.stage = stage;
         }
     }
 
@@ -676,6 +720,44 @@ impl Scene {
     /// The draw list for frame time `time` and where its text goes, in the list's order.
     #[must_use]
     pub fn marked_frame(&self, time: Micros) -> (DrawList, Vec<Mark>) {
+        match self.aspect {
+            Aspect::Wide => self.placed_frame(time),
+            Aspect::Standard => self.on_standard().placed_frame(time),
+        }
+    }
+
+    /// Draws at `aspect` from the frame at `time` on. The running capture is taken again there, a shade's blur from its
+    /// start, and an `<ef>`'s ends: each holds the display in the shape it had.
+    pub fn switch(&mut self, aspect: Aspect, time: Micros) {
+        if self.aspect == aspect {
+            return;
+        }
+        self.aspect = aspect;
+        self.effect = None;
+        if let Some(overlap) = &mut self.overlap {
+            overlap.captured = overlap.captured.max(time);
+        }
+    }
+
+    /// The scene with its stage fitted to the 4:3 one.
+    fn on_standard(&self) -> Self {
+        let mut scene = self.clone();
+        fit_stage(&mut scene.layers, self.staged);
+        if let Some(overlap) = &mut scene.overlap {
+            fit_stage(&mut overlap.old, overlap.staged);
+            // A screen's sweep covers the display.
+            if let Some(mask) = overlap.mask.as_mut().filter(|_| overlap.window.is_none()) {
+                mask.aspect = Aspect::Standard;
+            }
+        }
+        if let Some(effect) = &mut scene.effect {
+            effect.layers.extend(bars());
+        }
+        scene
+    }
+
+    /// [`Scene::marked_frame`] of layers fitted to their stage.
+    fn placed_frame(&self, time: Micros) -> (DrawList, Vec<Mark>) {
         let (mut list, mut marks) = self.layers_frame(time);
         let Some(effect) = self.effect.as_ref().filter(|effect| time >= effect.start) else {
             return (list, marks);
@@ -791,7 +873,8 @@ impl Scene {
         let mut passes = crossfade_passes(&self.layers, self.white, time);
         if time == overlap.captured {
             passes.extend(crossfade_passes(&overlap.old, self.white, time));
-            let target = Target::Capture(overlap.slot);
+            let spread = overlap.blur.filter(|_| self.aspect == Aspect::Standard);
+            let target = Target::Capture(spread.unwrap_or(overlap.slot));
             let window = overlap.window.as_deref().unwrap_or(&self.window);
             let mut capture =
                 self.shown(&overlap.old, window, time, target, passes.len(), &mut marks);
@@ -810,6 +893,7 @@ impl Scene {
                 )
             }));
             passes.push(capture);
+            passes.extend(spread.map(|from| spread_pass(from, overlap.slot)));
         }
         let mut display = self.shown(
             &self.layers,
@@ -820,7 +904,8 @@ impl Scene {
             &mut marks,
         );
         let shown_slot = overlap.blur.map_or(overlap.slot, |blur| {
-            let (blurs, last) = shade_passes(overlap.captured, time, [overlap.slot, blur]);
+            let (blurs, last) =
+                shade_passes(overlap.captured, time, [overlap.slot, blur], self.aspect);
             passes.extend(blurs);
             last
         });
@@ -842,7 +927,8 @@ impl Scene {
                 pc_alpha(1.0 - progress),
             )),
         }
-        let edges: Vec<Layer> = bars(overlap.stage).collect();
+        let blurred = overlap.blur.is_some() && self.aspect == Aspect::Standard;
+        let edges: Vec<Layer> = bars().filter(|_| blurred).collect();
         display
             .quads
             .extend(layer_quads(&edges, self.white, time, window_drawn));
@@ -870,12 +956,43 @@ const fn shade_steps(captured: Micros, time: Micros) -> u64 {
     (time.saturating_sub(captured) + SHADE_STEP / 2) / SHADE_STEP
 }
 
+/// `slot` whole through `program`. On the 4:3 stage its left edge's column also covers the left bar: the PC's 4:3 capture
+/// starts at that edge, so a tap past it repeats the edge. Past the right edge the PC's texture is black, as the bar is.
+fn shade_quads(slot: CaptureSlot, program: Program, aspect: Aspect) -> Vec<Quad> {
+    let [width, height] = [WIDTH, HEIGHT].map(|extent| to_f32(extent.into()));
+    let quad = |[from, to]: [f32; 2], right| Quad {
+        source: Source::Capture(slot),
+        uv: [from, 0.0, to, 1.0],
+        corners: rect(0.0, 0.0, right, height),
+        colour: [1.0; 4],
+        program,
+        blend: Blend::Opaque,
+        pc_texels: None,
+    };
+    let mut quads = vec![quad([0.0, 1.0], width)];
+    if aspect == Aspect::Standard {
+        let edge = (bar_width() + 0.5) / width;
+        quads.push(quad([edge; 2], bar_width()));
+    }
+    quads
+}
+
+/// Copies a shade's capture `from` into `to`, its left bar filled as each blur step fills it.
+fn spread_pass(from: CaptureSlot, to: CaptureSlot) -> Pass {
+    Pass {
+        target: Target::Capture(to),
+        clear: [0, 0, 0, 255],
+        quads: shade_quads(from, Program::Texture, Aspect::Standard),
+    }
+}
+
 /// The passes that take a shade's capture from its steps one frame before `time` to its steps at `time`, and the slot
 /// holding the last. Step `n` reads `slots[(n - 1) % 2]` and writes the other, one [`Program::Shade`] quad over it.
 fn shade_passes(
     captured: Micros,
     time: Micros,
     slots: [CaptureSlot; 2],
+    aspect: Aspect,
 ) -> (Vec<Pass>, CaptureSlot) {
     let frame = 1_000_000 / 30;
     let done = shade_steps(captured, time.saturating_sub(frame).max(captured));
@@ -885,20 +1002,7 @@ fn shade_passes(
         .map(|step| Pass {
             target: Target::Capture(slot(step)),
             clear: [0, 0, 0, 255],
-            quads: vec![Quad {
-                source: Source::Capture(slot(step - 1)),
-                uv: [0.0, 0.0, 1.0, 1.0],
-                corners: rect(
-                    0.0,
-                    0.0,
-                    to_f32(u64::from(WIDTH)),
-                    to_f32(u64::from(HEIGHT)),
-                ),
-                colour: [1.0; 4],
-                program: Program::Shade,
-                blend: Blend::Opaque,
-                pc_texels: None,
-            }],
+            quads: shade_quads(slot(step - 1), Program::Shade, aspect),
         })
         .collect();
     (passes, slot(due))

@@ -68,6 +68,7 @@ impl Pictures for Fixed {
         Ok(Some(Found::Svg {
             dir: "event".into(),
             text,
+            standard: None,
         }))
     }
 
@@ -89,6 +90,7 @@ impl Pictures for Fixed {
             opacity: Tween::constant(1.0),
             blend: gfx::Blend::Alpha,
             filter: None,
+            standard: None,
         }))
     }
 }

@@ -381,11 +381,6 @@ fn inert(id: &str) -> bool {
     matches!(id, "playvoice_chk" | "playenv_chk")
 }
 
-/// Whether `id` is an option of Display Aspect Ratio: a Vita has no window to reshape, so its reader cannot take one.
-fn aspect(id: &str) -> bool {
-    matches!(id, "aspect_16_9_opt" | "aspect_4_3_opt")
-}
-
 /// Whether `id` is a voice page box with no character: the PC does not draw it.
 fn no_character(id: &str) -> bool {
     id.starts_with("chara") && id.ends_with("_chk") && chara(id).is_none()
@@ -463,6 +458,7 @@ const fn black() -> Layer {
         opacity: Tween::constant(1.0),
         blend: Blend::Alpha,
         filter: None,
+        standard: None,
     }
 }
 
@@ -677,25 +673,11 @@ impl ConfigScreen {
         Ok(true)
     }
 
-    /// Whether option `id` is greyed: it takes no focus and no pointer.
-    fn greyed(&self, id: &str) -> bool {
-        self.pad == Pad::Vita && aspect(id)
-    }
-
-    /// The opacity `button`'s picture is drawn at, over its own.
-    fn shade(&self, button: Option<&str>) -> f32 {
-        if button.is_some_and(|id| self.greyed(id)) {
-            title::DISABLED
-        } else {
-            1.0
-        }
-    }
-
     /// Puts the focus on the page's first stop; on none while the page still loads, so its load puts it there.
     fn focus_first(&mut self, time: Micros) {
         let first = self
             .dialog(self.page)
-            .and_then(|page| page.tab_stops().find(|id| !self.greyed(id)));
+            .and_then(|page| page.tab_stops().next());
         let focus = first.and_then(|id| self.key(id));
         self.buttons.set(time, focus, self.buttons.over());
     }
@@ -727,7 +709,7 @@ impl ConfigScreen {
             .flat_map(Dialog::tab_stops);
         frame
             .filter(|id| *id != CLOSE)
-            .chain(page.filter(|id| !self.greyed(id)))
+            .chain(page)
             .chain([CLOSE])
             .filter_map(|id| self.key(id))
             .collect()
@@ -784,7 +766,7 @@ impl ConfigScreen {
         frame
             .hits(ORIGIN, x, y)
             .chain(page.into_iter().flat_map(|page| page.hits(ORIGIN, x, y)))
-            .find(|&id| !inert(id) && !self.greyed(id))
+            .find(|&id| !inert(id))
             .map(str::to_owned)
     }
 
@@ -1396,56 +1378,43 @@ mod tests {
         assert_eq!(escape, (Some(SystemSe::Cancel), Some(Command::Close)));
     }
 
-    /// The Vita's reader passes Display Aspect Ratio by: the focus, a stylus and a tap go nowhere on it, it draws at
-    /// half its alpha, and a stored value stands. On the PC's keys the row works.
+    /// Display Aspect Ratio is a row as every other, on a Vita's pad and touch as on the PC's keys and mouse.
     #[test]
-    fn the_vita_greys_the_aspect_row_and_the_desktop_keeps_it() {
+    fn the_aspect_row_takes_the_focus_a_press_and_a_tap_on_both_pads() {
         let mut system = System::default();
-        config::set(&mut system, "AspectRatio", "4:3".to_owned());
-        let focused = |screen: &ConfigScreen| {
-            let id = screen.buttons.focus().and_then(|key| screen.ids.get(key));
-            id.cloned().unwrap_or_default()
+        let standard = Command::Set {
+            key: "AspectRatio",
+            value: "4:3",
         };
-        let tap = || centre(696.0, 221.0, 238.0, 55.0);
-        let drawn = |pad| {
+        for pad in [Pad::Vita, Pad::Pc] {
+            config::set(&mut system, "AspectRatio", "16:9".to_owned());
             let mut screen = ConfigScreen::new(Page::Game, pad);
             let mut missing = Vec::new();
             let layers = screen.draw(0, 0, &system, &mut Svg(false), &mut missing);
             assert!(missing.is_empty(), "{missing:?}");
             // The 18+ switch's two pills draw last.
-            let page = &layers[layers.len() - 5..layers.len() - 2];
-            let alphas = page
-                .iter()
-                .map(|layer| layer.opacity.to)
-                .collect::<Vec<_>>();
-            (screen, alphas)
-        };
+            let row = &layers[layers.len() - 5..layers.len() - 2];
+            assert!(
+                row.iter()
+                    .all(|layer| layer.opacity.to.to_bits() == 1.0_f32.to_bits())
+            );
 
-        let (mut vita, alphas) = drawn(Pad::Vita);
-        assert_eq!(alphas, [0.5, 0.5, 1.0]);
-        assert_eq!(focused(&vita), "voicecut_yes_opt");
-        for forward in [Input::Right, Input::Left] {
-            for _ in 0..8 {
-                vita.input(1, forward, &system);
-                assert!(!aspect(&focused(&vita)), "{}", focused(&vita));
-            }
+            let focused = |screen: &ConfigScreen| {
+                let id = screen.buttons.focus().and_then(|key| screen.ids.get(key));
+                id.cloned().unwrap_or_default()
+            };
+            assert_eq!(focused(&screen), "aspect_16_9_opt");
+            screen.input(1, Input::Right, &system);
+            assert_eq!(focused(&screen), "aspect_4_3_opt");
+            let pressed = screen.input(2, Input::Confirm, &system);
+            assert_eq!(pressed, (Some(SystemSe::Check), Some(standard.clone())));
+
+            let tap = centre(947.0, 221.0, 238.0, 55.0);
+            let tapped = screen.input(3, tap, &system);
+            assert_eq!(tapped, (Some(SystemSe::Check), Some(standard.clone())));
+            config::set(&mut system, "AspectRatio", "4:3".to_owned());
+            assert!(screen.checked(&system, "aspect_4_3_opt"));
         }
-        let focus = focused(&vita);
-        assert_eq!(vita.input(2, tap(), &system), (None, None));
-        assert_eq!(focused(&vita), focus);
-        assert!(vita.checked(&system, "aspect_4_3_opt"));
-
-        let (mut desktop, alphas) = drawn(Pad::Pc);
-        assert_eq!(alphas, [1.0, 1.0, 1.0]);
-        assert_eq!(focused(&desktop), "aspect_16_9_opt");
-        let set = Command::Set {
-            key: "AspectRatio",
-            value: "16:9",
-        };
-        assert_eq!(
-            desktop.input(1, tap(), &system),
-            (Some(SystemSe::Check), Some(set))
-        );
     }
 
     /// A press held on a slider's track steps again 500 ms after it, then every 100 ms, as the PC's timer does, until the

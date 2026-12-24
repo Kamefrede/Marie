@@ -24,6 +24,7 @@ fn square(texture: TextureId) -> Layer {
         opacity: Tween::constant(1.0),
         blend: gfx::Blend::Alpha,
         filter: None,
+        standard: None,
     }
 }
 
@@ -64,6 +65,8 @@ fn main() {
         window: Vec::new(),
         overlap: None,
         effect: None,
+        aspect: format::tf::Aspect::Wide,
+        staged: 0,
     };
     scene.begin_overlap(0, 0, FADE, CaptureSlot(2), None);
     scene.layers = under.iter().copied().chain([green]).map(square).collect();

@@ -74,6 +74,7 @@ impl Pictures for Frame {
             opacity: Tween::constant(1.0),
             blend: Blend::Alpha,
             filter: None,
+            standard: None,
         }))
     }
 }

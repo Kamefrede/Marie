@@ -15,7 +15,7 @@
 //! with `g_pro` set the title waits for a press instead of playing the prologue. `--shots <frame,...>` writes those frames as `shot-<frame>.ppm`. `--inputs <file>` gives
 //! the player's input, one `<frame> <input>` line each, taken before that frame's step: `confirm`, `back`, `forward`,
 //! `hover <x> <y>` or `tap <x> <y>` in display pixels; `text <words>` answers the comment box's ask for a text as
-//! the Vita's keyboard does, and a bare `text` closes it with none. `--config <key>=<value>` sets a Config item over the system file's, `--stage 4:3` draws the story's pictures on the 4:3 stage, and `--skip-from <frame>` holds the skip button from that frame on, and `--skip-after-page <ms>` from that long after the first `_ms_page` or `_ms_pause` call (with `--at-pages` or `--at-frames`), and `--skip-until <label> <message> <segment>` lets it go at that page's call, then clicks each page 1 s after its call. `--play` runs in play mode: key waits hold until an input
+//! the Vita's keyboard does, and a bare `text` closes it with none. `--config <key>=<value>` sets a Config item over the system file's, and `--skip-from <frame>` holds the skip button from that frame on, and `--skip-after-page <ms>` from that long after the first `_ms_page` or `_ms_pause` call (with `--at-pages` or `--at-frames`), and `--skip-until <label> <message> <segment>` lets it go at that page's call, then clicks each page 1 s after its call. `--play` runs in play mode: key waits hold until an input
 //! advances them, and an open choice takes its cursor and pick from the inputs instead of stopping the run.
 //! `--save-at <frame> <file>` writes a save (`saves`) at the first key wait or open choice at or after that frame, or
 //! at the unanswered choice the run stops at before it; `--load <file>` starts from one instead of first boot.
@@ -102,6 +102,8 @@ struct Decoded {
     tiles: Vec<Pixels>,
     scale: [f32; 2],
     offset: [f32; 2],
+    /// What the picture's `4:3` line changes of that place.
+    standard: Option<scene::Reframe>,
 }
 
 /// What a worker loads, keyed by the name the engine asks for.
@@ -161,8 +163,6 @@ struct Loader {
     movies: HashMap<TextureId, Player>,
     /// Every resident movie's file below the archive root, by the texture it draws into.
     movie_paths: HashMap<TextureId, String>,
-    /// The `.tf` line its pictures are framed by.
-    aspect: Aspect,
     /// Every uploaded texture's [`Pixels::name`] and [`Pixels::cell`].
     names: HashMap<TextureId, trace::drawlist::Named>,
     /// The engine's own uploads it freed, each with the frame it freed it in: the GPU may draw it until that frame ends.
@@ -181,7 +181,6 @@ impl Loader {
 
     fn start(
         vfs: &Arc<Vfs<Archives>>,
-        aspect: Aspect,
         packs: Option<&Path>,
         renderer: render_wgpu::Renderer,
     ) -> Self {
@@ -203,8 +202,7 @@ impl Loader {
                         let Ok(job) = job else {
                             return;
                         };
-                        let decoded =
-                            decode(&vfs, aspect, packs.as_deref(), &dzis, &job, &mut rgba);
+                        let decoded = decode(&vfs, packs.as_deref(), &dzis, &job, &mut rgba);
                         if finished.send((job.key(), decoded)).is_err() {
                             return;
                         }
@@ -226,7 +224,6 @@ impl Loader {
             frame: 0,
             movies: HashMap::new(),
             movie_paths: HashMap::new(),
-            aspect,
             names: HashMap::new(),
             freed: Vec::new(),
             read: [0; 2],
@@ -411,6 +408,7 @@ impl Loader {
             opacity: Tween::constant(1.0),
             blend: gfx::Blend::Alpha,
             filter: None,
+            standard: decoded.standard,
         };
         let textures = layer.tiles().iter().map(|tile| tile.texture).collect();
         self.residency
@@ -504,15 +502,14 @@ fn take_voice_pauses(packs: Option<&Path>, engine: &mut Engine<'_>) -> Result<()
 /// joins `dzis`.
 fn decode(
     vfs: &Arc<Vfs<Archives>>,
-    aspect: Aspect,
     packs: Option<&Path>,
     dzis: &Mutex<BTreeSet<String>>,
     job: &Job,
     rgba: &mut Vec<u8>,
 ) -> Result<Decoded, String> {
     match job {
-        Job::Picture(name) => decode_picture(vfs, aspect, packs, dzis, name, rgba),
-        Job::Chara(path) => decode_svg(vfs, aspect, packs, dzis, path, rgba),
+        Job::Picture(name) => decode_picture(vfs, packs, dzis, name, rgba),
+        Job::Chara(path) => decode_svg(vfs, packs, dzis, path, rgba),
         Job::Story(path) => decode_unit(vfs, packs, dzis, path, rgba),
         Job::ScreenMovie(path) => decode_movie(
             vfs,
@@ -530,6 +527,7 @@ fn decode(
                 tiles,
                 scale: [1.0 / to_f32(width); 2],
                 offset: [0.0, 0.0],
+                standard: None,
             })
         }
         Job::Mask(name) => {
@@ -556,6 +554,7 @@ fn decode(
                 }],
                 scale: [1.0; 2],
                 offset: [0.0, 0.0],
+                standard: None,
             })
         }
     }
@@ -582,7 +581,6 @@ fn whole(name: String, rgba: &[u8], width: u32, height: u32) -> Pixels {
 
 fn decode_picture(
     vfs: &Arc<Vfs<Archives>>,
-    aspect: Aspect,
     packs: Option<&Path>,
     dzis: &Mutex<BTreeSet<String>>,
     name: &str,
@@ -595,7 +593,7 @@ fn decode_picture(
         return Err(format!("picture {name}: {path} is not blurred"));
     }
     match kind {
-        Kind::Svg => decode_svg_in(vfs, Some(aspect), packs, dzis, &path, blur, rgba),
+        Kind::Svg => decode_svg_in(vfs, packs, dzis, &path, blur, rgba, false),
         Kind::Png => {
             let image = codec::decode_png(&read(vfs, &path)?, rgba)
                 .map_err(|error| format!("{path}: {error}"))?;
@@ -650,40 +648,38 @@ fn decode_movie(
 
 fn decode_svg(
     vfs: &Vfs<Archives>,
-    aspect: Aspect,
     packs: Option<&Path>,
     dzis: &Mutex<BTreeSet<String>>,
     path: &str,
     rgba: &mut Vec<u8>,
 ) -> Result<Decoded, String> {
-    decode_svg_in(vfs, Some(aspect), packs, dzis, path, None, rgba)
+    decode_svg_in(vfs, packs, dzis, path, None, rgba, false)
 }
 
-/// A picture SVG placed on the display's page by its `.tf`'s `aspect` line, or without one its canvas in the unit square. `blur` blurs its one
+/// A picture SVG placed on the display's page by its `.tf`, or with `unit` its canvas in the unit square. `blur` blurs its one
 /// image's DZI before the placement, as the PC blurs `<image>.dzi@filter` (a fill stays as it is).
 fn decode_svg_in(
     vfs: &Vfs<Archives>,
-    aspect: Option<Aspect>,
     packs: Option<&Path>,
     dzis: &Mutex<BTreeSet<String>>,
     path: &str,
     blur: Option<f32>,
     rgba: &mut Vec<u8>,
+    unit: bool,
 ) -> Result<Decoded, String> {
     let bytes = read(vfs, path)?;
-    let unit = aspect.is_none();
-    let framing = match aspect {
-        None => Transform::IDENTITY,
-        Some(aspect) => picture::framing(
+    let framing = if unit {
+        None
+    } else {
+        picture::framing(
             path,
-            aspect,
             |path| vfs.lookup(path).is_some(),
             |path| read(vfs, path),
         )?
-        .unwrap_or(Transform::IDENTITY),
     };
-    let shape = svg::picture(&bytes, framing)
-        .ok_or_else(|| format!("{path}: an SVG shape not read yet"))?;
+    let wide = framing.map_or(Transform::IDENTITY, |framing| framing.wide);
+    let shape =
+        svg::picture(&bytes, wide).ok_or_else(|| format!("{path}: an SVG shape not read yet"))?;
     let (href, placement, size) = match shape {
         svg::Picture::Fill {
             colour,
@@ -698,6 +694,7 @@ fn decode_svg_in(
                 tiles: Vec::new(),
                 scale,
                 offset,
+                standard: None,
             });
         }
         svg::Picture::Image {
@@ -711,7 +708,8 @@ fn decode_svg_in(
     let image = format!("{dir}/{}", href.trim_start_matches("./"));
     let (tiles, vita_bytes, width, height) =
         decode_dzi_blurred(vfs, packs, dzis, &image, blur, rgba)?;
-    let (scale, offset) = engine::place_svg_picture(unit, placement, size, [width, height]);
+    let texels = [width, height];
+    let (scale, offset) = engine::place_svg_picture(unit, placement, size, texels);
     Ok(Decoded {
         fill: None,
         movie: None,
@@ -719,6 +717,8 @@ fn decode_svg_in(
         tiles,
         scale,
         offset,
+        standard: framing
+            .and_then(|framing| engine::reframe(&bytes, &framing, texels, (scale, offset))),
     })
 }
 
@@ -744,9 +744,10 @@ fn decode_unit(
         tiles,
         scale: [1.0 / to_f32(width), 1.0 / to_f32(height)],
         offset: [0.0; 2],
+        standard: None,
     };
     match found.rsplit_once('.').map(|(_, extension)| extension) {
-        Some("svg") => decode_svg_in(vfs, None, packs, dzis, &found, None, rgba),
+        Some("svg") => decode_svg_in(vfs, packs, dzis, &found, None, rgba, true),
         Some("png") => {
             let image = codec::decode_png(&read(vfs, &found)?, rgba)
                 .map_err(|error| format!("{found}: {error}"))?;
@@ -984,6 +985,7 @@ const fn placed(
         tiles,
         scale,
         offset,
+        standard: None,
     }
 }
 
@@ -1049,13 +1051,17 @@ impl Pictures for Loader {
         }
         let framing = picture::framing(
             &path,
-            self.aspect,
             |path| self.vfs.lookup(path).is_some(),
             |path| read(&self.vfs, path),
         )?;
-        let text = svg::framed(text, framing);
+        let standard = framing.map(|framing| svg::framed(text.clone(), Some(framing.standard)));
+        let text = svg::framed(text, framing.map(|framing| framing.wide));
         let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir).to_owned();
-        Ok(Some(Found::Svg { dir, text }))
+        Ok(Some(Found::Svg {
+            dir,
+            text,
+            standard,
+        }))
     }
 
     fn story_picture(&mut self, path: &str) -> Result<Option<Layer>, String> {
@@ -1181,7 +1187,7 @@ fn run(
     let exec = install::script(&vfs)?;
     fs::create_dir_all(out).map_err(|error| format!("{}: {error}", out.display()))?;
     let text_out = Box::new(create(&out.join("text.jsonl"))?);
-    let mut loader = Loader::start(&vfs, options.aspect, packs, renderer);
+    let mut loader = Loader::start(&vfs, packs, renderer);
     let mut recorder = options
         .drawlist
         .as_ref()
@@ -1551,7 +1557,6 @@ fn start<'a>(
     loader: &mut Loader,
 ) -> Result<Engine<'a>, String> {
     let mut engine = Engine::new(exec, Vec::new(), white)?;
-    engine.set_aspect(options.aspect);
     match read(&loader.vfs, engine::translation::PATH) {
         Ok(table) => engine.run.translation = table,
         Err(error) => engine.run.missing.push((0, error)),
@@ -1947,9 +1952,9 @@ fn take_input(
 }
 
 const USAGE: &str = "usage: marie --window [--saves <dir>] [--packs <install dir>] [--global <save>] [--load <file>] [--label <name>] \
-                     [--config <key>=<value>] [--stage 4:3] [--seen-every <n>] <game dir>\n       marie [--packs <install dir>] [--pc <PC game dir>] [--choices first|<picks file>] \
+                     [--config <key>=<value>] [--seen-every <n>] <game dir>\n       marie [--packs <install dir>] [--pc <PC game dir>] [--choices first|<picks file>] \
                      [--global <save>] [--inputs <file>] [--play] [--shots <frame,...>] \
-                     [--save-at <frame> <file>] [--load <file>] [--label <name>] [--config <key>=<value>] [--stage 4:3] [--seen-every <n>] [--skip-from <frame>] [--skip-after-page <ms> [--skip-until <label> <message> <segment>]] [--drawlist <file> --at-ms <ms[@prev[@prevprev[@reveal]]],...|from..to[:step]>|--at-ms-file <file> [--at-shots]|--at-pages [--page-times <pc.jsonl>]|--at-frames --page-times <pc.jsonl>] <data4.dat> <out dir> <frames>";
+                     [--save-at <frame> <file>] [--load <file>] [--label <name>] [--config <key>=<value>] [--seen-every <n>] [--skip-from <frame>] [--skip-after-page <ms> [--skip-until <label> <message> <segment>]] [--drawlist <file> --at-ms <ms[@prev[@prevprev[@reveal]]],...|from..to[:step]>|--at-ms-file <file> [--at-shots]|--at-pages [--page-times <pc.jsonl>]|--at-frames --page-times <pc.jsonl>] <data4.dat> <out dir> <frames>";
 
 #[derive(Default)]
 struct Options {
@@ -1969,8 +1974,6 @@ struct Options {
     label: Option<String>,
     /// `--config <key>=<value>`: Config items set over the system file's, as Config's click sets them.
     config: Vec<(String, String)>,
-    /// `--stage 4:3`: the story's pictures on the 4:3 stage. The screens and the text still take the 16:9 display.
-    aspect: Aspect,
     /// `--skip-from <frame>`: the skip button is held from that frame on. Needs `--play`. A press before the story
     /// shows, in the logo or the title, skips nothing: a screen takes it.
     skip_from: Option<u64>,
@@ -2098,7 +2101,7 @@ fn drawlist_flags<'a>(
 
 /// Refuses the headless run's options among `flags` for a window, which the player steers and which writes no records.
 fn refuse_headless(flags: &[String]) -> Result<(), String> {
-    const PLAYERS: [&str; 9] = [
+    const PLAYERS: [&str; 8] = [
         "--window",
         "--saves",
         "--packs",
@@ -2106,7 +2109,6 @@ fn refuse_headless(flags: &[String]) -> Result<(), String> {
         "--load",
         "--label",
         "--config",
-        "--stage",
         "--seen-every",
     ];
     flags
@@ -2206,14 +2208,6 @@ fn cli(all: &[String]) -> Result<(), String> {
             [flag, item, rest @ ..] if flag == "--config" => {
                 let (key, value) = item.split_once('=').ok_or("--config takes <key>=<value>")?;
                 options.config.push((key.to_owned(), value.to_owned()));
-                args = rest;
-            }
-            [flag, shape, rest @ ..] if flag == "--stage" => {
-                options.aspect = match shape.as_str() {
-                    "16:9" => Aspect::Wide,
-                    "4:3" => Aspect::Standard,
-                    _ => return Err("--stage takes 16:9 or 4:3".to_owned()),
-                };
                 args = rest;
             }
             [flag, frame, rest @ ..] if flag == "--skip-from" => {
@@ -2422,9 +2416,8 @@ mod tests {
         let vfs = Arc::new(archives::mount(Path::new(&data4), None).unwrap());
         let dzis = Mutex::new(BTreeSet::new());
         let mut rgba = Vec::new();
-        let sharp = decode_picture(&vfs, Aspect::Wide, None, &dzis, "bg_30b", &mut rgba).unwrap();
-        let blurred =
-            decode_picture(&vfs, Aspect::Wide, None, &dzis, "bg_30b@blur 3", &mut rgba).unwrap();
+        let sharp = decode_picture(&vfs, None, &dzis, "bg_30b", &mut rgba).unwrap();
+        let blurred = decode_picture(&vfs, None, &dzis, "bg_30b@blur 3", &mut rgba).unwrap();
         assert_eq!((sharp.scale, sharp.offset), (blurred.scale, blurred.offset));
         let mut want = assemble(&sharp.tiles);
         codec::blur(&mut want.rgba, want.width as usize, 3.0);

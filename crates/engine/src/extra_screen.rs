@@ -1123,6 +1123,7 @@ fn quad_layer(quad: &Quad, picture: Layer) -> Layer {
         blend: Blend::Alpha,
         content: picture.content,
         filter: None,
+        standard: None,
     }
 }
 
@@ -1139,6 +1140,7 @@ const fn black() -> Layer {
         opacity: Tween::constant(1.0),
         blend: Blend::Alpha,
         filter: None,
+        standard: None,
     }
 }
 

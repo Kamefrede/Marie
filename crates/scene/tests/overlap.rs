@@ -22,10 +22,13 @@ fn change() -> Scene {
             opacity: Tween::constant(1.0),
             blend: gfx::Blend::Alpha,
             filter: None,
+            standard: None,
         }],
         window: Vec::new(),
         overlap: None,
         effect: None,
+        aspect: format::tf::Aspect::Wide,
+        staged: 0,
     };
     scene.begin_overlap(FRAME, FRAME, 21 * FRAME, SLOT, Some(MASK));
     let tiles = vec![
@@ -56,6 +59,7 @@ fn change() -> Scene {
         opacity: Tween::constant(1.0),
         blend: gfx::Blend::Alpha,
         filter: None,
+        standard: None,
     });
     scene
 }

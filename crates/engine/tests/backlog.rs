@@ -91,6 +91,7 @@ impl Pictures for BacklogPictures {
             opacity: scene::Tween::constant(1.0),
             blend: gfx::Blend::Alpha,
             filter: None,
+            standard: None,
         }))
     }
 }

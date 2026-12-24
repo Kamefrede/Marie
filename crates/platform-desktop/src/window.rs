@@ -98,7 +98,7 @@ pub fn run(
     )?;
 
     let white = renderer.upload(1, 1, &[255; 4])?;
-    let mut loader = Loader::start(&vfs, options.aspect, packs, renderer);
+    let mut loader = Loader::start(&vfs, packs, renderer);
     loader.waits = false;
     let mut sound = sound::Sound::start(
         output::RATE,

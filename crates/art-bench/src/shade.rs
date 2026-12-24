@@ -56,6 +56,7 @@ fn picture(texture: gfx::TextureId) -> Layer {
         opacity: Tween::constant(1.0),
         blend: Blend::Alpha,
         filter: None,
+        standard: None,
     }
 }
 
@@ -73,15 +74,10 @@ pub fn scene<R: Renderer>(renderer: &mut R) -> Result<Scene, R::Error> {
         window: Vec::new(),
         overlap: None,
         effect: None,
+        aspect: format::tf::Aspect::Wide,
+        staged: 0,
     };
-    scene.begin_shade(
-        0,
-        0,
-        DURATION,
-        CaptureSlot(0),
-        CaptureSlot(2),
-        format::tf::Aspect::Wide,
-    );
+    scene.begin_shade(0, 0, DURATION, CaptureSlot(0), CaptureSlot(2));
     scene.layers = vec![picture(new)];
     Ok(scene)
 }

@@ -494,6 +494,7 @@ impl Pictures for OneMovie {
             opacity: scene::Tween::constant(1.0),
             blend: gfx::Blend::Alpha,
             filter: None,
+            standard: None,
         }))
     }
 

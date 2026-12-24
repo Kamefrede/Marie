@@ -450,6 +450,7 @@ impl MessageWindow {
                 blend: if add { Blend::Screen } else { Blend::Alpha },
                 content: picture.content,
                 filter: None,
+                standard: None,
             });
         }
         let animating = close != "off" && since < CLOSE_ANIMATE;
@@ -547,6 +548,7 @@ mod tests {
                 opacity: Tween::constant(1.0),
                 blend: Blend::Alpha,
                 filter: None,
+                standard: None,
             }))
         }
     }

@@ -56,6 +56,7 @@ fn picture(texture: gfx::TextureId) -> Layer {
         opacity: Tween::constant(1.0),
         blend: Blend::Alpha,
         filter: None,
+        standard: None,
     }
 }
 
@@ -83,15 +84,10 @@ fn main() -> Result<(), String> {
             window: Vec::new(),
             overlap: None,
             effect: None,
+            aspect: format::tf::Aspect::Wide,
+            staged: 0,
         };
-        scene.begin_shade(
-            0,
-            0,
-            1_000_000,
-            CaptureSlot(0),
-            CaptureSlot(2),
-            format::tf::Aspect::Wide,
-        );
+        scene.begin_shade(0, 0, 1_000_000, CaptureSlot(0), CaptureSlot(2));
         scene.layers = vec![picture(new)];
         // A frame takes the steps since the frame before: from the capture, one frame of an odd count's first step,
         // then two a frame, so each frame draws on the one before.

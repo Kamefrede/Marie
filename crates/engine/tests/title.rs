@@ -136,6 +136,7 @@ fn still(texture: u32) -> Layer {
         opacity: Tween::constant(1.0),
         blend: Blend::Alpha,
         filter: None,
+        standard: None,
     }
 }
 
@@ -226,6 +227,7 @@ impl Pictures for Title {
             opacity: Tween::constant(1.0),
             blend: Blend::Alpha,
             filter: None,
+            standard: None,
         }))
     }
 
@@ -305,6 +307,7 @@ impl Pictures for Title {
             opacity: Tween::constant(1.0),
             blend: Blend::Alpha,
             filter: None,
+            standard: None,
         }))
     }
 }

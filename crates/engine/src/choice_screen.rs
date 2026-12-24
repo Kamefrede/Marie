@@ -182,6 +182,7 @@ impl ChoiceScreen {
                     },
                     content: picture.content,
                     filter: None,
+                    standard: None,
                 });
             }
             self.shown.get_or_insert(frame);

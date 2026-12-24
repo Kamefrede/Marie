@@ -46,6 +46,7 @@ fn main() {
         opacity: Tween::constant(0.5),
         blend: gfx::Blend::Alpha,
         filter: None,
+        standard: None,
     };
     let scene = Scene {
         white,
@@ -53,6 +54,8 @@ fn main() {
         window: Vec::new(),
         overlap: None,
         effect: None,
+        aspect: format::tf::Aspect::Wide,
+        staged: 0,
     };
     renderer.submit(&scene.frame(0)).unwrap();
     let frame = renderer.read_frame().unwrap();

@@ -598,6 +598,7 @@ const fn paint(rect: [f32; 4], colour: [u8; 4], opacity: Tween) -> Layer {
         opacity,
         blend: Blend::Alpha,
         filter: None,
+        standard: None,
     }
 }
 

@@ -42,6 +42,7 @@ const fn empty() -> Layer {
         opacity: Tween::constant(1.0),
         blend: gfx::Blend::Alpha,
         filter: None,
+        standard: None,
     }
 }
 
@@ -314,7 +315,7 @@ impl Engine<'_> {
             return;
         }
         self.passing.frozen = Some(Frozen {
-            layers: self.scene.layers[..self.parts.staged.min(self.scene.layers.len())].to_vec(),
+            layers: self.scene.layers[..self.scene.staged.min(self.scene.layers.len())].to_vec(),
             window: self.scene.window.clone(),
             page: self.shown(),
             screen: self.screen(),

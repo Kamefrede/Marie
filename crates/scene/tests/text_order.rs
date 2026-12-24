@@ -16,6 +16,7 @@ const fn layer(content: Content) -> Layer {
         opacity: Tween::constant(1.0),
         blend: gfx::Blend::Alpha,
         filter: None,
+        standard: None,
     }
 }
 
@@ -89,6 +90,8 @@ fn screens() -> Scene {
         window: vec![fill(2)],
         overlap: None,
         effect: None,
+        aspect: format::tf::Aspect::Wide,
+        staged: 0,
     }
 }
 

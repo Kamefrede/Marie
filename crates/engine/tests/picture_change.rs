@@ -41,6 +41,7 @@ impl Pictures for Fixed {
             opacity: Tween::constant(1.0),
             blend: gfx::Blend::Alpha,
             filter: None,
+            standard: None,
         }))
     }
 
@@ -528,4 +529,26 @@ fn a_message_wait_requests_the_next_messages_pictures_so_the_change_starts_on_ti
     );
     assert_eq!(engine.run.changes.count(), 1);
     assert_eq!(engine.run.late_starts.len(), 0);
+}
+
+/// Config's Display Aspect Ratio acts on the next frame inside a running change, both ways, and nothing is asked again.
+#[test]
+fn the_aspect_ratio_switches_inside_a_change_on_the_next_frame() {
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let mut tags = Tags::default();
+    let tiles = |list: &gfx::DrawList| -> Vec<f32> {
+        let quads = list.passes.iter().flat_map(|pass| &pass.quads);
+        let tiles = quads.filter(|quad| quad.source == Source::Texture(TILE));
+        tiles
+            .map(|quad| quad.corners[3][0] - quad.corners[0][0])
+            .collect()
+    };
+    let mut widths = Vec::new();
+    for value in ["16:9", "4:3", "16:9"] {
+        engine.set_config("AspectRatio", value.to_owned());
+        let list = engine.step(&mut tags, &mut Fixed).unwrap();
+        widths.push(tiles(&list));
+    }
+    assert_eq!(widths, [[256.0], [192.0], [256.0]]);
 }

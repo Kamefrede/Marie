@@ -274,6 +274,13 @@ mod vita {
         exit_process();
     }
 
+    /// A story SVG's directory and its text, framed by its `.tf`'s `16:9` line and by its `4:3` one when it has a `.tf`.
+    struct StoryText {
+        dir: String,
+        text: String,
+        standard: Option<String>,
+    }
+
     /// A decode the worker finished, waiting for the frame thread to make textures of it.
     enum Decoded {
         /// A pack inflated into texture memory: its tiles' layouts, the grid, and the picture's place.
@@ -286,6 +293,8 @@ mod vita {
             picture: [u32; 2],
             scale: [f32; 2],
             offset: [f32; 2],
+            /// What the picture's `4:3` line changes of that place.
+            standard: Option<scene::Reframe>,
             /// The DZI and blur an exact copy decodes from, for a picture whose pack is BC.
             source: Option<(String, Option<f32>)>,
         },
@@ -298,8 +307,8 @@ mod vita {
         },
         /// A screen's SVG text.
         Text(String),
-        /// A story picture's SVG directory and text when it is a story SVG, else `None`.
-        Story(Option<(String, String)>),
+        /// A story picture's SVG when it is a story SVG, else `None`.
+        Story(Option<StoryText>),
         /// A movie, its visible size, its length and its video packet times in microseconds.
         Movie(Movie, (u32, u32), u64, Vec<u64>),
         /// A movie not opened, as another one is.
@@ -478,7 +487,7 @@ mod vita {
         Layer(Layer),
         Mask(scene::Mask),
         Text(String),
-        Story(Option<(String, String)>),
+        Story(Option<StoryText>),
         Failed(String),
     }
 
@@ -777,9 +786,10 @@ mod vita {
                         stats.1 += 1;
                         stats.2 += text.len();
                     }
-                    Slot::Story(Some((dir, text))) => {
+                    Slot::Story(Some(story)) => {
+                        let standard = story.standard.as_ref().map_or(0, String::len);
                         stats.1 += 1;
-                        stats.2 += dir.len() + text.len();
+                        stats.2 += story.dir.len() + story.text.len() + standard;
                     }
                     Slot::Loading => stats.3 += 1,
                     Slot::Story(None) | Slot::Layer(_) | Slot::Mask(_) | Slot::Failed(_) => {}
@@ -1358,6 +1368,7 @@ mod vita {
                     opacity: Tween::constant(1.0),
                     blend: gfx::Blend::Alpha,
                     filter: None,
+                    standard: None,
                 }),
             ))
         }
@@ -1465,6 +1476,7 @@ mod vita {
                     picture,
                     scale,
                     offset,
+                    standard,
                     source: _,
                 } => {
                     let bytes = memory.bytes().len();
@@ -1496,7 +1508,11 @@ mod vita {
                             border: codec::tiles::BORDER,
                         });
                     }
-                    Ok((bytes, layer_slot(Content::Picture(tiles), scale, offset)))
+                    let layer = Layer {
+                        standard,
+                        ..whole_layer(Content::Picture(tiles), scale, offset)
+                    };
+                    Ok((bytes, Slot::Layer(layer)))
                 }
             }
         }
@@ -1580,9 +1596,10 @@ mod vita {
             match self.poll(Job::StorySvg(name.to_owned())) {
                 None | Some(Slot::Loading) => Ok(None),
                 Some(Slot::Story(None)) => Ok(Some(Found::Flat)),
-                Some(Slot::Story(Some((dir, text)))) => Ok(Some(Found::Svg {
-                    dir: dir.clone(),
-                    text: text.clone(),
+                Some(Slot::Story(Some(story))) => Ok(Some(Found::Svg {
+                    dir: story.dir.clone(),
+                    text: story.text.clone(),
+                    standard: story.standard.clone(),
                 })),
                 Some(Slot::Layer(_) | Slot::Mask(_) | Slot::Text(_)) => {
                     Err(format!("story picture {name} decoded as another kind"))
@@ -1802,13 +1819,17 @@ mod vita {
             }
             let framing = picture::framing(
                 &path,
-                Aspect::Wide,
                 |path| self.vfs.lookup(path).is_some(),
                 |path| read(&self.vfs, path),
             )?;
-            let text = svg::framed(text, framing);
+            let standard = framing.map(|framing| svg::framed(text.clone(), Some(framing.standard)));
+            let text = svg::framed(text, framing.map(|framing| framing.wide));
             let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir).to_owned();
-            Ok(Decoded::Story(Some((dir, text))))
+            Ok(Decoded::Story(Some(StoryText {
+                dir,
+                text,
+                standard,
+            })))
         }
 
         /// A picture SVG placed on the display's page, or with `unit` its canvas in the unit square.
@@ -1816,17 +1837,16 @@ mod vita {
         fn svg(&self, path: &str, blur: Option<f32>, unit: bool) -> Result<Decoded, String> {
             let bytes = read(&self.vfs, path)?;
             let framing = if unit {
-                Transform::IDENTITY
+                None
             } else {
                 picture::framing(
                     path,
-                    Aspect::Wide,
                     |path| self.vfs.lookup(path).is_some(),
                     |path| read(&self.vfs, path),
                 )?
-                .unwrap_or(Transform::IDENTITY)
             };
-            let shape = svg::picture(&bytes, framing)
+            let wide = framing.map_or(Transform::IDENTITY, |framing| framing.wide);
+            let shape = svg::picture(&bytes, wide)
                 .ok_or_else(|| format!("{path}: an SVG shape not read yet"))?;
             let (href, placement, size) = match shape {
                 svg::Picture::Fill {
@@ -1856,8 +1876,13 @@ mod vita {
                 |amount| scene::filter::blurred(&LEVEL.to_string(), amount),
             );
             let (inflated, width, height) = self.dzi_level(&image, &pack)?;
-            let (scale, offset) = engine::place_svg_picture(unit, placement, size, [width, height]);
-            let decoded = placed(inflated, [width, height], (scale, offset));
+            let texels = [width, height];
+            let place = engine::place_svg_picture(unit, placement, size, texels);
+            let mut decoded = placed(inflated, texels, place);
+            if let Decoded::Picture { standard, .. } = &mut decoded {
+                *standard =
+                    framing.and_then(|framing| engine::reframe(&bytes, &framing, texels, place));
+            }
             Ok(with_source(decoded, &image, blur))
         }
 
@@ -2061,7 +2086,11 @@ mod vita {
 
     /// A picture's slot: `content` whole and unfiltered, placed by `scale` and `offset`.
     const fn layer_slot(content: Content, scale: [f32; 2], offset: [f32; 2]) -> Slot {
-        Slot::Layer(Layer {
+        Slot::Layer(whole_layer(content, scale, offset))
+    }
+
+    const fn whole_layer(content: Content, scale: [f32; 2], offset: [f32; 2]) -> Layer {
+        Layer {
             content,
             scale,
             turn: 0.0,
@@ -2069,7 +2098,8 @@ mod vita {
             opacity: Tween::constant(1.0),
             blend: gfx::Blend::Alpha,
             filter: None,
-        })
+            standard: None,
+        }
     }
 
     fn placed(
@@ -2085,6 +2115,7 @@ mod vita {
             picture,
             scale,
             offset,
+            standard: None,
             source: None,
         }
     }

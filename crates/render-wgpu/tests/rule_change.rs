@@ -37,6 +37,7 @@ fn picture(texture: TextureId, height: u32) -> Layer {
         opacity: Tween::constant(1.0),
         blend: gfx::Blend::Alpha,
         filter: None,
+        standard: None,
     }
 }
 
@@ -112,6 +113,7 @@ fn main() {
         opacity: Tween::constant(1.0),
         blend: gfx::Blend::Over,
         filter: None,
+        standard: None,
     };
     let scene = Scene {
         white,
@@ -119,6 +121,8 @@ fn main() {
         window: Vec::new(),
         overlap: None,
         effect: None,
+        aspect: format::tf::Aspect::Wide,
+        staged: 0,
     };
 
     // The middle of each band's display columns, and display rows inside the new picture and inside the old alone.
