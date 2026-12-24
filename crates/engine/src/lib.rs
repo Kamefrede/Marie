@@ -1278,8 +1278,9 @@ pub struct Engine<'a> {
     bgm_duck: BgmDuck,
     /// Pages cleared since the platform last took them, each with the alignment and the boxes it showed with.
     pub pages: Vec<(Vec<u32>, scene::text::Align, scene::text::Boxes)>,
-    /// The messages the last lookahead ran past, every branch's in order, so the platform can prepare their text.
-    pub ahead: Vec<u32>,
+    /// The page on show as the last lookahead found it, then the pages it ran past, every branch's in order, so the platform
+    /// can prepare their text. A page stands once for each segment that adds messages to it.
+    pub ahead: Vec<scene::page::Shown>,
     /// Audio commands since the platform last took them, in script order.
     pub audio: Vec<Audio>,
     /// A load's rising starts and when they play: see [`save::LOAD_START_MS`].
@@ -1594,6 +1595,53 @@ pub struct StepTimes {
     pub stage_us: u64,
     /// Of `draw_us`: the open screens and dialogs.
     pub dialogs_us: u64,
+}
+
+/// The page and what it is laid out by, as the lookahead's commands change them.
+#[derive(Clone)]
+struct PageAhead {
+    messages: Vec<u32>,
+    window: Window,
+    align: scene::text::Align,
+    font_size: u32,
+    speaker: Option<String>,
+}
+
+impl PageAhead {
+    /// Applies `command`, adding the page to `pages` where a segment of it shows.
+    fn take(&mut self, command: &Command, pages: &mut Vec<scene::page::Shown>) {
+        match command {
+            Command::Message(index) => self.messages.push(*index),
+            Command::MessageOut => self.show(pages),
+            Command::MessageClear => {
+                self.messages.clear();
+                self.speaker = None;
+            }
+            Command::MessageAlign { flags } => self.align = scene::text::Align::from_flags(*flags),
+            Command::FontSize { size } => {
+                self.font_size = size.unwrap_or(scene::text::FONT_SIZE);
+            }
+            Command::Speaker { name } => self.speaker = Some(name.clone()),
+            Command::MessageFrame { src: Some(src), .. } => self.window.frame = Some(src.clone()),
+            _ => {}
+        }
+    }
+
+    fn show(&self, pages: &mut Vec<scene::page::Shown>) {
+        if self.messages.is_empty() {
+            return;
+        }
+        let shown = message_window::shown(
+            &self.messages,
+            &self.window,
+            self.font_size,
+            self.align,
+            self.speaker.as_deref(),
+        );
+        if !pages.contains(&shown) {
+            pages.push(shown);
+        }
+    }
 }
 
 /// The message window's frame, whether it shows, and its text colour by the script's name.
@@ -5019,6 +5067,18 @@ impl<'a> Engine<'a> {
         self.screens = screens::Screens::split(fonts, made_for, &page, &voices);
     }
 
+    /// The page as the window lays it out, for [`scene::page::Story`].
+    #[must_use]
+    pub fn shown(&self) -> scene::page::Shown {
+        message_window::shown(
+            &self.page,
+            &self.window,
+            self.font_size,
+            self.align,
+            self.speaker.as_deref(),
+        )
+    }
+
     /// The letters of the page's screen on show, by [`scene::story::Page`]'s count: none without [`Run::fonts`].
     #[must_use]
     pub fn screen(&self) -> Option<std::ops::Range<usize>> {
@@ -5124,12 +5184,13 @@ impl<'a> Engine<'a> {
 
     /// At a message wait or the scenario start, requests the pictures the script names over the next messages, and at
     /// a choice over every branch's next messages, so they are resident before the change (architecture §3.4).
-    /// Returns the messages it ran past and the tiles a filter set among them draws ([`Engine::filters_ahead`]).
+    /// Returns the pages it ran past ([`Self::ahead`]) and the tiles a filter set among them draws ([`Engine::filters_ahead`]).
     fn look_ahead(
         &self,
         pictures: &mut impl Pictures,
-    ) -> (Vec<u32>, Vec<(TextureId, gfx::Filter)>) {
-        let (commands, title) = self.ahead_commands();
+    ) -> (Vec<scene::page::Shown>, Vec<(TextureId, gfx::Filter)>) {
+        let (runs, title) = self.ahead_commands();
+        let commands = runs.concat();
         let mut dresses = self.held_dresses();
         let (mut shown, mut blur) = self.held_cg();
         let mut requested = 0;
@@ -5222,14 +5283,31 @@ impl<'a> Engine<'a> {
         }
         let bakes = self.filters_ahead(&commands, pictures);
         pictures.look_ahead(false);
-        let messages = commands
-            .iter()
-            .filter_map(|command| match command {
-                Command::Message(index) => Some(*index),
-                _ => None,
-            })
-            .collect();
-        (messages, bakes)
+        (self.pages_ahead(&runs), bakes)
+    }
+
+    /// The page on show once the held commands apply, then each page `runs` go through, as the window will lay it out.
+    fn pages_ahead(&self, runs: &[Vec<Command>]) -> Vec<scene::page::Shown> {
+        let mut standing = PageAhead {
+            messages: self.page.clone(),
+            window: self.window.clone(),
+            align: self.align,
+            font_size: self.font_size,
+            speaker: self.speaker.clone(),
+        };
+        let mut pages = Vec::new();
+        for command in &self.held {
+            standing.take(command, &mut pages);
+        }
+        standing.show(&mut pages);
+        for run in runs {
+            let mut standing = standing.clone();
+            for command in run {
+                standing.take(command, &mut pages);
+            }
+            standing.show(&mut pages);
+        }
+        pages
     }
 
     /// The picture tiles a filter the script sets over the next messages will draw through: the charas or the `<cg>`
@@ -5310,21 +5388,21 @@ impl<'a> Engine<'a> {
         self.bakes.queue.pop_front()
     }
 
-    /// The scene commands the script issues over the next messages, every branch's at a choice, and whether one
+    /// The scene commands the script issues over the next messages, one run for each branch at a choice, and whether one
     /// path returns to the title.
-    fn ahead_commands(&self) -> (Vec<Command>, bool) {
+    fn ahead_commands(&self) -> (Vec<Vec<Command>>, bool) {
         let mut commands = Vec::new();
-        let mut title = false;
-        match self.run_ahead(Vec::new(), &mut commands) {
-            Ahead::Choice(options) => {
-                for pick in options {
-                    title |= matches!(self.run_ahead(vec![pick], &mut commands), Ahead::Title);
-                }
+        let first = self.run_ahead(Vec::new(), &mut commands);
+        let mut runs = vec![commands];
+        let mut title = matches!(first, Ahead::Title);
+        if let Ahead::Choice(options) = first {
+            for pick in options {
+                let mut commands = Vec::new();
+                title |= matches!(self.run_ahead(vec![pick], &mut commands), Ahead::Title);
+                runs.push(commands);
             }
-            Ahead::Title => title = true,
-            Ahead::Other => {}
         }
-        (commands, title)
+        (runs, title)
     }
 
     /// Each character's dress once the held commands apply.

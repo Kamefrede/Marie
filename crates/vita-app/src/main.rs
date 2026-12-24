@@ -3055,7 +3055,12 @@ mod vita {
                 engine.text_boxes(),
                 engine.name(),
             )?;
-            self.window.prepare(exec, &engine.ahead, GLYPHS_AHEAD)
+            let ahead: Vec<u32> = engine
+                .ahead
+                .iter()
+                .flat_map(|page| page.messages.iter().copied())
+                .collect();
+            self.window.prepare(exec, &ahead, GLYPHS_AHEAD)
         }
 
         /// Adds the page and the option texts to the frame.

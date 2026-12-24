@@ -24,6 +24,27 @@ pub fn column(window: &Window) -> scene::story::Column {
     }
 }
 
+/// `messages` as `window` lays them out, with `speaker` in the frame that has a name box.
+#[must_use]
+pub fn shown(
+    messages: &[u32],
+    window: &Window,
+    font_size: u32,
+    align: scene::text::Align,
+    speaker: Option<&str>,
+) -> scene::page::Shown {
+    let column = column(window);
+    scene::page::Shown {
+        messages: messages.to_vec(),
+        column,
+        style: scene::story::Style::new(Some(font_size)),
+        align,
+        name: speaker
+            .filter(|_| column == scene::story::SHORT)
+            .map(str::to_owned),
+    }
+}
+
 /// The page's logical width and the display's scale and bar, as the choice screen's (architecture §2.5).
 const SCALE: f32 = 960.0 / 1024.0;
 const TOP: f32 = 2.0;

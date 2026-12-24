@@ -5,6 +5,9 @@ use engine::{Engine, MaskError, Pictures};
 use format::exec::{Exec, Function, Label, Variable};
 use gfx::TextureId;
 use scene::Layer;
+use scene::page::Shown;
+use scene::story::{SHORT, Style};
+use scene::text::Align;
 use trace::{Event, Sink};
 
 const OPEN_DIALOG: u8 = 0;
@@ -95,5 +98,14 @@ fn the_title_dialog_looks_ahead_to_the_first_page() {
     engine.step(&mut Ignore, &mut NoPictures).unwrap();
 
     assert_eq!(engine.page, []);
-    assert_eq!(engine.ahead, [FIRST_MESSAGE]);
+    assert_eq!(
+        engine.ahead,
+        [Shown {
+            messages: vec![FIRST_MESSAGE],
+            column: SHORT,
+            style: Style::new(None),
+            align: Align::TOP,
+            name: None,
+        }]
+    );
 }
