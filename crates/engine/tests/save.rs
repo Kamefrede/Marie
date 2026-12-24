@@ -795,6 +795,25 @@ fn a_load_from_any_later_frame_starts_as_in_a_fresh_engine() {
     }
 }
 
+/// A save of a script whose labels stand elsewhere is refused though its memory fits, and one of the same script loads.
+#[test]
+fn a_save_of_another_script_is_refused() {
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let save = loop {
+        if let Ok(save) = engine.save() {
+            break save;
+        }
+        engine.step(&mut Log::default(), &mut Fixed).unwrap();
+    };
+    let mut other = exec.clone();
+    other.labels.last_mut().unwrap().offset += 1;
+    let mut engine = Engine::new(&other, Vec::new(), WHITE).unwrap();
+    assert!(engine.load(save.clone(), &mut Fixed).is_err());
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    engine.load(save, &mut Fixed).unwrap();
+}
+
 /// A save the VM cannot take (its memory sized for another script) loaded into an engine at each later frame: the
 /// load fails and the game runs on as an engine that never tried it.
 #[test]

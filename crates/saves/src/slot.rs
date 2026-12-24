@@ -351,6 +351,7 @@ mod tests {
 
     fn save(frame: u64) -> Save {
         Save {
+            script: 9,
             frame,
             vm: vm::State {
                 memory: vec![1, 2, 3],

@@ -129,6 +129,7 @@ fn made_up() -> Save {
         text: text.into(),
     };
     Save {
+        script: 0x1112_1314_1516_1718,
         frame: 0x0102_0304_0506_0708,
         vm: vm::State {
             memory: vec![1, 2, 3, 0xff],

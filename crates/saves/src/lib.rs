@@ -38,6 +38,8 @@ pub struct LogEntry {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Save {
+    /// The script the save was made with: a hash of what `vm` and the message indices point into.
+    pub script: u64,
     pub frame: u64,
     pub vm: vm::State,
     pub natives: natives::State,
@@ -64,6 +66,7 @@ impl Save {
     pub fn to_bytes(&self) -> Result<Vec<u8>, String> {
         let mut out = Writer(MAGIC.to_vec());
         out.u32(VERSION);
+        out.u64(self.script);
         out.u64(self.frame);
         out.bytes(&self.vm.memory);
         out.u32s(&self.vm.stack);
@@ -117,6 +120,7 @@ impl Save {
                 "save version {version}, this build reads {VERSION}"
             ));
         }
+        let script = input.u64()?;
         let frame = input.u64()?;
         let vm = vm::State {
             memory: input.bytes()?,
@@ -165,6 +169,7 @@ impl Save {
             return Err(format!("{} bytes after the save", input.0.len()));
         }
         Ok(Self {
+            script,
             frame,
             vm,
             natives,

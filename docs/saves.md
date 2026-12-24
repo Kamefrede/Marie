@@ -11,6 +11,9 @@ A player's saves live in `ux0:data/marie/saves` (Vita) and survive a reinstall. 
 - **What the bytes mean**: script memory and `ip`/`sp`/`fp` index the released scenario. An update that changes the compiled scenario
   the VM runs strands every save as surely as a layout change does.
 
+A save holds a hash of its script's layout (`script_id` in `crates/engine/src/save.rs`), and a load refuses another script's. The
+script is the spliced one (`install::script`), so a change to `format::splice` is a change of the scenario too.
+
 Nothing is frozen yet. Until the release, a change bumps `VERSION` and re-records the stored file.
 
 ## The rule after the release

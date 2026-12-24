@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, VecDeque};
 
+use format::exec::Exec;
 use natives::{Command, Wait};
 use saves::Save;
 use saves::slot::{self, Head, Slot, Store};
@@ -346,6 +347,28 @@ fn fold_char(
     standing.push((folded, time));
 }
 
+/// Names a script by where its labels stand and how much memory, code and text it holds: what a save's addresses and
+/// message indices point into. The code itself is left out, 3 MB the Vita would hash at each save.
+fn script_id(exec: &Exec) -> u64 {
+    let sizes = [
+        exec.memory_size as usize,
+        exec.code.len(),
+        exec.data.len(),
+        exec.message_index.len(),
+        exec.messages.len(),
+    ];
+    let mut bytes: Vec<u8> = sizes
+        .iter()
+        .flat_map(|&size| (size as u64).to_le_bytes())
+        .collect();
+    for label in &exec.labels {
+        bytes.extend_from_slice(label.name.as_bytes());
+        bytes.push(0);
+        bytes.extend_from_slice(&label.offset.to_le_bytes());
+    }
+    trace::fnv1a64(&bytes)
+}
+
 impl Engine<'_> {
     /// Saves to `slot` of `store` with `comment`, the head's thumbnail the platform's capture of the story's frame
     /// and its label the script label the script stands in.
@@ -423,6 +446,7 @@ impl Engine<'_> {
             ));
         }
         Ok(Save {
+            script: script_id(self.exec),
             frame: self.frame,
             vm: self.vm.state(),
             natives: self.natives.state(),
@@ -505,6 +529,9 @@ impl Engine<'_> {
     /// # Errors
     /// When the save was made with another script; the engine then runs on as before the load.
     pub fn load(&mut self, mut save: Save, pictures: &mut impl Pictures) -> Result<(), String> {
+        if save.script != script_id(self.exec) {
+            return Err("the save was made with another script".to_owned());
+        }
         let logged = save.log.iter().flat_map(|entry| &entry.messages);
         if let Some(index) = logged
             .copied()
