@@ -460,6 +460,27 @@ fn read(vfs: &Vfs<Archives>, path: &str) -> Result<Vec<u8>, String> {
     vfs.read(entry, 0, len)
 }
 
+/// Hands `engine` the table of voice pauses in the `game.dat` beside `packs`, the Vita install's folder. The PC's own
+/// files hold none: auto then leaves a screen by its letters' share.
+fn take_voice_pauses(packs: Option<&Path>, engine: &mut Engine<'_>) -> Result<(), String> {
+    let Some(game) = packs
+        .and_then(Path::parent)
+        .map(|folder| folder.join(res::GAME))
+        .filter(|game| game.is_file())
+    else {
+        return Ok(());
+    };
+    let vfs = archives::mount_game(&game)?;
+    let taken = vfs.lookup(engine::voice_pauses::FILE).is_some()
+        && engine.take_voice_pauses(&read(&vfs, engine::voice_pauses::FILE)?);
+    if taken {
+        println!("{} voice pauses", engine.run.voice_pauses.len());
+    } else {
+        println!("no voice pauses of this script in {}", game.display());
+    }
+    Ok(())
+}
+
 /// With `packs`, DZI tiles come from that Vita install folder's packs instead of the lossless tiles. Every DZI read
 /// joins `dzis`.
 fn decode(
@@ -1113,6 +1134,7 @@ fn run(
     let mut pages = at_pages(options)?;
     let mut writer = trace_writer(&exec, out, &start_point(options))?;
     let mut engine = start(&exec, white, options, &mut loader)?;
+    take_voice_pauses(packs, &mut engine)?;
     let mut text = TextLog::new(&vfs, text_out, &mut engine, &mut loader.renderer)?;
     let mut save_at = options.save_at.clone();
     let mut frames = frames_csv(out)?;

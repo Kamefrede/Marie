@@ -18,7 +18,13 @@ pub const DEFAULT_FRAME: &str = "normal";
 /// The box the story's own text stands in under `window`'s frame.
 #[must_use]
 pub fn column(window: &Window) -> scene::story::Column {
-    match window.frame.as_deref().unwrap_or(DEFAULT_FRAME) {
+    frame_column(window.frame.as_deref().unwrap_or(DEFAULT_FRAME))
+}
+
+/// The box the story's own text stands in under the frame `name`.
+#[must_use]
+pub fn frame_column(name: &str) -> scene::story::Column {
+    match name {
         DEFAULT_FRAME => scene::story::SHORT,
         _ => scene::story::TALL,
     }

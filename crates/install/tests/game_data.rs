@@ -153,6 +153,6 @@ fn game_dat_keeps_every_full_size_tile_a_bc_pack_stands_for() {
         "kept by the rule, named by no DZI: {} files, {} B",
         unnamed.0, unnamed.1
     );
-    let layout = game::Layout::of(archives.index().iter()).unwrap();
+    let layout = game::Layout::of(archives.index().iter(), Vec::new()).unwrap();
     println!("game.dat: {} B", layout.bytes());
 }

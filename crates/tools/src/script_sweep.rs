@@ -223,6 +223,8 @@ pub struct Shown {
     pub font_size: Option<u32>,
     pub flags: u8,
     pub speaker: Option<String>,
+    /// The voices the script plays on it.
+    pub voices: Vec<String>,
 }
 
 impl Shown {
@@ -230,6 +232,7 @@ impl Shown {
     fn take(&mut self, command: &natives::Command) -> Option<Self> {
         match command {
             natives::Command::Message(index) => self.messages.push(*index),
+            natives::Command::Voice { name } => self.voices.push(name.clone()),
             natives::Command::Speaker { name } => self.speaker = Some(name.clone()),
             natives::Command::FontSize { size } => self.font_size = *size,
             natives::Command::MessageAlign { flags } => self.flags = *flags,
@@ -240,6 +243,7 @@ impl Shown {
                 let page = self.clone();
                 self.messages.clear();
                 self.speaker = None;
+                self.voices.clear();
                 return (!page.messages.is_empty()).then_some(page);
             }
             _ => {}

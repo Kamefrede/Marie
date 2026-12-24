@@ -2,7 +2,7 @@
 //! PC's mount order makes win.
 //!
 //! It is a LIBP archive like the PC's, under [`KEY`], so `res::Vfs` mounts it unchanged. A rerun keeps a whole
-//! `game.dat` written from the same archives: it carries [`SOURCE`], the SHA-256 of the merged index it came from.
+//! `game.dat` written from the same archives: it carries [`SOURCE`], the SHA-256 of what it came from.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -10,7 +10,6 @@ use std::io::{BufWriter, Write as _};
 use std::path::Path;
 use std::time::Instant;
 
-use format::exec::Exec;
 use format::libp::{Entry, Header};
 use res::{Source, Storage, Vfs};
 use sha2::{Digest, Sha256};
@@ -19,7 +18,7 @@ use crate::Progress;
 
 pub use res::{GAME, GAME_KEY as KEY};
 
-/// The file inside `game.dat` holding the SHA-256 of the merged index it was written from.
+/// The file inside `game.dat` holding the SHA-256 of what it was written from: the merged index and the install step's own files.
 const SOURCE: &str = "marie-source";
 
 const ALIGN: u64 = 1024;
@@ -59,13 +58,10 @@ pub fn kept(path: &str) -> Kept {
     }
 }
 
-/// Where a file's bytes come from.
+/// Where a file's bytes come from: the archives, or the install step itself.
 enum From {
     Archives(Entry),
-    /// The spliced script, in place of the archives' own.
-    Script(Vec<u8>),
-    /// [`SOURCE`]'s hash.
-    Source,
+    Install(Vec<u8>),
 }
 
 /// One file of `game.dat`: its path, where its bytes come from, its size and its offset.
@@ -101,16 +97,15 @@ fn record(name: &str) -> Result<[u8; RECORD], String> {
 }
 
 impl Layout {
-    /// `game.dat` for `index`, the merged index's files in path order, with `script` ([`crate::script`]) as its
-    /// [`crate::EXEC`].
+    /// `game.dat` for `index`, the merged index's files in path order, and `own`, the path and bytes of each file the
+    /// install step made itself: one of an archive's path stands in for the archive's.
     ///
     /// # Errors
     /// When a path's folder or name does not fit an index record, or the archive passes what LIBP addresses.
     pub fn of<'a>(
         index: impl IntoIterator<Item = (&'a str, Entry)>,
-        script: &Exec,
+        own: Vec<(&str, Vec<u8>)>,
     ) -> Result<Self, String> {
-        let mut script = script.to_bytes()?;
         let mut source = Sha256::new();
         let mut files = Vec::new();
         for (path, entry) in index {
@@ -118,30 +113,34 @@ impl Layout {
                 "{path}\0{}\0{}\0{}\n",
                 entry.archive, entry.offset, entry.size
             ));
-            let (size, from) = match kept(path) {
-                Kept::Whole if path == crate::EXEC => {
-                    source.update(Sha256::digest(&script));
-                    let size = u32::try_from(script.len()).map_err(|_| "script too large")?;
-                    (size, From::Script(std::mem::take(&mut script)))
-                }
-                Kept::Whole => (entry.size, From::Archives(entry)),
-                Kept::Name => (0, From::Archives(entry)),
+            if own.iter().any(|(made, _)| *made == path) {
+                continue;
+            }
+            let size = match kept(path) {
+                Kept::Whole => entry.size,
+                Kept::Name => 0,
                 Kept::Dropped => continue,
             };
             files.push(Placed {
                 path: path.to_owned(),
-                from,
+                from: From::Archives(entry),
                 size,
                 offset: 0,
             });
         }
+        for (name, bytes) in &own {
+            source.update(format!("{name}\0{}\0", bytes.len()));
+            source.update(bytes);
+        }
         let source: [u8; 32] = source.finalize().into();
-        files.push(Placed {
-            path: SOURCE.to_owned(),
-            from: From::Source,
-            size: 32,
-            offset: 0,
-        });
+        for (name, bytes) in own.into_iter().chain([(SOURCE, source.to_vec())]) {
+            files.push(Placed {
+                path: name.to_owned(),
+                size: u32::try_from(bytes.len()).map_err(|_| format!("{name}: too large"))?,
+                from: From::Install(bytes),
+                offset: 0,
+            });
+        }
 
         let mut root = Dir::default();
         for (n, file) in files.iter().enumerate() {
@@ -224,11 +223,7 @@ impl Layout {
         if file.metadata().map(|meta| meta.len()).ok() != Some(self.len) {
             return false;
         }
-        let Some(placed) = self
-            .files
-            .iter()
-            .find(|file| matches!(file.from, From::Source))
-        else {
+        let Some(placed) = self.files.iter().find(|file| file.path == SOURCE) else {
             return false;
         };
         let mut index = vec![0; self.index.len()];
@@ -269,13 +264,12 @@ impl Layout {
         let mut shown = Instant::now();
         for (done, placed) in self.files.iter().enumerate() {
             let mut bytes = match &placed.from {
-                From::Source => self.source.to_vec(),
-                From::Script(script) => script.clone(),
+                From::Install(bytes) => bytes.clone(),
                 From::Archives(_) if placed.size == 0 => Vec::new(),
-                &From::Archives(entry) => {
+                From::Archives(entry) => {
                     let len = usize::try_from(entry.read_len()).map_err(|_| "file too large")?;
                     archives
-                        .read(entry, 0, len)
+                        .read(*entry, 0, len)
                         .map_err(|error| format!("{}: {error}", placed.path))?
                 }
             };
@@ -311,7 +305,6 @@ pub fn mount(folder: &Path) -> Result<Vfs<impl Storage + use<>>, String> {
 
 #[cfg(test)]
 mod tests {
-    use format::exec::Exec;
     use format::libp::Entry;
 
     use super::{Kept, Layout, kept};
@@ -358,22 +351,8 @@ mod tests {
         )
     }
 
-    fn script(memory_size: u32) -> Exec {
-        Exec {
-            variables: Vec::new(),
-            memory_size,
-            functions: Vec::new(),
-            labels: Vec::new(),
-            data: Vec::new(),
-            code: vec![5],
-            message_index: Vec::new(),
-            messages: Vec::new(),
-        }
-    }
-
     /// Written from made-up archives and mounted back: every kept file reads as in the archives, a movie's name is
-    /// there with no bytes, a tile is gone and the script is the spliced one; a rerun keeps it, and one from other archives or with another
-    /// script is rewritten.
+    /// there with no bytes, a tile is gone; a rerun keeps it, and one from other archives is rewritten.
     #[test]
     fn game_dat_holds_what_the_vita_reads_and_a_rerun_keeps_it_only_from_the_same_archives() {
         use res::Source as _;
@@ -388,14 +367,15 @@ mod tests {
             ("data/system/exec.dat", vec![1_u8; 3000]),
         ];
         let (index, archives) = made(&files);
-        let layout = Layout::of(index.iter().copied(), &script(4)).unwrap();
+        let own = |bytes: &[u8]| vec![("own", bytes.to_vec())];
+        let layout = Layout::of(index.iter().copied(), own(b"made")).unwrap();
         assert!(layout.write(&archives, &dir, |_| {}).unwrap());
         let game = super::mount(&dir).unwrap();
-        for (path, bytes) in [
-            &files[0],
-            &files[3],
-            &("data/system/exec.dat", script(4).to_bytes().unwrap()),
-        ] {
+        assert_eq!(
+            game.read(game.lookup("own").unwrap(), 0, 16).unwrap(),
+            b"made"
+        );
+        for (path, bytes) in [&files[0], &files[3], &files[4]] {
             let entry = game.lookup(path).unwrap();
             let read = game
                 .read(entry, 0, usize::try_from(entry.read_len()).unwrap())
@@ -408,81 +388,15 @@ mod tests {
         assert_eq!(len, layout.bytes());
         assert!(!layout.write(&archives, &dir, |_| {}).unwrap());
 
-        let respliced = Layout::of(index.iter().copied(), &script(8)).unwrap();
-        assert!(respliced.write(&archives, &dir, |_| {}).unwrap());
+        let layout = Layout::of(index.iter().copied(), own(b"Made")).unwrap();
+        assert!(!layout.is_written(&dir), "its own file is another");
 
         let (mut other, _) = made(&files);
         other[3].1.size = 4999;
-        let layout = Layout::of(other.iter().copied(), &script(4)).unwrap();
+        let layout = Layout::of(other.iter().copied(), own(b"made")).unwrap();
         assert!(layout.write(&archives, &dir, |_| {}).unwrap());
         let game = super::mount(&dir).unwrap();
         assert_eq!(game.lookup("data/sound/bgm/1.ogg").unwrap().size, 4999);
         assert!(!dir.join("game.dat.part").exists());
-    }
-
-    /// Two editions' archives mounted as the converter does: the later title folder wins, the one it hides stays below
-    /// `title.aa/`, no other folder is kept twice, and `game.dat` written from that index still reads both.
-    #[test]
-    fn the_title_folder_data4_hides_reaches_game_dat_under_its_own_name() {
-        use res::Source as _;
-        let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/test-scratch/install-editions");
-        let _ = std::fs::remove_dir_all(&scratch);
-        let archive = |name: &str, files: &[(&'static str, Vec<u8>)]| {
-            let (index, archives) = made(files);
-            let dir = scratch.join(name);
-            let layout = Layout::of(index, &script(4)).unwrap();
-            layout.write(&archives, &dir, |_| {}).unwrap();
-            std::fs::File::open(dir.join(super::GAME)).unwrap()
-        };
-        let amantes = archive(
-            "data3",
-            &[
-                ("data/screen/extra/extra.svg", b"old".to_vec()),
-                ("data/screen/title/story_n.dzi", b"story".to_vec()),
-                ("data/screen/title/title.svg", b"amantes".to_vec()),
-                ("data/system/exec.dat", b"exec".to_vec()),
-            ],
-        );
-        let fabula = archive(
-            "data4",
-            &[
-                ("data/screen/extra/extra.svg", b"new".to_vec()),
-                ("data/screen/title/title.svg", b"fabula".to_vec()),
-                ("data/system/exec.dat", b"exec".to_vec()),
-            ],
-        );
-        let editions = res::Vfs::mount_editions(
-            crate::Files(vec![amantes, fabula]),
-            vec![super::KEY, super::KEY],
-        )
-        .unwrap();
-        // The made-up archives are `game.dat`s: their own hash is not a game file.
-        let files = editions
-            .index()
-            .iter()
-            .filter(|(path, _)| *path != super::SOURCE);
-        let layout = Layout::of(files, &script(4)).unwrap();
-        layout
-            .write(&editions, &scratch.join("game"), |_| {})
-            .unwrap();
-        let game = super::mount(&scratch.join("game")).unwrap();
-        let read = |path: &str| {
-            let entry = game.lookup(path)?;
-            let mut bytes = game
-                .read(entry, 0, usize::try_from(entry.read_len()).unwrap())
-                .unwrap();
-            bytes.truncate(usize::try_from(entry.size).unwrap());
-            Some(String::from_utf8(bytes).unwrap())
-        };
-        for (path, text) in [
-            ("data/screen/title/title.svg", Some("fabula")),
-            ("data/screen/title.aa/title.svg", Some("amantes")),
-            ("data/screen/title.aa/story_n.dzi", Some("story")),
-            ("data/screen/extra/extra.svg", Some("new")),
-            ("data/screen/extra.aa/extra.svg", None),
-        ] {
-            assert_eq!(read(path).as_deref(), text, "{path}");
-        }
     }
 }

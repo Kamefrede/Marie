@@ -35,7 +35,8 @@ fn the_vita_and_the_desktop_play_the_same_spliced_script() {
     let folder =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/test-scratch/install-script");
     let _ = std::fs::remove_dir_all(&folder);
-    let layout = game::Layout::of([(EXEC, entry)], &spliced).unwrap();
+    let layout =
+        game::Layout::of([(EXEC, entry)], vec![(EXEC, spliced.to_bytes().unwrap())]).unwrap();
     assert!(layout.write(&archives, &folder, |_| {}).unwrap());
     let vita = game::mount(&folder).unwrap();
     // Not `assert_eq!`, which would print the game's text.

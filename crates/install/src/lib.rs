@@ -10,6 +10,7 @@ pub mod game;
 pub mod level;
 pub mod movie;
 mod ogg_granules;
+pub mod voice_pauses;
 
 use std::fmt::Write as _;
 use std::fs::{self, File};

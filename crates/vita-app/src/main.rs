@@ -3188,6 +3188,23 @@ mod vita {
         Ok(())
     }
 
+    /// Hands the engine the install's table of voice pauses. Without a good one auto leaves a screen by its letters'
+    /// share, so the run goes on.
+    fn take_voice_pauses(vfs: &Vfs<Archives>, engine: &mut Engine<'_>) {
+        let start = process_time_us();
+        let taken =
+            read(vfs, engine::voice_pauses::FILE).map(|file| engine.take_voice_pauses(&file));
+        log(&match taken {
+            Ok(true) => format!(
+                "marie: {} voice pauses, {} us",
+                engine.run.voice_pauses.len(),
+                process_time_us() - start
+            ),
+            Ok(false) => "marie: the voice pauses are of another script".to_owned(),
+            Err(error) => format!("marie: no voice pauses: {error}"),
+        });
+    }
+
     fn load_exec(vfs: &Vfs<Archives>) -> Result<Exec, String> {
         site(c"exec");
         Exec::parse(&read(vfs, "data/system/exec.dat")?).map_err(|error| error.to_string())
@@ -3270,6 +3287,7 @@ mod vita {
         site(c"engine and load");
         let mut player = Player::start()?;
         let mut engine = start_engine(&exec, white, &player, loader)?;
+        take_voice_pauses(vfs, &mut engine);
         let (mut text, boot_ms) = ready_boot(vfs, &mut engine, loader)?;
         let (mut save_at, mut shots, skips) = (save_at()?, shots()?, skips()?);
         let mut copy_dump = CopyDump::asked();

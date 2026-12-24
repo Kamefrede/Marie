@@ -1,5 +1,6 @@
-//! Where auto mode leaves a page's screen under its voice: the middle of a pause in the reading, which the install step
-//! finds in the voice's file. A cut without one leaves by the letters' share ([`crate::Engine`]'s `screen_leaves_ms`).
+//! Where auto mode leaves a page's screen under its voice: the middle of a pause in the reading.
+//!
+//! The install step finds the pauses in the voices' files. A cut without one leaves by the letters' share ([`crate::Engine`]'s `screen_leaves_ms`).
 
 use std::collections::BTreeMap;
 
@@ -53,12 +54,12 @@ impl VoicePauses {
     }
 
     #[must_use]
-    pub fn len(&self) -> usize {
+    pub const fn len(&self) -> usize {
         self.leaves.len()
     }
 
     #[must_use]
-    pub fn is_empty(&self) -> bool {
+    pub const fn is_empty(&self) -> bool {
         self.leaves.is_empty()
     }
 

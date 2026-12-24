@@ -2136,6 +2136,15 @@ impl<'a> Engine<'a> {
         extra::mark(&mut self.run.system, &self.run.gallery, name)
     }
 
+    /// Takes the install's table of voice pauses, the file [`voice_pauses::FILE`]: none when it is of another script.
+    /// Returns whether it took it.
+    pub fn take_voice_pauses(&mut self, file: &[u8]) -> bool {
+        let table = voice_pauses::VoicePauses::from_bytes(file, self.exec);
+        let taken = table.is_some();
+        self.run.voice_pauses = table.unwrap_or_default();
+        taken
+    }
+
     /// Reads the system file from `store` and fills the script's globals from it by name, so a changed script keeps the
     /// globals it still has. Returns whether the file was missing, when the PC's `global.dat` may load in its place. A
     /// damaged file is set aside and the game starts as new. A file the store cannot read (a card error, a locked
