@@ -237,22 +237,23 @@ impl Residency {
 
     /// Whether `texture`'s copy through `filter`, taking `bytes`, may be baked ahead of the frame that draws it: the
     /// pinned and loading bytes, the exact copies on screen and `bytes` stay within the budget, so the copy pushes out
-    /// nothing shown. Counts the copy when it may ([`Residency::copy`]).
+    /// nothing shown. Counts the copy when it may ([`Residency::copy`]), and the last ended frame as one that drew the
+    /// picture: the bake reads it as that frame is drawn, even when the lookahead that queued the bake has let it go.
     pub fn admit_copy(&mut self, texture: TextureId, filter: gfx::Filter, bytes: usize) -> bool {
         let Some(&slot) = self.owners.get(&texture) else {
             return false;
         };
-        if self.entries[slot]
+        let counted = self.entries[slot]
             .as_ref()
-            .is_some_and(|entry| entry.copies.contains(&(texture, filter)))
-        {
-            return true;
-        }
+            .is_some_and(|entry| entry.copies.contains(&(texture, filter)));
         let loading: usize = self.loading.values().sum();
-        if self.kept() + loading + bytes > self.budget {
+        if !counted && self.kept() + loading + bytes > self.budget {
             return false;
         }
         self.copy(texture, filter, bytes);
+        if let (Some(last), Some(entry)) = (self.last, self.entries[slot].as_mut()) {
+            entry.used = entry.used.max(last);
+        }
         true
     }
 

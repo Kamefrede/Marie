@@ -3144,10 +3144,10 @@ mod vita {
             let work: [usize; 3] = std::array::from_fn(|kind| now[kind] - self.counted[kind]);
             self.counted = now;
             let updates = std::mem::take(&mut loader.renderer.updates);
-            if updates.early_frees > 0 {
+            for early in &updates.early_frees {
                 log(&format!(
-                    "marie: {} textures freed while drawn, before frame {}",
-                    updates.early_frees, loader.frame
+                    "marie: freed while drawn, before frame {}: {early:?}, last drawn on {:?}",
+                    loader.frame, loader.drawn
                 ));
             }
             let submits = loader.renderer.submits;

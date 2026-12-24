@@ -218,12 +218,30 @@ pub struct Renderer {
 
 /// The cost of texture updates: how many waited for the GPU, and the microseconds spent waiting and writing; and the
 /// textures freed while the last submit drew them, each a fault of the caller's the free waited out.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Updates {
     pub waited: u32,
     pub wait_us: u64,
     pub write_us: u64,
-    pub early_frees: u32,
+    pub early_frees: Vec<EarlyFree>,
+}
+
+/// A texture freed while the last submit drew it.
+#[derive(Clone, Copy, Debug)]
+pub struct EarlyFree {
+    pub texture: gfx::TextureId,
+    /// Width and height in texels.
+    pub size: [u32; 2],
+    pub kind: FreedKind,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum FreedKind {
+    /// A picture's tile, exact or not, a mask or a thumbnail.
+    Picture,
+    /// A picture's copy baked through a filter.
+    Copy,
+    Movie,
 }
 
 /// The parts of a draw-list submit, in microseconds: waiting for the GPU to finish the last frame (`sceGxmFinish`),

@@ -28,9 +28,10 @@ use vitasdk_sys::{
 };
 
 use super::{
-    BUFFERS, FRAME_BYTES, Filter, HEIGHT, PITCH, Renderer, Submits, TexelFormat, TextureMemory,
-    UID_INVALID, WIDTH, alpha_over, checked_program, linear_texture, movie_texture, resource_index,
-    set_levels, set_sampler, swizzled_texture, to_words, wait_display,
+    BUFFERS, EarlyFree, FRAME_BYTES, Filter, FreedKind, HEIGHT, PITCH, Renderer, Submits,
+    TexelFormat, TextureMemory, UID_INVALID, WIDTH, alpha_over, checked_program, linear_texture,
+    movie_texture, resource_index, set_levels, set_sampler, swizzled_texture, to_words,
+    wait_display,
 };
 use crate::memory::{GpuBlock, Kind, Mapping, Patience, UNCACHED_BLOCK};
 use crate::movie::VideoFrame;
@@ -1338,10 +1339,25 @@ impl Renderer {
         let in_flight = usize::try_from(id.0)
             .ok()
             .and_then(|index| state.textures.get(index + 1))
-            .is_some_and(|entry| entry.drawn != 0 && entry.drawn == state.submits);
-        if in_flight {
+            .filter(|entry| entry.drawn != 0 && entry.drawn == state.submits)
+            .map(|entry| EarlyFree {
+                texture: id,
+                // SAFETY: `entry.texture` is a live texture this renderer initialised.
+                size: unsafe {
+                    [
+                        sceGxmTextureGetWidth(&raw const entry.texture),
+                        sceGxmTextureGetHeight(&raw const entry.texture),
+                    ]
+                },
+                kind: match entry.backing {
+                    Backing::Movie => FreedKind::Movie,
+                    Backing::Own { .. } => FreedKind::Copy,
+                    Backing::Shared(_) => FreedKind::Picture,
+                },
+            });
+        if let Some(early) = in_flight {
             self.wait_gpu();
-            self.updates.early_frees += 1;
+            self.updates.early_frees.push(early);
         }
         let state = self.draw_list_state()?;
         state.ahead.retain(|bake| bake.picture != id);

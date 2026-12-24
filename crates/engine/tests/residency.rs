@@ -162,6 +162,22 @@ fn a_load_evicts_before_its_bytes_arrive() {
     assert_eq!(residency.resident(), PICTURE);
 }
 
+/// A bake reads its picture on the frame that draws the copy. The queue outlives the lookahead that filled it, so the
+/// picture may be on no screen and in no lookahead by then: evicted on the next frame, it was freed under that draw.
+#[test]
+fn a_picture_baked_ahead_after_its_lookahead_left_it_waits_for_the_bakes_draw() {
+    let mut residency = Residency::new(BUDGET * 10);
+    residency.insert("left", PICTURE, vec![TextureId(1)], 0);
+    residency.end_frame(0, []);
+    residency.end_frame(1, []);
+    residency.end_frame(2, []);
+    assert!(residency.admit_copy(TextureId(1), INV, PICTURE));
+    residency.end_frame(3, []);
+    assert_eq!(residency.make_room(PICTURE), ["left"]);
+    assert_eq!(residency.fenced(1), [], "frame 2's draw reads it");
+    assert_eq!(residency.fenced(2), [TextureId(1)]);
+}
+
 #[test]
 fn room_for_a_refused_load_comes_from_the_longest_undrawn_and_never_from_the_screen() {
     let mut residency = Residency::new(BUDGET * 10);
