@@ -5899,13 +5899,8 @@ impl<'a> Engine<'a> {
         }
         let bakes = self.filters_ahead(&commands, pictures);
         pictures.look_ahead(false);
-        let (pages, before_choice) = self.pages_ahead(&runs);
         LookedAhead {
-            coming: scene::page::Coming {
-                pages,
-                options: Vec::new(),
-                before_choice,
-            },
+            coming: self.pages_ahead(&runs),
             options,
             bakes,
         }
@@ -5913,7 +5908,7 @@ impl<'a> Engine<'a> {
 
     /// The page on show once the held commands apply, then each page `runs` go through, as the window will lay it out, and
     /// how many of them come before the choice the first run ends at.
-    fn pages_ahead(&self, runs: &[Vec<Command>]) -> (Vec<scene::page::Shown>, usize) {
+    fn pages_ahead(&self, runs: &[Vec<Command>]) -> scene::page::Coming {
         let mut standing = PageAhead {
             messages: self.page.clone(),
             window: self.window.clone(),
@@ -5935,8 +5930,11 @@ impl<'a> Engine<'a> {
             standing.show(&mut pages);
             before_choice.get_or_insert(pages.len());
         }
-        let before_choice = before_choice.unwrap_or(pages.len());
-        (pages, before_choice)
+        scene::page::Coming {
+            before_choice: before_choice.unwrap_or(pages.len()),
+            pages,
+            options: Vec::new(),
+        }
     }
 
     /// The picture tiles a filter the script sets over the next messages will draw through: the charas or the `<cg>`

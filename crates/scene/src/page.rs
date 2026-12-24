@@ -269,7 +269,10 @@ impl Options {
                 .texts
                 .iter()
                 .zip(options)
-                .all(|((text, button), option)| *text == option.text && *button == option.button)
+                .all(|((text, button), option)| {
+                    *text == option.text
+                        && button.map(f32::to_bits) == option.button.map(f32::to_bits)
+                })
     }
 }
 

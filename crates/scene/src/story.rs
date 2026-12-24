@@ -91,6 +91,9 @@ pub const OPTION_STYLE: Style = Style {
     pitch: PITCH,
 };
 
+/// How far below its button's middle an option's line stands, as in the picture the owner picked: its baseline 12 px down.
+const OPTION_DROP: i32 = 5;
+
 /// A choice option's text, one line centred on its button.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OptionText {
@@ -709,7 +712,7 @@ impl Fonts {
         let [top, bottom] = [top, bottom].map(|edge| edge.round() as i32);
         let column = Column {
             left,
-            top,
+            top: top + OPTION_DROP,
             width: right - left,
             height: bottom - top,
         };
