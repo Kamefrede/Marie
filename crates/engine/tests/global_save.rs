@@ -2,7 +2,7 @@
 //! (`g_ex`) opens only when the save says the game was finished. A first boot without a save runs as before.
 
 use engine::config_screen::{ConfigScreen, Page};
-use engine::{Engine, Input, MaskError, Pad, Pictures};
+use engine::{Engine, Input, MaskError, Pictures};
 use format::exec::{Exec, Function, Label, Variable};
 use gfx::TextureId;
 use scene::Layer;
@@ -426,7 +426,7 @@ fn configs_switch_opens_the_scripts_extra_branch_from_then_on() {
     ] {
         let mut boot = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
         boot.load_system(&mut store).unwrap();
-        boot.config = Some(ConfigScreen::new(Page::Game, Pad::Pc));
+        boot.config = Some(ConfigScreen::new(Page::Game));
         boot.step(&mut Log::default(), &mut GamePage).unwrap();
         if let Some((x, y)) = press {
             boot.input(Input::Tap { x, y }, &mut Log::default())
@@ -462,7 +462,7 @@ fn a_save_inside_the_extra_branch_loads_there_with_the_switch_off() {
         let (x, y) = place;
         let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
         engine.load_system(store).unwrap();
-        engine.config = Some(ConfigScreen::new(Page::Game, Pad::Pc));
+        engine.config = Some(ConfigScreen::new(Page::Game));
         engine.step(&mut Log::default(), &mut GamePage).unwrap();
         engine
             .input(Input::Tap { x, y }, &mut Log::default())

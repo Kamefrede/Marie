@@ -762,8 +762,7 @@ impl Story {
         let standard = svg
             .standard
             .as_ref()
-            .map(|screen| scene::screen::play(screen, seconds))
-            .unwrap_or_default();
+            .map_or_else(Vec::new, |screen| scene::screen::play(screen, seconds));
         for (index, placed) in scene::screen::play(&svg.screen, seconds)
             .into_iter()
             .enumerate()
@@ -3502,10 +3501,7 @@ impl<'a> Engine<'a> {
             // Silent, and a plain 300 ms crossfade once the screen has loaded (leftovers-13 run w1: no sound from
             // the press to the open, one `EFFECT$` of 0.3 s).
             title::Action::Config => {
-                self.config = Some(config_screen::ConfigScreen::new(
-                    config_screen::Page::Game,
-                    self.pad,
-                ));
+                self.config = Some(config_screen::ConfigScreen::new(config_screen::Page::Game));
                 self.dialog_sweep = Some(Sweep::Due {
                     mask: None,
                     ms: CONFIG_OVER_TITLE_MS,
@@ -4636,7 +4632,7 @@ impl<'a> Engine<'a> {
                     _ => None,
                 };
                 self.config = Some(prepared.unwrap_or_else(|| {
-                    config_screen::ConfigScreen::new(config_screen::Page::Game, self.pad)
+                    config_screen::ConfigScreen::new(config_screen::Page::Game)
                 }));
             }
             menu::Command::Backlog => {
@@ -4909,10 +4905,7 @@ impl<'a> Engine<'a> {
             Some(menu::Command::Load) => file_screen::Mode::Load,
             Some(menu::Command::Config) => {
                 let prepared = self.prepared.get_or_insert_with(|| {
-                    Prepared::Config(config_screen::ConfigScreen::new(
-                        config_screen::Page::Game,
-                        self.pad,
-                    ))
+                    Prepared::Config(config_screen::ConfigScreen::new(config_screen::Page::Game))
                 });
                 if let Prepared::Config(screen) = prepared {
                     let _ = screen.load(pictures);

@@ -13,7 +13,7 @@ use scene::{Content, Layer, Micros, Tween};
 
 use crate::dialog::{self, Buttons, Dialog, KnobOver};
 use crate::title_screen::layer;
-use crate::{Input, Pad, Pictures, SystemSe, config};
+use crate::{Input, Pictures, SystemSe, config};
 
 pub const SVG: &str = "screen/config/config.svg";
 /// A tab switch's `<effect class='overlap' time='0.3'>` (`0x57d2d0`).
@@ -488,7 +488,6 @@ pub enum Command {
 
 pub struct ConfigScreen {
     pub page: Page,
-    pad: Pad,
     /// The page shown before the last tab switch and when the switch started: the two crossfade from there.
     pub switched: Option<(Page, Micros)>,
     /// The switch waits for the new page's first whole frame: its crossfade starts there.
@@ -542,10 +541,9 @@ impl ConfigScreen {
     }
 
     #[must_use]
-    pub fn new(page: Page, pad: Pad) -> Self {
+    pub fn new(page: Page) -> Self {
         Self {
             page,
-            pad,
             switched: None,
             fade_waits: false,
             page_live: false,
@@ -1003,11 +1001,10 @@ impl ConfigScreen {
                 if placed.button.is_some_and(no_character) {
                     continue;
                 }
-                let shade = self.shade(placed.button);
                 let labels = href == LABELS_PICTURE;
                 match pictures.screen_picture(&dialog.picture(href)) {
                     Ok(Some(picture)) => {
-                        let opacity = placed.opacity * shade * alpha;
+                        let opacity = placed.opacity * alpha;
                         let picture = if labels {
                             layers.extend(own_labels(placed, &picture, opacity));
                             without_old_label(picture)
@@ -1275,7 +1272,7 @@ mod tests {
     /// last whole frame.
     #[test]
     fn the_page_draws_over_the_whole_frame_over_black() {
-        let mut screen = ConfigScreen::new(Page::Text, Pad::Pc);
+        let mut screen = ConfigScreen::new(Page::Text);
         let system = System::default();
         let mut missing = Vec::new();
         let layers = screen.draw(0, 0, &system, &mut Svg(false), &mut missing);
@@ -1293,7 +1290,7 @@ mod tests {
     #[test]
     fn the_game_and_voice_pages_show_their_values() {
         let mut system = System::default();
-        let screen = ConfigScreen::new(Page::Game, Pad::Pc);
+        let screen = ConfigScreen::new(Page::Game);
         assert!(!screen.checked(&system, "branch_yes_opt"));
         assert!(screen.checked(&system, "branch_no_opt"));
         for (item, on, off) in [
@@ -1318,7 +1315,7 @@ mod tests {
         assert!(screen.checked(&system, "chara22_chk"));
         assert!(no_character("chara23_chk") && !no_character("chara22_chk"));
 
-        let mut screen = ConfigScreen::new(Page::Text, Pad::Pc);
+        let mut screen = ConfigScreen::new(Page::Text);
         assert!(screen.load(&mut Svg(false)).unwrap());
         let (sound, command) =
             screen.input(1, centre(50.0, 171.0, 121.0, 151.0), &System::default());
@@ -1337,7 +1334,7 @@ mod tests {
     /// A page still loading holds the last frame, and its crossfade starts on its own first whole frame.
     #[test]
     fn a_crossfade_starts_on_the_new_pages_first_whole_frame() {
-        let mut screen = ConfigScreen::new(Page::Text, Pad::Pc);
+        let mut screen = ConfigScreen::new(Page::Text);
         let system = System::default();
         let mut missing = Vec::new();
         screen.draw(0, 0, &system, &mut Svg(false), &mut missing);
@@ -1357,7 +1354,7 @@ mod tests {
     /// An option click sets its item at once with `check`; the item reads back on; close and Escape close.
     #[test]
     fn an_option_applies_on_its_click_and_close_closes() {
-        let mut screen = ConfigScreen::new(Page::Text, Pad::Pc);
+        let mut screen = ConfigScreen::new(Page::Text);
         assert!(screen.load(&mut Svg(false)).unwrap());
         let mut system = System::default();
         assert!(screen.checked(&system, "skspeed_normal_opt"));
@@ -1380,48 +1377,46 @@ mod tests {
 
     /// Display Aspect Ratio is a row as every other, on a Vita's pad and touch as on the PC's keys and mouse.
     #[test]
-    fn the_aspect_row_takes_the_focus_a_press_and_a_tap_on_both_pads() {
+    fn the_aspect_row_takes_the_focus_a_press_and_a_tap() {
         let mut system = System::default();
         let standard = Command::Set {
             key: "AspectRatio",
             value: "4:3",
         };
-        for pad in [Pad::Vita, Pad::Pc] {
-            config::set(&mut system, "AspectRatio", "16:9".to_owned());
-            let mut screen = ConfigScreen::new(Page::Game, pad);
-            let mut missing = Vec::new();
-            let layers = screen.draw(0, 0, &system, &mut Svg(false), &mut missing);
-            assert!(missing.is_empty(), "{missing:?}");
-            // The 18+ switch's two pills draw last.
-            let row = &layers[layers.len() - 5..layers.len() - 2];
-            assert!(
-                row.iter()
-                    .all(|layer| layer.opacity.to.to_bits() == 1.0_f32.to_bits())
-            );
+        config::set(&mut system, "AspectRatio", "16:9".to_owned());
+        let mut screen = ConfigScreen::new(Page::Game);
+        let mut missing = Vec::new();
+        let layers = screen.draw(0, 0, &system, &mut Svg(false), &mut missing);
+        assert!(missing.is_empty(), "{missing:?}");
+        // The 18+ switch's two pills draw last.
+        let row = &layers[layers.len() - 5..layers.len() - 2];
+        assert!(
+            row.iter()
+                .all(|layer| layer.opacity.to.to_bits() == 1.0_f32.to_bits())
+        );
 
-            let focused = |screen: &ConfigScreen| {
-                let id = screen.buttons.focus().and_then(|key| screen.ids.get(key));
-                id.cloned().unwrap_or_default()
-            };
-            assert_eq!(focused(&screen), "aspect_16_9_opt");
-            screen.input(1, Input::Right, &system);
-            assert_eq!(focused(&screen), "aspect_4_3_opt");
-            let pressed = screen.input(2, Input::Confirm, &system);
-            assert_eq!(pressed, (Some(SystemSe::Check), Some(standard.clone())));
+        let focused = |screen: &ConfigScreen| {
+            let id = screen.buttons.focus().and_then(|key| screen.ids.get(key));
+            id.cloned().unwrap_or_default()
+        };
+        assert_eq!(focused(&screen), "aspect_16_9_opt");
+        screen.input(1, Input::Right, &system);
+        assert_eq!(focused(&screen), "aspect_4_3_opt");
+        let pressed = screen.input(2, Input::Confirm, &system);
+        assert_eq!(pressed, (Some(SystemSe::Check), Some(standard.clone())));
 
-            let tap = centre(947.0, 221.0, 238.0, 55.0);
-            let tapped = screen.input(3, tap, &system);
-            assert_eq!(tapped, (Some(SystemSe::Check), Some(standard.clone())));
-            config::set(&mut system, "AspectRatio", "4:3".to_owned());
-            assert!(screen.checked(&system, "aspect_4_3_opt"));
-        }
+        let tap = centre(947.0, 221.0, 238.0, 55.0);
+        let tapped = screen.input(3, tap, &system);
+        assert_eq!(tapped, (Some(SystemSe::Check), Some(standard.clone())));
+        config::set(&mut system, "AspectRatio", "4:3".to_owned());
+        assert!(screen.checked(&system, "aspect_4_3_opt"));
     }
 
     /// A press held on a slider's track steps again 500 ms after it, then every 100 ms, as the PC's timer does, until the
     /// knob reaches the pointer; the lift stops it.
     #[test]
     fn a_held_track_steps_again_after_500_ms_then_every_100_ms() {
-        let mut screen = ConfigScreen::new(Page::Text, Pad::Pc);
+        let mut screen = ConfigScreen::new(Page::Text);
         assert!(screen.load(&mut Svg(false)).unwrap());
         let mut system = System::default();
         let [x, y] = crate::dialog::to_display([592.0 * 0.8, 367.0 * 0.8]);
@@ -1467,7 +1462,7 @@ mod tests {
     /// knob drags it with the press's offset kept and its item set as it moves, and the lift does no more.
     #[test]
     fn a_slider_steps_on_its_track_and_its_knob_follows_a_drag() {
-        let mut screen = ConfigScreen::new(Page::Text, Pad::Pc);
+        let mut screen = ConfigScreen::new(Page::Text);
         assert!(screen.load(&mut Svg(false)).unwrap());
         let mut system = System::default();
         let point = |x: f32| crate::dialog::to_display([x * 0.8, 367.0 * 0.8]);
@@ -1529,7 +1524,7 @@ mod tests {
     /// `text.svg`).
     #[test]
     fn a_knob_shows_its_over_state_under_the_pointer_and_its_focus_state_focused() {
-        let mut screen = ConfigScreen::new(Page::Text, Pad::Pc);
+        let mut screen = ConfigScreen::new(Page::Text);
         assert!(screen.load(&mut Svg(false)).unwrap());
         let mut system = System::default();
         config::set(&mut system, "AutoSpeed", "50".to_owned());
@@ -1574,7 +1569,7 @@ mod tests {
     #[test]
     fn the_pad_steps_the_focus_moves_a_focused_slider_and_turns_the_tabs() {
         let system = System::default();
-        let mut screen = ConfigScreen::new(Page::Text, Pad::Pc);
+        let mut screen = ConfigScreen::new(Page::Text);
         assert!(screen.load(&mut Svg(false)).unwrap());
         let focused =
             |screen: &ConfigScreen| screen.buttons.focus().map(|key| screen.ids[key].clone());
@@ -1640,7 +1635,7 @@ mod tests {
     /// nothing.
     #[test]
     fn a_tab_switches_the_page_with_a_300_ms_crossfade() {
-        let mut screen = ConfigScreen::new(Page::Text, Pad::Pc);
+        let mut screen = ConfigScreen::new(Page::Text);
         assert!(screen.load(&mut Svg(false)).unwrap());
         assert_eq!(
             screen.input(1, centre(348.0, 0.0, 286.0, 68.0), &System::default()),
@@ -1684,7 +1679,7 @@ mod tests {
     #[test]
     fn the_game_page_ends_with_the_18_plus_switch() {
         let system = System::default();
-        let mut screen = ConfigScreen::new(Page::Game, Pad::Vita);
+        let mut screen = ConfigScreen::new(Page::Game);
         assert!(screen.load(&mut Svg(false)).unwrap());
         assert!(screen.checked(&system, "adult_yes_opt"));
         assert!(!screen.checked(&system, "adult_no_opt"));

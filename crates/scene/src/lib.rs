@@ -463,8 +463,9 @@ pub struct Layer {
     pub standard: Option<Reframe>,
 }
 
-/// How a picture's `4:3` line places it against its `16:9` one, in the content's own units: content point `c` goes where
-/// the 16:9 place puts `scale * c + offset`. So it holds under every slide, zoom and turn applied over that place.
+/// How a picture's `4:3` line places it against its `16:9` one, in the content's own units.
+///
+/// Content point `c` goes where the 16:9 place puts `scale * c + offset`. So it holds under every slide, zoom and turn applied over that place.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Reframe {
     scale: [f32; 2],
@@ -839,6 +840,15 @@ impl Scene {
         }
     }
 
+    /// The bars drawn again over a shade, whose blur runs into them.
+    fn shade_edges(&self, overlap: &Overlap, time: Micros) -> Vec<Quad> {
+        if overlap.blur.is_none() || self.aspect == Aspect::Wide {
+            return Vec::new();
+        }
+        let bars: Vec<Layer> = bars().collect();
+        layer_quads(&bars, self.white, time, window_drawn)
+    }
+
     /// The draw list for frame time `time` without the effect, and where its text goes.
     fn layers_frame(&self, time: Micros) -> (DrawList, Vec<Mark>) {
         let mut marks = Vec::new();
@@ -927,11 +937,7 @@ impl Scene {
                 pc_alpha(1.0 - progress),
             )),
         }
-        let blurred = overlap.blur.is_some() && self.aspect == Aspect::Standard;
-        let edges: Vec<Layer> = bars().filter(|_| blurred).collect();
-        display
-            .quads
-            .extend(layer_quads(&edges, self.white, time, window_drawn));
+        display.quads.extend(self.shade_edges(overlap, time));
         let shown = passes.len();
         if overlap.window.is_none() {
             for mark in marks

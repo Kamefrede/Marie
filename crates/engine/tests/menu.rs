@@ -1471,7 +1471,6 @@ fn the_voice_speaker_takes_no_pointer_and_the_system_se_one_plays_ok() {
     let mut engine = at_page_wait(&exec);
     engine.config = Some(engine::config_screen::ConfigScreen::new(
         engine::config_screen::Page::Sound,
-        engine::Pad::Pc,
     ));
     steps(&mut engine, 2);
     let voice = at(530.0, 530.0);
@@ -1498,7 +1497,6 @@ fn configs_buttons_play_mouseover_on_each_arrival_and_a_page_turn_plays_page() {
     let mut engine = at_page_wait(&exec);
     engine.config = Some(engine::config_screen::ConfigScreen::new(
         engine::config_screen::Page::Sound,
-        engine::Pad::Pc,
     ));
     steps(&mut engine, 2);
     let hover = |x: f32, y: f32| {
@@ -1564,7 +1562,6 @@ fn a_tab_switch_plays_mouseover_once_its_page_draws_with_the_pointer_still_on_th
     let mut engine = at_page_wait(&exec);
     engine.config = Some(engine::config_screen::ConfigScreen::new(
         engine::config_screen::Page::Sound,
-        engine::Pad::Pc,
     ));
     steps(&mut engine, 2);
     let [x, y] = engine::dialog::to_display([520.0 * 0.8, 40.0 * 0.8]);
@@ -1594,7 +1591,6 @@ fn the_se_speaker_plays_its_test_at_every_press() {
     let mut engine = at_page_wait(&exec);
     engine.config = Some(engine::config_screen::ConfigScreen::new(
         engine::config_screen::Page::Sound,
-        engine::Pad::Pc,
     ));
     steps(&mut engine, 2);
     let se = at(1150.0, 295.0);
@@ -1615,7 +1611,6 @@ fn on_the_sound_page(exec: &Exec) -> Engine<'_> {
     let mut engine = at_page_wait(exec);
     engine.config = Some(engine::config_screen::ConfigScreen::new(
         engine::config_screen::Page::Sound,
-        engine::Pad::Pc,
     ));
     steps(&mut engine, 2);
     engine
@@ -1858,7 +1853,6 @@ fn configs_close_stops_the_previews_sound_at_its_end_and_config_opened_again_pla
     );
     engine.config = Some(engine::config_screen::ConfigScreen::new(
         engine::config_screen::Page::Sound,
-        engine::Pad::Pc,
     ));
     steps(&mut engine, 2);
     assert!(!previewing(&engine), "off as Config opens again");
