@@ -122,7 +122,7 @@ pub struct GpuBlock {
 unsafe impl Send for GpuBlock {}
 
 /// The size a CDRAM block is a multiple of: a block of fewer bytes takes this many all the same.
-const CDRAM_BLOCK: usize = 256 * 1024;
+pub const CDRAM_BLOCK: usize = 256 * 1024;
 
 /// The size a main-memory (`Kind::Uncached`) block is a multiple of.
 pub const UNCACHED_BLOCK: usize = 4 * 1024;

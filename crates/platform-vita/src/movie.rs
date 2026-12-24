@@ -20,7 +20,7 @@ use vitasdk_sys::{
     sceAvPlayerPause, sceAvPlayerResume, sceAvPlayerStop, sceSysmoduleLoadModule,
 };
 
-use crate::memory::{GpuBlock, Kind, Mapping, free, memalign};
+use crate::memory::{CDRAM_BLOCK, GpuBlock, Kind, Mapping, free, memalign};
 use crate::{Error, check};
 
 // vita-headers declares `autoStart` as a 4-byte SceBool, which puts `defaultLanguage` at 0x44. The firmware module
@@ -589,24 +589,36 @@ unsafe extern "C" fn memory_free(_object: *mut c_void, pointer: *mut c_void) {
 unsafe extern "C" fn frame_alloc(object: *mut c_void, alignment: u32, size: u32) -> *mut c_void {
     // SAFETY: the object pointer is the Movie's `Frames` box, alive until the player closes.
     let frames = unsafe { &*object.cast::<Frames>() };
-    // The decoder writes only contiguous memory. Phycont blocks share the pictures' 256 MiB of addresses, so one can be
-    // refused with its pool free; textures leave CDRAM for that (`texture_memory::CDRAM_FLOOR`).
-    let block = [Kind::Phycont, Kind::Cdram].into_iter().find_map(|kind| {
-        GpuBlock::new(kind, size as usize, Mapping::Read)
-            .ok()
-            .filter(|block| (block.base() as usize).is_multiple_of(alignment.max(1) as usize))
-    });
-    let Some(block) = block else {
+    let (alignment, size) = (alignment.max(1) as usize, size as usize);
+    let Some((base, block)) = frame_block(alignment, size) else {
         frames.alloc_failures.fetch_add(1, Ordering::Relaxed);
         return core::ptr::null_mut();
     };
-    let base = block.base();
     frames
         .blocks
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .push(block);
     base
+}
+
+/// A block that holds `size` bytes from a multiple of `alignment`, and that address.
+///
+/// The decoder writes only contiguous memory. Phycont blocks share the pictures' 256 MiB of addresses, so one can be
+/// refused with its pool free; textures leave CDRAM for that (`texture_memory::CDRAM_FLOOR`). A CDRAM block starts on any
+/// [`CDRAM_BLOCK`], short of the player's alignment, so it is taken with room to reach it: refused a frame, the
+/// player gives the movie up.
+fn frame_block(alignment: usize, size: usize) -> Option<(*mut c_void, GpuBlock)> {
+    let padded = size + alignment.saturating_sub(CDRAM_BLOCK);
+    [(Kind::Phycont, size), (Kind::Cdram, padded)]
+        .into_iter()
+        .find_map(|(kind, bytes)| {
+            let block = GpuBlock::new(kind, bytes, Mapping::Read).ok()?;
+            let base = block.base();
+            let skipped = (base as usize).next_multiple_of(alignment) - base as usize;
+            // SAFETY: the block holds `skipped + size` bytes from its base.
+            (skipped + size <= block.size()).then(|| (unsafe { base.byte_add(skipped) }, block))
+        })
 }
 
 unsafe extern "C" fn frame_free(object: *mut c_void, pointer: *mut c_void) {
@@ -616,7 +628,9 @@ unsafe extern "C" fn frame_free(object: *mut c_void, pointer: *mut c_void) {
         let mut blocks = frames.blocks.lock().unwrap_or_else(PoisonError::into_inner);
         blocks
             .iter()
-            .position(|block| block.base() == pointer)
+            .position(|block| {
+                (block.base()..block.base().wrapping_byte_add(block.size())).contains(&pointer)
+            })
             .map(|index| blocks.swap_remove(index))
     };
     let Some(block) = freed else {
