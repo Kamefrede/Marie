@@ -1,5 +1,6 @@
 //! `tools extra-lists <data dir>` counts what Extra's lists hold, no names printed: `cg.csv`'s rows with an empty
-//! variant before a later one and their repeated variants (the PC's `0x647e00` skips empty names), and where each of
+//! variant before a later one and their repeated variants (the PC's `0x647e00` skips empty names), the CG tab's rows,
+//! pages and variants as built from both editions and those with no file, where each of
 //! `movie.csv`'s movies resolves in the archives, and how many of `music.csv`'s tracks resolve as `bgm/<nn>.ogg`.
 //! `scene.csv`'s rows are printed past their first field (a word the same in every row, counted): ids and the order.
 
@@ -45,6 +46,28 @@ pub fn run(dir: &Path) -> Result<(), String> {
     println!("rows with an empty variant before a later one (row, empties): {gapped:?}");
     println!("rows with a repeated variant (row, repeats): {repeated:?}");
     println!("rows with more than 8 variants (row, variants): {long:?}");
+
+    let (gallery, errors) =
+        engine::extra::Gallery::read(|path| archives.exists(path), |path| archives.read(path));
+    let untiled: Vec<usize> = gallery
+        .cgs
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| !archives.exists(&engine::extra_screen::thumbnail(&row[0])))
+        .map(|(at, _)| at)
+        .collect();
+    let unviewed = gallery
+        .cgs
+        .iter()
+        .flatten()
+        .filter(|cg| !archives.exists(&format!("data/picture/event/{cg}.dzi")))
+        .count();
+    println!(
+        "CG tab: {} rows, {} pages, {} variants, {unviewed} with no picture, rows with no thumbnail: {untiled:?}, lists not read: {errors:?}",
+        gallery.cgs.len(),
+        gallery.cgs.len().div_ceil(engine::extra_grid::PER_PAGE),
+        gallery.cgs.iter().flatten().count(),
+    );
 
     let movies = text(engine::extra::MOVIE_LIST)?;
     let names: Vec<&str> = movies

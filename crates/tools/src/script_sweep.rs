@@ -13,6 +13,7 @@
 //! character by its slot's depth, which such a move leaves unknown.
 //! A reader's wait reached while a `<char>` crossfade still runs counts as kind `save` (the save's picture takes the
 //! displayed frame, scoreboard row 113): only timed waits count their ms, any other wait ends the crossfade.
+//! Then the CG tab's variants no command draws, whose tiles could never unlock.
 //! Last, every picture, mask, movie, sound and effect a command names that marie resolves to nothing
 //! ([`crate::script_assets`]), by id.
 
@@ -482,6 +483,12 @@ pub fn run(data_dir: &Path, out: &Path) -> Result<(), String> {
     report += &render_blocks(&all);
     let files = crate::script_assets::Files::new(archives.paths());
     report += &render_motion(&exec, &all, &files, &mut |path| archives.read(path).ok());
+    let (gallery, errors) =
+        engine::extra::Gallery::read(|path| archives.exists(path), |path| archives.read(path));
+    if !errors.is_empty() {
+        return Err(errors.join(", "));
+    }
+    report += &render_undrawn(&gallery, &all.asked);
     report += &crate::script_assets::render(
         &files,
         &all.asked,
@@ -498,6 +505,28 @@ pub fn run(data_dir: &Path, out: &Path) -> Result<(), String> {
         out.display()
     );
     Ok(())
+}
+
+/// The CG tab's variants that no `<cg>` or `<layer>` of the script names.
+fn render_undrawn(gallery: &engine::extra::Gallery, asked: &crate::script_assets::Asked) -> String {
+    let drawn: BTreeSet<&str> = asked
+        .keys()
+        .filter(|(kind, _)| matches!(*kind, "cg" | "layer"))
+        .map(|(_, src)| src.as_str())
+        .collect();
+    let undrawn: Vec<&str> = gallery
+        .cgs
+        .iter()
+        .flatten()
+        .map(String::as_str)
+        .filter(|cg| !drawn.contains(cg))
+        .collect();
+    format!(
+        "\nCG tab: {} rows, {} variants, {} no command draws: {undrawn:?}\n",
+        gallery.cgs.len(),
+        gallery.cgs.iter().flatten().count(),
+        undrawn.len()
+    )
 }
 
 /// What makes a story SVG move or sound: `animate`, `cells@<fps>`, `query`, `audio`.

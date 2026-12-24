@@ -152,8 +152,8 @@ impl IndexBuilder {
         walked
     }
 
-    /// Mounts every file below `folder` a second time below `name`, both folded and ending in `/`: a later archive's
-    /// files at `folder` then leave these reachable.
+    /// Mounts every file below `folder` a second time below `name`, both folded and ending in `/`, or the one file
+    /// `folder` names as `name`: a later archive's files at `folder` then leave these reachable.
     ///
     /// # Errors
     /// When the paths no longer fit the index.

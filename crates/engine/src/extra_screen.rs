@@ -1044,7 +1044,8 @@ fn variant(name: &str) -> String {
 }
 
 /// Thumbnail `name`'s archive path (`0x3187e8`).
-fn thumbnail(name: &str) -> String {
+#[must_use]
+pub fn thumbnail(name: &str) -> String {
     format!("data/picture/event/thumbnl/{name}.png")
 }
 

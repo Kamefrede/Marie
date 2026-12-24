@@ -38,6 +38,9 @@ pub trait Source: Sync {
 /// `data3`'s title folder, which `data4`'s own hides, and the name [`Vfs::mount_editions`] keeps it under.
 pub const TITLE_FOLDER: &str = "data/screen/title/";
 pub const AMANTES_TITLE_FOLDER: &str = "data/screen/title.aa/";
+/// `data3`'s list of the CG tab, which `data4`'s own hides, and the name [`Vfs::mount_editions`] keeps it under.
+pub const CG_LIST: &str = "data/extra/cg.csv";
+pub const AMANTES_CG_LIST: &str = "data/extra/cg.aa.csv";
 
 /// The archives mounted in order into one merged index, each with its cipher key.
 pub struct Vfs<S> {
@@ -63,8 +66,9 @@ impl<S: Storage> Vfs<S> {
         })
     }
 
-    /// The PC's archives as [`Self::mount`] takes them, `data4`'s last, the title folder it hides kept as
-    /// [`AMANTES_TITLE_FOLDER`]. `game.dat`, written from this index, holds that folder as its own files.
+    /// The PC's archives as [`Self::mount`] takes them, `data4`'s last, the title folder and the CG list it hides kept
+    /// as [`AMANTES_TITLE_FOLDER`] and [`AMANTES_CG_LIST`]. `game.dat`, written from this index, holds both as its own
+    /// files.
     ///
     /// # Errors
     /// When an index cannot be read or is malformed.
@@ -72,9 +76,14 @@ impl<S: Storage> Vfs<S> {
         let mut builder = IndexBuilder::new();
         for (archive, key) in (0..).zip(&keys) {
             if usize::from(archive) + 1 == keys.len() {
-                builder
-                    .also_as(TITLE_FOLDER, AMANTES_TITLE_FOLDER)
-                    .map_err(|error| format!("{AMANTES_TITLE_FOLDER}: {error}"))?;
+                for (hidden, kept) in [
+                    (TITLE_FOLDER, AMANTES_TITLE_FOLDER),
+                    (CG_LIST, AMANTES_CG_LIST),
+                ] {
+                    builder
+                        .also_as(hidden, kept)
+                        .map_err(|error| format!("{kept}: {error}"))?;
+                }
             }
             mount_index(&mut builder, &storage, archive, key)?;
         }

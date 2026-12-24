@@ -7,6 +7,8 @@
 use saves::system::System;
 
 pub const CG_LIST: &str = "data/extra/cg.csv";
+/// `data3`'s own `cg.csv`, which `data4`'s hides (`res::AMANTES_CG_LIST`): the pictures its extra scenes draw.
+pub const AMANTES_CG_LIST: &str = "data/extra/cg.aa.csv";
 pub const MOVIE_LIST: &str = "data/extra/movie.csv";
 pub const MUSIC_LIST: &str = "data/extra/music.csv";
 pub const SCENE_LIST: &str = "data/extra/scene.csv";
@@ -19,6 +21,9 @@ pub const PROLOGUE_MOVIE: &str = "mv_301";
 /// Group variants the 18+ script draws but `cg.csv` omits, each added after its group's row (scoreboard A3,
 /// research/gallery-variants.md Q5).
 pub const OMITTED_VARIANTS: [&str; 3] = ["82_d", "89_f", "30_d"];
+/// Groups of `data3`'s `cg.csv` that stand in for 18+ pictures the gallery already lists, so they stay out of it
+/// (scoreboard A8, research/extra-cgs.md Q4).
+const STAND_INS: [&str; 2] = ["322", "324"];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Gallery {
@@ -82,8 +87,9 @@ pub fn scene_open(system: &System, label: &str) -> bool {
 }
 
 impl Gallery {
-    /// The gallery from the game's five lists, and an error for each that `read` could not give. `has` tells whether
-    /// the archives hold a path: only `data3` holds [`STORY_LIST`], and without it the title has no Story button.
+    /// The gallery from the game's lists, and an error for each that `read` could not give. `has` tells whether the
+    /// archives hold a path: only `data3` holds [`STORY_LIST`], and without it the title has no Story button, nor does
+    /// the CG tab take the rows of [`AMANTES_CG_LIST`] when it is not there.
     pub fn read(
         has: impl Fn(&str) -> bool,
         read: impl Fn(&str) -> Result<Vec<u8>, String>,
@@ -102,6 +108,9 @@ impl Gallery {
         if has(STORY_LIST) {
             gallery.stories = stories(&text(STORY_LIST));
         }
+        if has(AMANTES_CG_LIST) {
+            gallery.add_amantes_cgs(&text(AMANTES_CG_LIST));
+        }
         (gallery, errors)
     }
 
@@ -109,14 +118,10 @@ impl Gallery {
     /// [`PROLOGUE_MOVIE`] after the movies.
     #[must_use]
     pub fn new(cg_csv: &str, movie_csv: &str) -> Self {
-        let mut cgs: Vec<Vec<String>> = rows(cg_csv)
-            .filter_map(|row| row.split_first().map(|(_, variants)| variants.to_vec()))
-            .filter(|variants| !variants.is_empty())
-            .collect();
+        let mut cgs: Vec<Vec<String>> = cg_rows(cg_csv).collect();
         for variant in OMITTED_VARIANTS {
-            let group = variant.rsplit_once('_').map(|(group, _)| group);
-            let in_group = |cg: &String| cg.rsplit_once('_').map(|(group, _)| group) == group;
-            if let Some(row) = cgs.iter_mut().find(|row| row.iter().any(in_group))
+            if let Some(at) = row_of_group(&cgs, group(variant))
+                && let Some(row) = cgs.get_mut(at)
                 && !row.iter().any(|cg| cg == variant)
             {
                 row.push(variant.to_owned());
@@ -134,6 +139,32 @@ impl Gallery {
             music: Vec::new(),
             scenes: Vec::new(),
             stories: Vec::new(),
+        }
+    }
+
+    /// Joins `data3`'s `cg.csv` to the CG tab: a variant its group's row lacks goes to that row's end, and a group the
+    /// tab lacks follows the row `data3` lists before it. [`STAND_INS`] stay out.
+    fn add_amantes_cgs(&mut self, csv: &str) {
+        let mut next = 0;
+        for variants in cg_rows(csv) {
+            let Some(name) = variants.first().map(|first| group(first)) else {
+                continue;
+            };
+            if STAND_INS.contains(&name) {
+                continue;
+            }
+            if let Some(at) = row_of_group(&self.cgs, name) {
+                let row = &mut self.cgs[at];
+                for variant in variants {
+                    if !row.contains(&variant) {
+                        row.push(variant);
+                    }
+                }
+                next = at + 1;
+            } else {
+                self.cgs.insert(next, variants);
+                next += 1;
+            }
         }
     }
 
@@ -175,6 +206,23 @@ pub fn percent(system: &System, gallery: &Gallery) -> u32 {
     }
     let floor = u32::try_from(seen * 100 / total).unwrap_or(100);
     if floor == 0 && seen > 0 { 1 } else { floor }
+}
+
+/// Each `cg.csv` row's variants, its first word, the category, dropped.
+fn cg_rows(csv: &str) -> impl Iterator<Item = Vec<String>> + '_ {
+    rows(csv)
+        .map(|row| row.into_iter().skip(1).collect::<Vec<_>>())
+        .filter(|variants| !variants.is_empty())
+}
+
+/// A variant's group: `82` of `82_d`.
+fn group(variant: &str) -> &str {
+    variant.rsplit_once('_').map_or(variant, |(group, _)| group)
+}
+
+fn row_of_group(cgs: &[Vec<String>], name: &str) -> Option<usize> {
+    cgs.iter()
+        .position(|row| row.iter().any(|cg| group(cg) == name))
 }
 
 /// Each non-empty line's fields, the empty ones dropped.
@@ -220,14 +268,59 @@ mod tests {
             STORY_LIST => Ok(b"r_x,g_x\n".to_vec()),
             _ => Err(format!("{path} is not there")),
         };
-        let (gallery, errors) = Gallery::read(|_| true, files);
+        let (gallery, errors) = Gallery::read(|path| path != AMANTES_CG_LIST, files);
         assert!(gallery.lists("ev_a1") && gallery.lists("mv_1"));
         assert_eq!(gallery.scenes[0].label, "r_s");
         assert_eq!(gallery.stories[0].flag, "g_x");
         assert_eq!(errors, [format!("{MUSIC_LIST} is not there")]);
 
-        let (gallery, errors) = Gallery::read(|path| path != STORY_LIST, files);
+        let (gallery, errors) =
+            Gallery::read(|path| ![STORY_LIST, AMANTES_CG_LIST].contains(&path), files);
         assert_eq!(gallery.stories, []);
         assert_eq!(errors.len(), 1);
+    }
+
+    /// `data3`'s own rows join the CG tab at their places: a shared group takes the variants it lacks, a new one follows
+    /// its neighbour, `322` and `324` stay out. The percent counts them, so it stays under 100 until their scenes play
+    /// (scoreboard A8).
+    #[test]
+    fn data3s_pictures_join_the_cg_tab_and_its_percent() {
+        let files = |path: &str| {
+            match path {
+            CG_LIST => {
+                Ok(b"other,220_a,,\nother,h04_a,,\nother,250_a,,\nother,249_a,249_b,\nother,cut01,,\n".to_vec())
+            }
+            AMANTES_CG_LIST => Ok(
+                b"cg,220_a\ncg,322_a,322_b\ncg,250_a,250_c\ncg,249_b,249_a\ncg,301_a,301_b\ncg,319_a\ncg,cut01\ncg,324_a\n"
+                    .to_vec(),
+            ),
+            _ => Ok(Vec::new()),
+        }
+        };
+        let (gallery, errors) = Gallery::read(|_| true, files);
+        assert_eq!(errors, [""; 0]);
+        assert_eq!(
+            gallery.cgs,
+            [
+                ["220_a"].as_slice(),
+                &["h04_a"],
+                &["250_a", "250_c"],
+                &["249_a", "249_b"],
+                &["301_a", "301_b"],
+                &["319_a"],
+                &["cut01"],
+            ]
+        );
+
+        let mut system = System::default();
+        for cg in ["220_a", "h04_a", "250_a", "249_a", "249_b", "cut01"] {
+            assert!(mark(&mut system, &gallery, cg));
+        }
+        assert_eq!(percent(&system, &gallery), 60);
+        for cg in ["250_c", "301_a", "301_b", "319_a"] {
+            assert!(mark(&mut system, &gallery, cg));
+        }
+        assert_eq!(percent(&system, &gallery), 100);
+        assert!(!mark(&mut system, &gallery, "322_a"));
     }
 }
