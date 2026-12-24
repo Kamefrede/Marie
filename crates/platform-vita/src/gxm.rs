@@ -41,7 +41,7 @@ use vitasdk_sys::{
 
 mod draw_list;
 
-use crate::memory::{GpuBlock, Kind, Mapping, patcher_alloc, patcher_free};
+use crate::memory::{GpuBlock, Kind, Mapping, Patience, patcher_alloc, patcher_free};
 use crate::movie::VideoFrame;
 use crate::{Error, check};
 
@@ -243,13 +243,25 @@ pub struct TextureMemory {
 }
 
 impl TextureMemory {
-    /// Allocates at least `bytes` of uncached memory, mapped for GPU reads.
+    /// Allocates at least `bytes` of uncached memory, mapped for GPU reads: main memory, or CDRAM when main memory has
+    /// no room. With neither it waits for the frame thread to evict pictures ([`crate::take_wanted_texture_bytes`]),
+    /// so call it off that thread.
     ///
     /// # Errors
-    /// The failing SCE call.
+    /// The failing SCE call, or no room in time.
     pub fn new(bytes: usize) -> Result<Self, Error> {
         Ok(Self {
-            block: GpuBlock::new(Kind::Uncached, bytes, Mapping::Read)?,
+            block: GpuBlock::texture(bytes, Mapping::Read, Patience::Wait)?,
+        })
+    }
+
+    /// As [`TextureMemory::new`], for a copy its picture can do without: it neither waits nor evicts.
+    ///
+    /// # Errors
+    /// The failing SCE call, or no room.
+    pub fn spare(bytes: usize) -> Result<Self, Error> {
+        Ok(Self {
+            block: GpuBlock::texture(bytes, Mapping::Read, Patience::Spare)?,
         })
     }
 

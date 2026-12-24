@@ -428,7 +428,7 @@ impl Residency {
     }
 
     /// Ends `frame`: keys holding a texture in `referenced` are marked used, and unpinned keys are evicted least
-    /// recently used first until the resident bytes fit the budget. Returns the evicted keys.
+    /// recently used first until the resident and loading bytes fit the budget. Returns the evicted keys.
     pub fn end_frame(
         &mut self,
         frame: u64,
@@ -475,25 +475,43 @@ impl Residency {
                 self.exact_dropped.push(entry.key.clone());
             }
         }
-        while self.resident > self.budget {
-            let oldest = (0..self.entries.len())
-                .filter_map(|slot| Some((slot, self.entries[slot].as_ref()?)))
-                .filter(|(_, entry)| matches!(entry.exact, Exact::Resident { .. }))
-                .min_by(|(_, a), (_, b)| (a.used, &a.key).cmp(&(b.used, &b.key)))
-                .map(|(slot, _)| slot);
-            let Some(slot) = oldest else {
+        // Room for a load is made as it is asked for, not once its bytes are in.
+        let loading: usize = self.loading.values().sum();
+        self.evict_to(self.budget.saturating_sub(loading), |_, entry| {
+            entry.used < frame
+        })
+    }
+
+    /// Evicts pictures of `bytes` in all, whatever the budget, for a load the platform found no memory for: exact
+    /// copies, then the unpinned keys, then those only the lookahead names, each longest undrawn first. A key on screen
+    /// or asked for stays. Returns the evicted keys.
+    pub fn make_room(&mut self, bytes: usize) -> Vec<String> {
+        let target = self.resident.saturating_sub(bytes);
+        let last = self.last;
+        let mut evicted = self.evict_to(target, |_, entry| last != Some(entry.used));
+        evicted.extend(self.evict_to(target, |residency, entry| {
+            !residency.asked.contains(&entry.key)
+                && residency
+                    .slots
+                    .get(&entry.key)
+                    .is_some_and(|slot| !residency.on_screen.contains(slot))
+        }));
+        evicted
+    }
+
+    /// Evicts exact copies, then the keys `may_go` lets go, each least recently used first, until `target` resident
+    /// bytes are left. Returns the evicted keys.
+    fn evict_to(&mut self, target: usize, may_go: impl Fn(&Self, &Entry) -> bool) -> Vec<String> {
+        while self.resident > target {
+            let Some(slot) = self.oldest(|entry| matches!(entry.exact, Exact::Resident { .. }))
+            else {
                 break;
             };
             self.drop_exact(slot);
         }
         let mut evicted = Vec::new();
-        while self.resident > self.budget {
-            let oldest = (0..self.entries.len())
-                .filter_map(|slot| Some((slot, self.entries[slot].as_ref()?)))
-                .filter(|(_, entry)| entry.used < frame)
-                .min_by(|(_, a), (_, b)| (a.used, &a.key).cmp(&(b.used, &b.key)))
-                .map(|(slot, _)| slot);
-            let Some(slot) = oldest else {
+        while self.resident > target {
+            let Some(slot) = self.oldest(|entry| entry.bytes > 0 && may_go(self, entry)) else {
                 break;
             };
             if let Some(key) = self.remove(slot, None) {
@@ -501,6 +519,17 @@ impl Residency {
             }
         }
         evicted
+    }
+
+    /// The least recently used slot among those `among` takes.
+    fn oldest(&self, among: impl Fn(&Entry) -> bool) -> Option<usize> {
+        self.entries
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, entry)| Some((slot, entry.as_ref()?)))
+            .filter(|(_, entry)| among(entry))
+            .min_by(|(_, a), (_, b)| (a.used, &a.key).cmp(&(b.used, &b.key)))
+            .map(|(slot, _)| slot)
     }
 
     /// The retired textures the GPU no longer reads once it finished frame `completed`; the caller frees them.

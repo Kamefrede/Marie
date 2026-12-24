@@ -1,0 +1,256 @@
+//! Which of the Vita's memories a texture's block comes from, and what happens when none has room.
+//!
+//! Main memory comes first, up to a budget; then video memory (CDRAM), which the GPU reads as well. Each keeps a floor
+//! free for films, the thumbnail and the system. With neither, a load asks for room and waits: the frame thread evicts
+//! the pictures longest undrawn, and the load tries again as their blocks go.
+//!
+//! The uncached main-memory blocks share 256 MiB of addresses, films' frames among them, and a block starts on a
+//! multiple of the largest power of two in its size, up to 1 MiB. So the kernel can refuse one with physical memory
+//! free (0x80024804, no address range): the reason the policy tries CDRAM on a refusal, not only past the budget.
+
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+/// Main memory a texture never takes: films' heaps, thread stacks and the system's libraries need it.
+pub const MAIN_FLOOR: usize = 32 << 20;
+/// CDRAM a texture never takes: the thumbnail's surfaces, and a film's frames when their own pool has no room.
+pub const CDRAM_FLOOR: usize = 32 << 20;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pool {
+    Main,
+    Cdram,
+}
+
+impl Pool {
+    /// The bytes the kernel takes for a block of `bytes`: whole 4 KiB pages of main memory, whole 256 KiB of CDRAM.
+    #[must_use]
+    pub const fn block_bytes(self, bytes: usize) -> usize {
+        bytes.next_multiple_of(match self {
+            Self::Main => 4 << 10,
+            Self::Cdram => 256 << 10,
+        })
+    }
+
+    const fn floor(self) -> usize {
+        match self {
+            Self::Main => MAIN_FLOOR,
+            Self::Cdram => CDRAM_FLOOR,
+        }
+    }
+}
+
+/// The system calls the policy rests on.
+pub trait Kernel {
+    type Block;
+    type Error;
+
+    /// The free bytes of `pool`.
+    fn free(&self, pool: Pool) -> usize;
+
+    /// A block of `bytes`, a size [`Pool::block_bytes`] returned.
+    ///
+    /// # Errors
+    /// The kernel's refusal.
+    fn allocate(&self, pool: Pool, bytes: usize) -> Result<Self::Block, Self::Error>;
+}
+
+/// Why no block was made: the kernel's last refusal, or `None` when the budget and the floors left nothing to ask for.
+#[derive(Debug, PartialEq, Eq)]
+pub struct NoRoom<E>(pub Option<E>);
+
+/// What the textures hold, in the kernel's bytes, and the run's peaks and refusals.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stats {
+    pub main: usize,
+    pub cdram: usize,
+    pub blocks: usize,
+    pub main_peak: usize,
+    pub cdram_peak: usize,
+    pub blocks_peak: usize,
+    /// Main-memory blocks the kernel refused within the budget and the floor.
+    pub main_refused: usize,
+    /// Times a load waited for evictions.
+    pub waits: usize,
+    /// Textures that got no memory at all.
+    pub failed: usize,
+}
+
+struct Account {
+    budget: usize,
+    stats: Stats,
+    /// The bytes waiting loads asked the frame thread to evict, until [`TextureMemory::take_wanted`].
+    wanted: usize,
+    /// Counts the blocks given back, so a waiting load tries again only after one.
+    given: u64,
+}
+
+/// The account of every texture block, shared by the threads that make and free them.
+pub struct TextureMemory {
+    account: Mutex<Account>,
+    freed: Condvar,
+}
+
+impl TextureMemory {
+    /// `budget`: the most main memory textures take, never passed.
+    #[must_use]
+    pub const fn new(budget: usize) -> Self {
+        Self {
+            account: Mutex::new(Account {
+                budget,
+                stats: Stats {
+                    main: 0,
+                    cdram: 0,
+                    blocks: 0,
+                    main_peak: 0,
+                    cdram_peak: 0,
+                    blocks_peak: 0,
+                    main_refused: 0,
+                    waits: 0,
+                    failed: 0,
+                },
+                wanted: 0,
+                given: 0,
+            }),
+            freed: Condvar::new(),
+        }
+    }
+
+    pub fn set_budget(&self, budget: usize) {
+        self.lock().budget = budget;
+    }
+
+    pub fn stats(&self) -> Stats {
+        self.lock().stats
+    }
+
+    /// A block of at least `bytes` and its pool, without waiting. A refusal asks the frame thread for room, so the
+    /// caller's next try can succeed.
+    ///
+    /// # Errors
+    /// [`NoRoom`] when neither pool gives a block.
+    pub fn take<K: Kernel>(
+        &self,
+        kernel: &K,
+        bytes: usize,
+    ) -> Result<(K::Block, Pool), NoRoom<K::Error>> {
+        let mut account = self.lock();
+        account.take(kernel, bytes).inspect_err(|_| {
+            account.wanted += Pool::Main.block_bytes(bytes);
+            account.stats.failed += 1;
+        })
+    }
+
+    /// As [`TextureMemory::take`], for a copy the picture can do without: a refusal evicts nothing and is no failure.
+    ///
+    /// # Errors
+    /// [`NoRoom`] when neither pool gives a block.
+    pub fn take_spare<K: Kernel>(
+        &self,
+        kernel: &K,
+        bytes: usize,
+    ) -> Result<(K::Block, Pool), NoRoom<K::Error>> {
+        self.lock().take(kernel, bytes)
+    }
+
+    /// As [`TextureMemory::take`], waiting up to `patience` for the frame thread to evict pictures. Never call it on
+    /// the frame thread.
+    ///
+    /// # Errors
+    /// [`NoRoom`] when no block could be made in that time.
+    pub fn take_waiting<K: Kernel>(
+        &self,
+        kernel: &K,
+        bytes: usize,
+        patience: Duration,
+    ) -> Result<(K::Block, Pool), NoRoom<K::Error>> {
+        let until = Instant::now() + patience;
+        let mut account = self.lock();
+        let mut waited = false;
+        loop {
+            let refused = match account.take(kernel, bytes) {
+                Ok(taken) => return Ok(taken),
+                Err(refused) => refused,
+            };
+            if !waited {
+                account.stats.waits += 1;
+                waited = true;
+            }
+            account.wanted = account.wanted.max(Pool::Main.block_bytes(bytes));
+            let given = account.given;
+            let left = until.saturating_duration_since(Instant::now());
+            let (woken, _) = self
+                .freed
+                .wait_timeout_while(account, left, |account| account.given == given)
+                .unwrap_or_else(PoisonError::into_inner);
+            account = woken;
+            if account.given == given {
+                account.stats.failed += 1;
+                drop(account);
+                return Err(refused);
+            }
+        }
+    }
+
+    /// The bytes loads want evicted since the last call.
+    pub fn take_wanted(&self) -> usize {
+        std::mem::take(&mut self.lock().wanted)
+    }
+
+    /// Gives a freed block of `bytes`, as the kernel counted them, back to the account.
+    pub fn give(&self, pool: Pool, bytes: usize) {
+        let mut account = self.lock();
+        *account.held(pool) -= bytes;
+        account.stats.blocks -= 1;
+        account.given += 1;
+        drop(account);
+        self.freed.notify_all();
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Account> {
+        self.account.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Account {
+    fn take<K: Kernel>(
+        &mut self,
+        kernel: &K,
+        bytes: usize,
+    ) -> Result<(K::Block, Pool), NoRoom<K::Error>> {
+        let mut refusal = None;
+        for pool in [Pool::Main, Pool::Cdram] {
+            let bytes = pool.block_bytes(bytes);
+            if pool == Pool::Main && self.stats.main + bytes > self.budget {
+                continue;
+            }
+            if kernel.free(pool) < bytes + pool.floor() {
+                continue;
+            }
+            match kernel.allocate(pool, bytes) {
+                Ok(block) => {
+                    *self.held(pool) += bytes;
+                    self.stats.blocks += 1;
+                    self.stats.main_peak = self.stats.main_peak.max(self.stats.main);
+                    self.stats.cdram_peak = self.stats.cdram_peak.max(self.stats.cdram);
+                    self.stats.blocks_peak = self.stats.blocks_peak.max(self.stats.blocks);
+                    return Ok((block, pool));
+                }
+                Err(error) => {
+                    if pool == Pool::Main {
+                        self.stats.main_refused += 1;
+                    }
+                    refusal = Some(error);
+                }
+            }
+        }
+        Err(NoRoom(refusal))
+    }
+
+    const fn held(&mut self, pool: Pool) -> &mut usize {
+        match pool {
+            Pool::Main => &mut self.stats.main,
+            Pool::Cdram => &mut self.stats.cdram,
+        }
+    }
+}

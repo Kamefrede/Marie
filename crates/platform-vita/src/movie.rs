@@ -99,7 +99,7 @@ struct Files {
     read_error: Mutex<Option<String>>,
 }
 
-/// Decoder output frames, each a phycont block mapped for GPU reads.
+/// Decoder output frames, each a phycont or CDRAM block mapped for GPU reads.
 struct Frames {
     blocks: Mutex<Vec<GpuBlock>>,
     /// Blocks the player freed. A movie layer may still show the last frame after the player ends or stops, and a
@@ -589,9 +589,13 @@ unsafe extern "C" fn memory_free(_object: *mut c_void, pointer: *mut c_void) {
 unsafe extern "C" fn frame_alloc(object: *mut c_void, alignment: u32, size: u32) -> *mut c_void {
     // SAFETY: the object pointer is the Movie's `Frames` box, alive until the player closes.
     let frames = unsafe { &*object.cast::<Frames>() };
-    let block = GpuBlock::new(Kind::Phycont, size as usize, Mapping::Read)
-        .ok()
-        .filter(|block| (block.base() as usize).is_multiple_of(alignment.max(1) as usize));
+    // The decoder writes only contiguous memory. Phycont blocks share the pictures' 256 MiB of addresses, so one can be
+    // refused with its pool free; textures leave CDRAM for that (`texture_memory::CDRAM_FLOOR`).
+    let block = [Kind::Phycont, Kind::Cdram].into_iter().find_map(|kind| {
+        GpuBlock::new(kind, size as usize, Mapping::Read)
+            .ok()
+            .filter(|block| (block.base() as usize).is_multiple_of(alignment.max(1) as usize))
+    });
     let Some(block) = block else {
         frames.alloc_failures.fetch_add(1, Ordering::Relaxed);
         return core::ptr::null_mut();

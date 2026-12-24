@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["crates/format", "crates/codec", "crates/audio", "crates/res", "crates/tools", "crates/scene", "crates/platform-vita", "crates/vita-app", "crates/art-bench", "crates/desktop", "crates/glyph", "crates/trace", "crates/vm", "crates/install", "crates/converter", "crates/gfx", "crates/render-wgpu", "crates/natives", "crates/engine", "crates/platform-desktop", "crates/title", "crates/saves"]
-default-members = ["crates/format", "crates/codec", "crates/audio", "crates/res", "crates/tools", "crates/scene", "crates/desktop", "crates/glyph", "crates/trace", "crates/vm", "crates/install", "crates/converter", "crates/gfx", "crates/render-wgpu", "crates/natives", "crates/engine", "crates/platform-desktop", "crates/title", "crates/saves"]
+members = ["crates/format", "crates/codec", "crates/audio", "crates/res", "crates/tools", "crates/scene", "crates/platform-vita", "crates/vita-app", "crates/art-bench", "crates/desktop", "crates/glyph", "crates/trace", "crates/vm", "crates/install", "crates/converter", "crates/gfx", "crates/render-wgpu", "crates/natives", "crates/engine", "crates/platform-desktop", "crates/title", "crates/saves", "crates/texture-memory"]
+default-members = ["crates/format", "crates/codec", "crates/audio", "crates/res", "crates/tools", "crates/scene", "crates/desktop", "crates/glyph", "crates/trace", "crates/vm", "crates/install", "crates/converter", "crates/gfx", "crates/render-wgpu", "crates/natives", "crates/engine", "crates/platform-desktop", "crates/title", "crates/saves", "crates/texture-memory"]
 
 [workspace.package]
 version = "0.1.0"

@@ -32,7 +32,7 @@ use super::{
     UID_INVALID, WIDTH, alpha_over, checked_program, linear_texture, movie_texture, resource_index,
     set_levels, set_sampler, swizzled_texture, to_words, wait_display,
 };
-use crate::memory::{GpuBlock, Kind, Mapping, UNCACHED_BLOCK};
+use crate::memory::{GpuBlock, Kind, Mapping, Patience, UNCACHED_BLOCK};
 use crate::movie::VideoFrame;
 use crate::{Error, check};
 use gfx::{Blend, CaptureSlot, DrawList, Program, Quad, Source, Target, TextureId};
@@ -747,9 +747,7 @@ impl Renderer {
             .map(|level| ((width >> level).max(1), (height >> level).max(1)))
             .collect();
         let bytes = copy_bytes(format, levels, width, height);
-        // Main memory, as the pictures': CDRAM's 256 KiB blocks would take 512 KiB for a 256 tile's 320 KiB copy, from
-        // a pool the picture budget does not see.
-        let memory = GpuBlock::new(Kind::Uncached, bytes, Mapping::ReadWrite)?;
+        let memory = GpuBlock::texture(bytes, Mapping::ReadWrite, Patience::Ask)?;
         let (mut from, mut to) = (0, 0);
         for &(width, height) in &sizes {
             // SAFETY: the picture's levels follow level 0 in its memory, each half the last's size
@@ -948,10 +946,10 @@ impl gfx::Renderer for Renderer {
         // A linear texture's rows are 8 texels apart at least.
         let stride = width.next_multiple_of(8);
         let row_bytes = width_px * 4;
-        let mut block = GpuBlock::new(
-            Kind::Uncached,
+        let mut block = GpuBlock::texture(
             TexelFormat::A8B8G8R8.bytes(stride, height),
             Mapping::Read,
+            Patience::Ask,
         )?;
         for (row, texels) in rgba.chunks_exact(row_bytes).enumerate() {
             block.write(row * stride as usize * 4, texels)?;

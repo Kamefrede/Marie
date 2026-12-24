@@ -1,7 +1,9 @@
 //! Kernel memory blocks mapped for the GPU, and the C heap the SCE libraries call back into.
 
 use core::ffi::{c_int, c_uint, c_void};
+use std::time::Duration;
 
+use texture_memory::{Kernel, NoRoom, Pool, TextureMemory};
 use vitasdk_sys::{
     SCE_GXM_MEMORY_ATTRIB_READ, SCE_GXM_MEMORY_ATTRIB_RW, SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
     SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_NC_RW, SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
@@ -110,6 +112,8 @@ pub struct GpuBlock {
     base: *mut c_void,
     size: usize,
     mapping: Mapping,
+    /// The pool [`TEXTURES`] counts the block in, for a texture's block.
+    counted: Option<Pool>,
     /// The block's offset in the USSE address space, for the two USSE mappings.
     pub usse_offset: u32,
 }
@@ -123,7 +127,77 @@ const CDRAM_BLOCK: usize = 256 * 1024;
 /// The size a main-memory (`Kind::Uncached`) block is a multiple of.
 pub const UNCACHED_BLOCK: usize = 4 * 1024;
 
+/// The account of every texture's block. Its budget is the app's to set ([`set_texture_budget`]).
+static TEXTURES: TextureMemory = TextureMemory::new(usize::MAX);
+
+/// How long a load waits for the frame thread to evict pictures: some 30 frames, where an evicted picture's memory
+/// comes back two frames after the last one that drew it.
+const EVICTION_WAIT: Duration = Duration::from_secs(1);
+
+/// Sets the most main memory textures take, in the kernel's bytes; past it they take CDRAM.
+pub fn set_texture_budget(bytes: usize) {
+    TEXTURES.set_budget(bytes);
+}
+
+/// The bytes of pictures that loads want evicted since the last call.
+pub fn take_wanted_texture_bytes() -> usize {
+    TEXTURES.take_wanted()
+}
+
+/// What the textures hold, in the kernel's bytes, with the run's peaks and refusals.
+pub fn texture_stats() -> texture_memory::Stats {
+    TEXTURES.stats()
+}
+
+/// What a texture's block does when neither pool has room.
+#[derive(Clone, Copy)]
+pub enum Patience {
+    /// Waits for the frame thread to evict pictures: a load, off the frame thread.
+    Wait,
+    /// Fails, and asks the frame thread for room: the next try can succeed.
+    Ask,
+    /// Fails, and evicts nothing: a copy the picture can do without.
+    Spare,
+}
+
+struct Gpu(Mapping);
+
+impl Kernel for Gpu {
+    type Block = GpuBlock;
+    type Error = Error;
+
+    fn free(&self, pool: Pool) -> usize {
+        free_memory().map_or(0, |free| match pool {
+            Pool::Main => free.user as usize,
+            Pool::Cdram => free.cdram as usize,
+        })
+    }
+
+    fn allocate(&self, pool: Pool, bytes: usize) -> Result<GpuBlock, Error> {
+        let kind = match pool {
+            Pool::Main => Kind::Uncached,
+            Pool::Cdram => Kind::Cdram,
+        };
+        GpuBlock::new(kind, bytes, self.0)
+    }
+}
+
 impl GpuBlock {
+    /// A texture's block of at least `bytes`, in main memory or CDRAM as [`TextureMemory`] finds room.
+    pub fn texture(bytes: usize, mapping: Mapping, patience: Patience) -> Result<Self, Error> {
+        let kernel = Gpu(mapping);
+        let taken = match patience {
+            Patience::Wait => TEXTURES.take_waiting(&kernel, bytes, EVICTION_WAIT),
+            Patience::Ask => TEXTURES.take(&kernel, bytes),
+            Patience::Spare => TEXTURES.take_spare(&kernel, bytes),
+        };
+        let (mut block, pool) = taken.map_err(|NoRoom(refusal)| {
+            refusal.unwrap_or(Error::Invalid("no memory left for a texture"))
+        })?;
+        block.counted = Some(pool);
+        Ok(block)
+    }
+
     pub fn new(kind: Kind, size: usize, mapping: Mapping) -> Result<Self, Error> {
         let (memblock_type, align) = match kind {
             Kind::Cdram => (SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, CDRAM_BLOCK),
@@ -150,6 +224,7 @@ impl GpuBlock {
             base: core::ptr::null_mut(),
             size,
             mapping,
+            counted: None,
             usse_offset: 0,
         };
         // SAFETY: `uid` is a block we own and `base` is a valid out-pointer.
@@ -231,6 +306,9 @@ impl Drop for GpuBlock {
         }
         // SAFETY: `uid` came from sceKernelAllocMemBlock and is freed once.
         unsafe { sceKernelFreeMemBlock(self.uid) };
+        if let Some(pool) = self.counted {
+            TEXTURES.give(pool, self.size);
+        }
     }
 }
 

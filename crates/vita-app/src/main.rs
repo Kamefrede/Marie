@@ -283,6 +283,8 @@ mod vita {
         Movie(Movie, (u32, u32), u64, Vec<u64>),
         /// A movie not opened, as another one is.
         PlayerTaken,
+        /// A picture no texture memory was found for, and why: it is asked for again.
+        NoMemory(String),
         /// A short movie's frames file (`format::frames`) read whole into texture memory.
         Frames {
             memory: TextureMemory,
@@ -478,6 +480,19 @@ mod vita {
             }
         }
 
+        /// The texture bytes this job is expected to take before its decode knows.
+        const fn estimate(&self) -> usize {
+            match self {
+                Self::Svg(_) | Self::StorySvg(_) => 0,
+                Self::Picture(_)
+                | Self::Mask(_)
+                | Self::Chara(_)
+                | Self::Screen(_)
+                | Self::Story(_)
+                | Self::ScreenMovie(_) => PICTURE_ESTIMATE,
+            }
+        }
+
         fn key(&self) -> String {
             match self {
                 Self::Picture(name) => format!("picture:{name}"),
@@ -615,6 +630,13 @@ mod vita {
                     self.one_player.refuse(key);
                     continue;
                 }
+                if let Ok(Decoded::NoMemory(error)) = &decoded {
+                    // Forgotten, so the engine's next ask loads it anew: until then the old screen stays.
+                    report_load(&key, error);
+                    self.slots.remove(&key);
+                    self.residency.failed(&key);
+                    continue;
+                }
                 let Ok(Decoded::Movie(movie, size, length, packets)) = decoded else {
                     self.finished.push((key, decoded));
                     continue;
@@ -685,7 +707,7 @@ mod vita {
                     Turn::Wait => return None,
                     Turn::CloseFirst => self.close_movies(),
                 }
-                self.residency.request(&key, PICTURE_ESTIMATE);
+                self.residency.request(&key, job.estimate());
                 let slot = match self.jobs.send(job) {
                     Ok(()) => Slot::Loading,
                     Err(_) => Slot::Failed("the decode worker has stopped".to_owned()),
@@ -722,7 +744,12 @@ mod vita {
             frame: u64,
             referenced: impl IntoIterator<Item = TextureId>,
         ) -> Result<(), String> {
-            for key in self.residency.end_frame(frame, referenced) {
+            let mut evicted = self.residency.end_frame(frame, referenced);
+            let wanted = platform_vita::take_wanted_texture_bytes();
+            if wanted > 0 {
+                evicted.extend(self.residency.make_room(wanted));
+            }
+            for key in evicted {
                 self.slots.remove(&key);
                 self.exact_sources.remove(&key);
                 self.exact_shown.remove(&key);
@@ -1291,8 +1318,8 @@ mod vita {
                     scale,
                     offset,
                 } => Ok((0, layer_slot(Content::Fill { colour, rect }, scale, offset))),
-                Decoded::Movie(..) | Decoded::PlayerTaken => {
-                    Err("a movie is made by open_movies".to_owned())
+                Decoded::Movie(..) | Decoded::PlayerTaken | Decoded::NoMemory(_) => {
+                    Err("receive_movies takes this decode".to_owned())
                 }
                 Decoded::Frames { memory, frames } => self.make_frames(memory, frames),
                 Decoded::Mask { mut memory, size } => {
@@ -1531,9 +1558,30 @@ mod vita {
         /// The tag of the last pack request; each request takes a new one, so a failed request's late chunks are told
         /// apart from the next request's even when both use the same pack slot.
         tag: Cell<u32>,
+        /// Set when a decode found no texture memory, until its result is sent.
+        refused: Cell<bool>,
     }
 
     impl Worker {
+        /// Texture memory for a decode, room made by evictions first when there is none.
+        fn memory(&self, bytes: usize) -> Result<TextureMemory, platform_vita::Error> {
+            TextureMemory::new(bytes).inspect_err(|_| self.refused.set(true))
+        }
+
+        /// Decodes `job`, once more after a failure: a standby in the middle of a read kills the file it is on.
+        fn run(&self, job: &Job) -> Result<Decoded, String> {
+            let without_memory = |error| {
+                if self.refused.take() {
+                    Ok(Decoded::NoMemory(error))
+                } else {
+                    Err(error)
+                }
+            };
+            self.decode(job)
+                .or_else(without_memory)
+                .or_else(|_| self.decode(job).or_else(without_memory))
+        }
+
         fn decode(&self, job: &Job) -> Result<Decoded, String> {
             match job {
                 Job::Picture(name) => self.picture(name),
@@ -1552,7 +1600,7 @@ mod vita {
                 }
                 Job::ScreenMovie(path) => {
                     let frames = format!("{}/{}.frames", dir(), path.trim_end_matches(".webm"));
-                    short_movie(&frames)
+                    short_movie(self, &frames)
                 }
                 Job::Story(path) => self.unit(path),
                 Job::StorySvg(name) => self.story_svg(name),
@@ -1565,7 +1613,8 @@ mod vita {
             let png = codec::Png::read(&file).map_err(|error| format!("{path}: {error}"))?;
             let size = [png.image.width, png.image.height];
             let pitch = (size[0] + 1).next_multiple_of(8) as usize * 4;
-            let mut memory = TextureMemory::new(pitch * (size[1] as usize + 1))
+            let mut memory = self
+                .memory(pitch * (size[1] as usize + 1))
                 .map_err(|error| format!("{path}: {error}"))?;
             png.decode_into(memory.bytes(), pitch)
                 .map_err(|error| format!("{path}: {error}"))?;
@@ -1580,7 +1629,8 @@ mod vita {
             let png = codec::Png::read(&file).map_err(|error| format!("{path}: {error}"))?;
             let image = png.image;
             let rows = image.width.next_multiple_of(8);
-            let mut memory = TextureMemory::new(TexelFormat::A8B8G8R8.bytes(rows, image.height))
+            let mut memory = self
+                .memory(TexelFormat::A8B8G8R8.bytes(rows, image.height))
                 .map_err(|error| format!("{path}: {error}"))?;
             png.decode_into(memory.bytes(), rows as usize * 4)
                 .map_err(|error| format!("{path}: {error}"))?;
@@ -1635,7 +1685,7 @@ mod vita {
                     );
                     Ok(with_source(decoded, &path, None))
                 }
-                Kind::Movie => movie(&path).map_err(|error| format!("{path}: {error}")),
+                Kind::Movie => movie(self, &path).map_err(|error| format!("{path}: {error}")),
             }
         }
 
@@ -1805,8 +1855,10 @@ mod vita {
                         .iter()
                         .map(|tile| tile.texture_len().next_multiple_of(16))
                         .sum();
-                    memory =
-                        Some(TextureMemory::new(bytes.max(16)).map_err(|error| error.to_string())?);
+                    memory = Some(
+                        self.memory(bytes.max(16))
+                            .map_err(|error| error.to_string())?,
+                    );
                 }
                 if let Some(memory) = memory.as_mut() {
                     load.push(&file, memory.bytes())
@@ -1847,10 +1899,10 @@ mod vita {
 
     /// Opens the H.264 MP4 `tools vita-install` made of movie `path`, playing once. The frame thread waits for its first
     /// frame (`Loader::open_movies`), so this worker never blocks on the decoder.
-    fn movie(path: &str) -> Result<Decoded, String> {
+    fn movie(worker: &Worker, path: &str) -> Result<Decoded, String> {
         let frames = format!("{}/{}.frames", dir(), path.trim_end_matches(".webm"));
         if fs::exists(&frames).unwrap_or(false) {
-            return short_movie(&frames);
+            return short_movie(worker, &frames);
         }
         let mp4 = format!("{}/{}.mp4", dir(), path.trim_end_matches(".webm"));
         let len = fs::metadata(&mp4)
@@ -1891,7 +1943,7 @@ mod vita {
     }
 
     /// Reads short movie `path`'s frames file in one pass: the header, then every frame straight into texture memory.
-    fn short_movie(path: &str) -> Result<Decoded, String> {
+    fn short_movie(worker: &Worker, path: &str) -> Result<Decoded, String> {
         let len = fs::metadata(path)
             .map_err(|error| format!("{path}: {error}"))?
             .len();
@@ -1902,7 +1954,9 @@ mod vita {
             .map_err(|error| format!("{path}: {error}"))?;
         let frames = format::frames::Frames::parse(&head, len)
             .map_err(|error| format!("{path}: {error}"))?;
-        let mut memory = TextureMemory::new(len.max(16)).map_err(|error| error.to_string())?;
+        let mut memory = worker
+            .memory(len.max(16))
+            .map_err(|error| error.to_string())?;
         let bytes = memory.bytes();
         bytes[..head.len()].copy_from_slice(&head);
         file.read_exact(&mut bytes[head.len()..len])
@@ -1963,7 +2017,7 @@ mod vita {
             .first()
             .ok_or_else(|| format!("{dzi} has no levels"))?;
         let mut memory =
-            TextureMemory::new(job.bytes.max(16)).map_err(|error| error.to_string())?;
+            TextureMemory::spare(job.bytes.max(16)).map_err(|error| error.to_string())?;
         let tiles = if let Some(amount) = job.blur {
             // The blur reads across tile edges, so a blurred picture is joined whole first.
             let mut picture = codec::tiles::Level {
@@ -2501,6 +2555,7 @@ mod vita {
             packs,
             chunks,
             tag: Cell::new(0),
+            refused: Cell::new(false),
         };
         std::thread::spawn(move || {
             if let Err(error) = place_current_thread(CORE_2, WORKER_PRIORITY) {
@@ -2508,9 +2563,7 @@ mod vita {
             }
             while let Ok(job) = job_receiver.recv() {
                 site(job.site());
-                // Once more after a failure: a standby in the middle of a read kills the file it is on.
-                let decoded = worker.decode(&job).or_else(|_| worker.decode(&job));
-                if finished.send((job.key(), decoded)).is_err() {
+                if finished.send((job.key(), worker.run(&job))).is_err() {
                     return;
                 }
             }
@@ -2544,6 +2597,7 @@ mod vita {
             .map_or(engine::residency::EXACT_PICTURES, |text| {
                 text.trim() == "on"
             });
+        platform_vita::set_texture_budget(budget);
         let loader = Loader {
             renderer,
             vfs: Arc::clone(&vfs),
@@ -2617,7 +2671,7 @@ mod vita {
 
     /// Frames between two rows of `memory.csv`.
     const MEMORY_EVERY: u64 = 100;
-    const MEMORY_HEADER: &str = "frame,user,cdram,phycont,heap_arena,heap_used,rust_small,rust_large,large_count,slots,text_slots,text_bytes,loading,small_1k,small_16k,small_64k,small_256k";
+    const MEMORY_HEADER: &str = "frame,user,cdram,phycont,heap_arena,heap_used,rust_small,rust_large,large_count,slots,text_slots,text_bytes,loading,small_1k,small_16k,small_64k,small_256k,tex_main,tex_cdram,tex_blocks,tex_main_peak,tex_cdram_peak,tex_blocks_peak,tex_main_refused,tex_waits,tex_failed";
 
     fn write_memory(
         out: &mut impl std::io::Write,
@@ -2625,18 +2679,28 @@ mod vita {
         loader: Option<&Loader>,
     ) -> Result<(), String> {
         let free = free_memory().map_err(|error| error.to_string())?;
+        let textures = platform_vita::texture_stats();
         let (small, large, large_count) = platform_vita::heap_split();
         let (slots, text_slots, text_bytes, loading) =
             loader.map_or((0, 0, 0, 0), Loader::slot_stats);
         let row = format!(
-            "{frame},{},{},{},{},{},{},{large},{large_count},{slots},{text_slots},{text_bytes},{loading},{}",
+            "{frame},{},{},{},{},{},{},{large},{large_count},{slots},{text_slots},{text_bytes},{loading},{},{},{},{},{},{},{},{},{},{}",
             free.user,
             free.cdram,
             free.phycont,
             free.heap_arena,
             free.heap_used,
             small.iter().sum::<usize>(),
-            small.map(|bytes| bytes.to_string()).join(",")
+            small.map(|bytes| bytes.to_string()).join(","),
+            textures.main,
+            textures.cdram,
+            textures.blocks,
+            textures.main_peak,
+            textures.cdram_peak,
+            textures.blocks_peak,
+            textures.main_refused,
+            textures.waits,
+            textures.failed,
         );
         log(&format!("marie: memory {row}"));
         // Flushed per row: a run stopped from outside still leaves every row written so far.
