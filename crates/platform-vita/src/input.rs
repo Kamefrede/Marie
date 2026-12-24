@@ -1,4 +1,4 @@
-//! The buttons and the front touch panel (`sceCtrl`, `sceTouch`), sampled once per frame.
+//! The buttons and the front touch panel (`sceCtrl`, `sceTouch`), every sample since the last frame's.
 
 use vitasdk_sys::{
     SCE_CTRL_CIRCLE, SCE_CTRL_CROSS, SCE_CTRL_DOWN, SCE_CTRL_LEFT, SCE_CTRL_LTRIGGER,
@@ -8,7 +8,8 @@ use vitasdk_sys::{
     SCE_TOUCH_SAMPLING_STATE_START, SceAppUtilBootParam, SceAppUtilInitParam,
     SceCommonDialogConfigParam, SceCtrlData, SceTouchData, sceAppUtilInit,
     sceAppUtilSystemParamGetInt, sceCommonDialogSetConfigParam, sceCtrlPeekBufferPositive,
-    sceCtrlSetSamplingMode, sceTouchPeek, sceTouchSetSamplingState,
+    sceCtrlReadBufferPositive, sceCtrlSetSamplingMode, sceTouchPeek, sceTouchRead,
+    sceTouchSetSamplingState,
 };
 
 use crate::{Error, check};
@@ -43,16 +44,24 @@ impl Buttons {
     }
 }
 
-/// One sample: the held buttons, the first finger on the front panel, in display pixels, and how many fingers are on it.
+/// One sample of the front panel: the first finger on it, in display pixels, and how many are.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Sample {
-    pub buttons: Buttons,
-    pub touch: Option<[f32; 2]>,
+pub struct Touch {
+    pub first: Option<[f32; 2]>,
     pub fingers: u32,
 }
 
+/// The most samples either device keeps, about a second of them: both calls take up to 64.
+const BUFFERS: usize = 64;
+const BUFFERS_U32: u32 = 64;
+const BUFFERS_INT: i32 = 64;
+
 /// The pad and the front touch panel, sampling.
-pub struct Controls;
+pub struct Controls {
+    /// The time stamps of the last samples read.
+    pad_at: u64,
+    touch_at: u64,
+}
 
 impl Controls {
     /// Starts digital pad sampling and the front panel.
@@ -68,40 +77,84 @@ impl Controls {
         check("sceTouchSetSamplingState", unsafe {
             sceTouchSetSamplingState(SCE_TOUCH_PORT_FRONT, SCE_TOUCH_SAMPLING_STATE_START)
         })?;
-        Ok(Self)
-    }
-
-    /// The latest sample, without waiting.
-    ///
-    /// # Errors
-    /// When either peek fails.
-    pub fn sample(&self) -> Result<Sample, Error> {
-        // SAFETY: SceCtrlData is plain data; all zero is a valid value.
-        let mut pad: SceCtrlData = unsafe { core::mem::zeroed() };
-        // SAFETY: `pad` is one writable SceCtrlData, matching the count of 1.
-        check("sceCtrlPeekBufferPositive", unsafe {
-            sceCtrlPeekBufferPositive(0, &raw mut pad, 1)
-        })?;
-        // SAFETY: SceTouchData is plain data; all zero is a valid value.
-        let mut touch: SceTouchData = unsafe { core::mem::zeroed() };
-        // SAFETY: `touch` is one writable SceTouchData, matching the count of 1.
-        check("sceTouchPeek", unsafe {
-            sceTouchPeek(SCE_TOUCH_PORT_FRONT, &raw mut touch, 1)
-        })?;
-        let fingers = touch.reportNum;
-        let touch = (touch.reportNum > 0).then(|| {
-            let report = touch.report[0];
-            [
-                f32::from(report.x) / TOUCH_PER_PIXEL,
-                f32::from(report.y) / TOUCH_PER_PIXEL,
-            ]
-        });
-        Ok(Sample {
-            buttons: Buttons(pad.buttons),
-            touch,
-            fingers,
+        Ok(Self {
+            pad_at: 0,
+            touch_at: 0,
         })
     }
+
+    /// The held buttons at each sample since the last call, oldest first; none when there is no new one. A read waits for
+    /// a new sample, so a peek asks for one first: a frame that catches up must not wait for the pad.
+    ///
+    /// # Errors
+    /// When the peek or the read fails.
+    pub fn buttons(&mut self) -> Result<Vec<Buttons>, Error> {
+        // SAFETY: SceCtrlData is plain data; all zero is a valid value.
+        let mut samples: [SceCtrlData; BUFFERS] = unsafe { core::mem::zeroed() };
+        // SAFETY: `samples` has room for the one SceCtrlData asked for.
+        check("sceCtrlPeekBufferPositive", unsafe {
+            sceCtrlPeekBufferPositive(0, samples.as_mut_ptr(), 1)
+        })?;
+        if samples[0].timeStamp <= self.pad_at {
+            return Ok(Vec::new());
+        }
+        // SAFETY: `samples` is BUFFERS writable SceCtrlData, the count passed.
+        let count = check("sceCtrlReadBufferPositive", unsafe {
+            sceCtrlReadBufferPositive(0, samples.as_mut_ptr(), BUFFERS_INT)
+        })?;
+        let read = &mut samples[..filled(count)];
+        read.sort_by_key(|sample| sample.timeStamp);
+        let new: Vec<Buttons> = read
+            .iter()
+            .filter(|sample| sample.timeStamp > self.pad_at)
+            .map(|sample| Buttons(sample.buttons))
+            .collect();
+        self.pad_at = read.last().map_or(self.pad_at, |sample| sample.timeStamp);
+        Ok(new)
+    }
+
+    /// The front panel at each sample since the last call, as [`Controls::buttons`].
+    ///
+    /// # Errors
+    /// When the peek or the read fails.
+    pub fn touches(&mut self) -> Result<Vec<Touch>, Error> {
+        // SAFETY: SceTouchData is plain data; all zero is a valid value.
+        let mut samples: [SceTouchData; BUFFERS] = unsafe { core::mem::zeroed() };
+        // SAFETY: `samples` has room for the one SceTouchData asked for.
+        check("sceTouchPeek", unsafe {
+            sceTouchPeek(SCE_TOUCH_PORT_FRONT, samples.as_mut_ptr(), 1)
+        })?;
+        if samples[0].timeStamp <= self.touch_at {
+            return Ok(Vec::new());
+        }
+        // SAFETY: `samples` is BUFFERS writable SceTouchData, the count passed.
+        let count = check("sceTouchRead", unsafe {
+            sceTouchRead(SCE_TOUCH_PORT_FRONT, samples.as_mut_ptr(), BUFFERS_U32)
+        })?;
+        let read = &mut samples[..filled(count)];
+        read.sort_by_key(|sample| sample.timeStamp);
+        let new: Vec<Touch> = read
+            .iter()
+            .filter(|sample| sample.timeStamp > self.touch_at)
+            .map(|sample| Touch {
+                first: (sample.reportNum > 0).then(|| {
+                    let report = sample.report[0];
+                    [
+                        f32::from(report.x) / TOUCH_PER_PIXEL,
+                        f32::from(report.y) / TOUCH_PER_PIXEL,
+                    ]
+                }),
+                fingers: sample.reportNum,
+            })
+            .collect();
+        self.touch_at = read.last().map_or(self.touch_at, |sample| sample.timeStamp);
+        Ok(new)
+    }
+}
+
+/// The buffers a read that returned `count` filled.
+fn filled(count: i32) -> usize {
+    usize::try_from(count).map_or(0, |count| count.min(BUFFERS))
 }
 
 /// Whether the system confirms on Circle, as Japanese systems do (`SCE_SYSTEM_PARAM_ID_ENTER_BUTTON`): the port swaps

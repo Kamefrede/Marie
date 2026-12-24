@@ -32,7 +32,7 @@ pub use gxm::{
     flipped_at,
 };
 pub use ime::Keyboard;
-pub use input::{Buttons, Controls, Sample, circle_confirms};
+pub use input::{Buttons, Controls, Touch, circle_confirms};
 pub use jpeg::{Mjpeg, ProbeMemory, ProbeOutcome, probe as probe_jpeg};
 pub use memory::{Free, free_memory};
 pub use message::Message;

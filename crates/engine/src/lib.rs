@@ -2587,7 +2587,14 @@ impl<'a> Engine<'a> {
         if let Input::Hover { x, y } = input {
             self.pointer = Some((x, y));
         }
+        // The Vita's finger is gone without a lift, as after a stay in the background: it holds and taps nothing.
+        let finger_gone =
+            self.pad == Pad::Vita && matches!(input, Input::Hover { x, .. } if x < 0.0);
+        if finger_gone {
+            self.touch_down = None;
+        }
         self.pointer_rest = match (input, self.pointer_rest) {
+            (Input::Hover { .. }, _) if finger_gone => PointerRest::Since(frame_time(self.frame)),
             (Input::Press { .. }, _) | (Input::Hover { .. }, PointerRest::Down) => {
                 PointerRest::Down
             }

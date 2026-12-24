@@ -145,7 +145,7 @@ The flick classifier (`0x7586c`) takes the dominant axis of the motion between d
 |---|---|---|---|
 | Cross | advance, finish the line, pick the focused choice | confirm | `VK_RETURN` |
 | Circle | stop skip or auto, otherwise hide the window | cancel, close | `VK_ESCAPE` |
-| Square | hide the window, press again to bring it back | none | `'H'` |
+| Square | hide the window, press again to bring it back; nothing during a film or with no window up | none | `'H'` |
 | Triangle | system menu | none (dialogs ignore `VK_APPS`) | `VK_APPS` `0x5d` |
 | L | backlog | route/shop page back | `VK_PRIOR` |
 | R | skip toggle; held 0.5 s or more it skips until let go | next page | `VK_F8` |

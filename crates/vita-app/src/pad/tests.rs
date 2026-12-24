@@ -204,3 +204,82 @@ fn a_touch_that_stops_the_skip_does_nothing_more() {
     play.touch([400.0, 200.0], [500.0, 200.0]);
     assert!(play.engine.skip.on, "a flick right starts it");
 }
+
+/// The samples of one frame, from the buttons alone.
+fn held(buttons: &[u32]) -> Vec<Sample> {
+    samples(Sample::default(), buttons, &[])
+}
+
+/// A pad past its first frame, which counts nothing.
+fn started() -> Pad {
+    let mut pad = Pad::new(false);
+    assert_eq!(pad.frame(0, &held(&[0]), true), []);
+    pad
+}
+
+#[test]
+fn presses_inside_one_slow_frame_count_once_each_and_in_order() {
+    let mut pad = started();
+    let slow = held(&[0, CROSS, CROSS, 0, TRIANGLE, 0, CROSS, CROSS]);
+    assert_eq!(
+        pad.frame(33, &slow, true),
+        [Input::Confirm, Input::Menu, Input::Confirm]
+    );
+    assert_eq!(pad.frame(66, &held(&[CROSS, CROSS]), true), []);
+    assert_eq!(pad.frame(99, &[], true), [], "a frame with no new sample");
+}
+
+#[test]
+fn a_tap_inside_one_frame_presses_and_taps_where_it_was() {
+    let mut pad = started();
+    let finger = (Some([10.0, 20.0]), 1);
+    let frame = samples(Sample::default(), &[0, 0, 0], &[finger, (None, 0)]);
+    let (x, y) = (10.0, 20.0);
+    assert_eq!(
+        pad.frame(33, &frame, true),
+        [
+            Input::Hover { x, y },
+            Input::Press { x, y },
+            Input::Tap { x, y },
+            Input::Hover { x: -1.0, y: -1.0 }
+        ]
+    );
+}
+
+#[test]
+fn r_let_go_inside_the_frame_was_down_that_frame_alone() {
+    let mut pad = started();
+    assert_eq!(pad.frame(33, &held(&[0, R, 0]), true), R_PRESS);
+    assert!(pad.r_down());
+    assert_eq!(pad.frame(66, &held(&[0, 0]), true), []);
+    assert!(!pad.r_down());
+    assert_eq!(pad.frame(99, &held(&[R]), true), R_PRESS);
+    assert_eq!(pad.frame(132, &[], true), []);
+    assert!(pad.r_down(), "held through a frame with no new sample");
+    assert_eq!(pad.frame(165, &held(&[0]), true), []);
+    assert!(!pad.r_down());
+}
+
+#[test]
+fn presses_from_the_background_do_not_count_until_they_are_let_go() {
+    let mut pad = started();
+    let finger = (Some([10.0, 20.0]), 1);
+    let down = samples(Sample::default(), &[0], &[finger]);
+    assert_eq!(pad.frame(33, &down, true).len(), 2);
+    pad.forget();
+    assert_eq!(pad.frame(50, &[], true), []);
+    let away = samples(Sample::default(), &[CROSS, 0, R | CROSS], &[finger]);
+    assert_eq!(
+        pad.frame(66, &away, true),
+        [Input::Hover { x: -1.0, y: -1.0 }],
+        "the finger from before is gone without a tap"
+    );
+    assert!(!pad.r_down());
+    let still = samples(away[2], &[R | CROSS, 0], &[finger, (None, 0)]);
+    assert_eq!(pad.frame(99, &still, true), []);
+    assert_eq!(
+        pad.frame(132, &held(&[CROSS]), true),
+        [Input::Confirm],
+        "the next press counts"
+    );
+}

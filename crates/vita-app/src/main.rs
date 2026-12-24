@@ -81,9 +81,8 @@ mod vita {
     use format::tf::Transform;
     use gfx::{HEIGHT, Renderer as _, Target, TextureId, WIDTH};
     use platform_vita::{
-        Archives, Buttons, Controls, Keyboard, Message, Movie, Renderer, Sample, TexelFormat,
-        TextureMemory, VideoFrame, exit_process, free_memory, log, place_current_thread,
-        process_time_us, site,
+        Archives, Controls, Keyboard, Message, Movie, Renderer, TexelFormat, TextureMemory,
+        VideoFrame, exit_process, free_memory, log, place_current_thread, process_time_us, site,
     };
     use res::pack::{PackLoad, Plain};
     use res::picture::{self, Kind};
@@ -2693,7 +2692,7 @@ mod vita {
     /// from the engine, which steps on under it: `inputs` come back to be taken, none while it is up.
     fn type_text(
         inputs: Vec<Input>,
-        keyboard: &mut Option<Keyboard>,
+        (keyboard, pad): (&mut Option<Keyboard>, &mut crate::pad::Pad),
         engine: &mut Engine<'_>,
         renderer: &mut Renderer,
     ) -> Vec<Input> {
@@ -2709,7 +2708,9 @@ mod vita {
             *keyboard = None;
             renderer.set_dialog(false);
             engine.give_text(answer);
-            return inputs;
+            // The press that closed the keyboard was the keyboard's.
+            pad.forget();
+            return Vec::new();
         }
         let Some((start, limit)) = engine.text_wanted() else {
             return inputs;
@@ -2731,7 +2732,8 @@ mod vita {
     /// The player's input: the scripted lines of `inputs.txt`, then what the pad and the front panel newly report.
     struct Player {
         controls: Option<Controls>,
-        last: Sample,
+        /// The last sample of the frame before.
+        last: crate::pad::Sample,
         script: Vec<(u64, Input)>,
         /// The script's R presses (true) and releases (false), by frame.
         script_r: Vec<(u64, bool)>,
@@ -2743,9 +2745,9 @@ mod vita {
     }
 
     impl Player {
-        /// Whether R, the skip button, is down at the last sample.
+        /// Whether R, the skip button, is down this frame, be it for a part of it.
         const fn skip_held(&self) -> bool {
-            self.last.buttons.has(Buttons::R) || self.scripted_r
+            self.pad.r_down() || self.scripted_r
         }
     }
 
@@ -2774,7 +2776,7 @@ mod vita {
                 .unwrap_or(false);
             Ok(Self {
                 controls,
-                last: Sample::default(),
+                last: crate::pad::Sample::default(),
                 script,
                 script_r,
                 scripted_r: false,
@@ -2801,31 +2803,41 @@ mod vita {
             inputs
         }
 
+        /// The frame's inputs the system's keyboard leaves to the game.
+        fn take(
+            &mut self,
+            keyboard: &mut Option<Keyboard>,
+            engine: &mut Engine<'_>,
+            renderer: &mut Renderer,
+        ) -> Vec<Input> {
+            let inputs = self.inputs(engine.frame, engine.reading());
+            type_text(inputs, (keyboard, &mut self.pad), engine, renderer)
+        }
+
         /// The inputs before frame `frame`'s step: the script's, then what the pad and the panel newly report.
         /// `reading` is [`Engine::reading`].
         fn inputs(&mut self, frame: u64, reading: bool) -> Vec<Input> {
             let mut inputs = self.scripted(frame);
-            let Some(controls) = &self.controls else {
+            let Some(controls) = &mut self.controls else {
                 return inputs;
             };
-            let now = match controls.sample() {
-                Ok(now) => now,
-                Err(error) => {
-                    log(&format!("marie: pad sample: {error}"));
-                    return inputs;
-                }
-            };
+            let buttons = controls.buttons().unwrap_or_else(|error| {
+                log(&format!("marie: pad sample: {error}"));
+                Vec::new()
+            });
+            let touches = controls.touches().unwrap_or_else(|error| {
+                log(&format!("marie: touch sample: {error}"));
+                Vec::new()
+            });
+            let buttons: Vec<u32> = buttons.into_iter().map(|held| held.0).collect();
+            let touches: Vec<crate::pad::Touch> = touches
+                .into_iter()
+                .map(|touch| (touch.first, touch.fingers))
+                .collect();
+            let samples = crate::pad::samples(self.last, &buttons, &touches);
+            self.last = samples.last().copied().unwrap_or(self.last);
             let now_ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
-            inputs.extend(self.pad.inputs(
-                now_ms,
-                crate::pad::Sample {
-                    buttons: now.buttons.0,
-                    touch: now.touch,
-                    fingers: now.fingers,
-                },
-                reading,
-            ));
-            self.last = now;
+            inputs.extend(self.pad.frame(now_ms, &samples, reading));
             inputs
         }
     }
@@ -3220,7 +3232,13 @@ mod vita {
     /// Waits for `frame` when it is early on the process clock; whether the clock is still near enough to draw it. A resume,
     /// heard or seen in a jump of the clock the last frame's step and loads (`worked`) do not explain, restarts the clock at
     /// `frame`. With `skips` ([`skips`]), every `skips`th frame is not drawn either.
-    fn draws((clock, skips): &mut (engine::Clock, Option<u64>), frame: u64, worked: u64) -> bool {
+    /// The pad forgets what it took while the app was away.
+    fn draws(
+        (clock, skips): &mut (engine::Clock, Option<u64>),
+        pad: &mut crate::pad::Pad,
+        frame: u64,
+        worked: u64,
+    ) -> bool {
         if platform_vita::take_resumed() {
             log(&format!(
                 "marie: resumed before frame {frame} at process time {} us, wall {:?}",
@@ -3228,6 +3246,7 @@ mod vita {
                 std::time::SystemTime::now()
             ));
             clock.resumed();
+            pad.forget();
         }
         let paced = match clock.pace(frame, process_time_us(), worked) {
             engine::Pace::Wait(us) => {
@@ -3329,12 +3348,11 @@ mod vita {
                 break format!("{end:?}");
             }
             // A change frame or a shot is benchmark output, so it is drawn even when the clock has passed it.
-            let draw = draws(&mut clock, frame, worked) || ppms.is_some();
+            let draw = draws(&mut clock, &mut player.pad, frame, worked) || ppms.is_some();
             let resting = shots.resting(&engine);
             sample_memory(&mut memory, frame, loader)?;
             try_save(&engine, &mut save_at)?;
-            let inputs = player.inputs(frame, engine.reading());
-            for input in type_text(inputs, &mut keyboard, &mut engine, &mut loader.renderer) {
+            for input in player.take(&mut keyboard, &mut engine, &mut loader.renderer) {
                 engine.input(input, &mut writer)?;
             }
             engine.skip.held = player.skip_held();
