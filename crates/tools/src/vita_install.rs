@@ -83,8 +83,10 @@ pub fn run(steam_dir: &Path, data4: &Path, folder: &Path, options: &Options) -> 
     let vfs = install::mount(steam_dir, data4)?;
     let out = &folder.join(install::INSTALL);
     let threads = std::thread::available_parallelism().map_or(1, usize::from);
-    let pauses = crate::voice_pauses::file(&vfs, threads)?;
-    let game = install::game::Layout::of(vfs.index().iter(), vec![pauses])?;
+    let script = install::script(&vfs)?;
+    let pauses = crate::voice_pauses::file(&vfs, &script, threads)?;
+    let own = vec![(install::EXEC, script.to_bytes()?), pauses];
+    let game = install::game::Layout::of(vfs.index().iter(), own)?;
     let encoder = Encoder {
         ffmpeg: "ffmpeg".into(),
         ffprobe: "ffprobe".into(),

@@ -25,10 +25,13 @@ pub fn run(steam_dir: &Path, data4: &Path) -> Result<(), String> {
 }
 
 /// The table's name and bytes in `game.dat`.
-pub fn file(vfs: &Vfs<impl Storage>, threads: usize) -> Result<(&'static str, Vec<u8>), String> {
+pub fn file(
+    vfs: &Vfs<impl Storage>,
+    exec: &Exec,
+    threads: usize,
+) -> Result<(&'static str, Vec<u8>), String> {
     let started = Instant::now();
-    let exec = install::script(vfs)?;
-    let found = find(vfs, &exec, threads)?;
+    let found = find(vfs, exec, threads)?;
     let table = install::voice_pauses::table(&found);
     println!(
         "voice pauses: {} of {} cuts, {:.1} s",
@@ -36,7 +39,7 @@ pub fn file(vfs: &Vfs<impl Storage>, threads: usize) -> Result<(&'static str, Ve
         found.len(),
         started.elapsed().as_secs_f64()
     );
-    Ok((engine::voice_pauses::FILE, table.to_bytes(&exec)))
+    Ok((engine::voice_pauses::FILE, table.to_bytes(exec)))
 }
 
 /// The cuts our split makes in the pages of `exec` that one voice reads, each with its pause: a page whose frame the
