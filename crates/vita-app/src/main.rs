@@ -38,6 +38,8 @@
 //! `budget.txt`, when present, holds the picture budget in bytes in place of `PICTURE_BUDGET`.
 //! `dump-copies.txt`, when present, writes the first baked copy of each filter and its picture as `copy-<picture>.bin`.
 //! `load.dat`, when present, is a save (`marie --save-at` writes one) the run starts from instead of first boot.
+//! `label.txt`, when present, holds the label the first boot's scenario plays instead, as `marie --label`.
+//! `stop.txt`, put there during the run, ends it within 100 frames as the frame limit does.
 //! `save.txt`, when present, holds a frame: the run writes `out/save.dat` at the first key wait or open choice at or
 //! after it. `compare.txt`, when present, turns on the benchmark's change frames: each picture change reads the frame
 //! back and writes `change-N.ppm`; a normal run skips both.
@@ -2160,6 +2162,11 @@ mod vita {
             .unwrap_or(DEFAULT_FRAMES)
     }
 
+    /// Whether `stop.txt` is there: whoever watches the run ends it, with its outputs whole.
+    fn stop_asked() -> bool {
+        control("stop.txt").is_some_and(|path| fs::exists(path).unwrap_or(false))
+    }
+
     fn create(path: &str) -> Result<BufWriter<File>, String> {
         File::create(path)
             .map(BufWriter::new)
@@ -3272,6 +3279,22 @@ mod vita {
         saves::dir::Dir::new(SAVES, platform_vita::local_seconds)
     }
 
+    /// The label `label.txt` holds, which the first boot's scenario plays instead.
+    fn start_label(exec: &Exec) -> Result<Option<String>, String> {
+        let Some(path) = control("label.txt") else {
+            return Ok(None);
+        };
+        let label = match fs::read_to_string(&path) {
+            Ok(text) => text.trim().to_owned(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(format!("{path}: {error}")),
+        };
+        if !exec.labels.iter().any(|known| known.name == label) {
+            return Err(format!("{path}: exec.dat has no label {label}"));
+        }
+        Ok(Some(label))
+    }
+
     /// The engine at first boot, or from `load.dat`, in the mode [`plays`] picks.
     fn start_engine<'a>(
         exec: &'a Exec,
@@ -3308,6 +3331,7 @@ mod vita {
         if plays(player)? {
             engine.run.mode = engine::Mode::Play;
         }
+        engine.run.jump = start_label(exec)?;
         let Some(path) = control("load.dat") else {
             return Ok(engine);
         };
@@ -3510,6 +3534,9 @@ mod vita {
                 break "frame limit".to_owned();
             }
             let frame = engine.frame;
+            if frame.is_multiple_of(MEMORY_EVERY) && stop_asked() {
+                break "stop.txt".to_owned();
+            }
             writer.set_time(engine::frame_time(frame) / 1000, frame);
             if let Some(end) = &engine.end {
                 break format!("{end:?}");
