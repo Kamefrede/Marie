@@ -6,7 +6,7 @@ A player's saves live in `ux0:data/marie/dies-irae/saves` (Vita) and survive a r
 
 - **The story save**, `saves::Save::to_bytes`: the `MRSV` magic, `saves::VERSION`, then every field in its order. This covers the scene
   command tags (0 to 11) and the bytes of each, `LayerSource`'s tags and the camera's `Curve` bytes.
-- **The system file**, `saves::system`: its own `VERSION` and the sections it writes.
+- **The system file**, `saves::system`: its own `VERSION`, the CRC-32 of every byte after it, and the sections it writes.
   Each write keeps the file it replaces as `system-previous.msy`, by the same renames a slot's write takes. When `system.msy` is
   damaged or gone, the previous one loads, `log.txt` gets a line, and no box opens. The damaged bytes stay as
   `system-damaged-<n>.msy`. When neither reads, the game starts as new and one box (`engine::UNREAD_SYSTEM`) says so. Slot saves are

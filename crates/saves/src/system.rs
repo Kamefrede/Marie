@@ -1,8 +1,8 @@
 //! The file the game remembers itself by across boots, beside the slots: the script's globals by name, and the read
 //! marks by label name.
 //!
-//! The format is ours, little-endian: `MSYS`, a `u32` version, then named sections, each a `u16`-length name and a
-//! `u32`-length body. It is versioned apart from [`crate::VERSION`], so a new slot format keeps it. A reader keeps the
+//! The format is ours, little-endian: `MSYS`, a `u32` version, the CRC-32 of every byte after it, then named sections,
+//! each a `u16`-length name and a `u32`-length body. It is versioned apart from [`crate::VERSION`], so a new slot format keeps it. A reader keeps the
 //! sections it does not know and writes them back.
 
 use crate::slot::Store;
@@ -11,7 +11,7 @@ pub const FILE_NAME: &str = "system.msy";
 /// The system file before its last write, read when [`FILE_NAME`] does not read.
 pub const PREVIOUS_NAME: &str = "system-previous.msy";
 const MAGIC: &[u8; 4] = b"MSYS";
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 /// The section of the script's class-3 globals: a `u32` count, then each name and its bytes.
 const GLOBALS: &str = "globals";
 /// The section of the read marks: a `u32` count, then each label's name and its mark.
@@ -83,8 +83,7 @@ impl System {
         }
         let seen = names(&self.seen);
         let scenes = names(&self.scenes);
-        let mut out = MAGIC.to_vec();
-        out.extend(VERSION.to_le_bytes());
+        let mut out = Vec::new();
         let known = [
             (GLOBALS, globals.as_slice()),
             (READ, read.as_slice()),
@@ -102,11 +101,16 @@ impl System {
             put_len(&mut out, body.len());
             out.extend_from_slice(body);
         }
-        out
+        let head = [
+            *MAGIC,
+            VERSION.to_le_bytes(),
+            crc32fast::hash(&out).to_le_bytes(),
+        ];
+        [head.as_flattened(), &out].concat()
     }
 
     /// # Errors
-    /// When `bytes` is not a system file of a version this build reads, or ends inside a field.
+    /// When `bytes` is not a system file of a version this build reads, does not match its checksum, or ends inside a field.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
         let mut read = Reader(bytes);
         if read.take(4)? != MAGIC {
@@ -117,6 +121,9 @@ impl System {
             return Err(format!(
                 "system file version {version}, this build reads {VERSION}"
             ));
+        }
+        if read.u32()? != crc32fast::hash(read.0) {
+            return Err("the checksum does not match".into());
         }
         let mut system = Self::default();
         while !read.0.is_empty() {
@@ -323,6 +330,22 @@ mod tests {
             store.read(PREVIOUS_NAME, usize::MAX).unwrap(),
             system().to_bytes(),
             "the next write keeps the good one, not the damaged one"
+        );
+    }
+
+    /// A byte gone bad inside a value leaves every field readable: the checksum alone finds it.
+    #[test]
+    fn a_changed_byte_inside_a_value_gives_way_to_the_file_before() {
+        let mut store = Memory::default();
+        super::store(&mut store, &System::default()).unwrap();
+        super::store(&mut store, &system()).unwrap();
+        let mut bytes = system().to_bytes();
+        *bytes.last_mut().unwrap() ^= 1;
+        store.write(FILE_NAME, &bytes).unwrap();
+        let found = load(&mut store).unwrap();
+        assert!(
+            matches!(&found, Found::Previous { system, .. } if *system == System::default()),
+            "{found:?}"
         );
     }
 
