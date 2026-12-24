@@ -287,7 +287,8 @@ def measure(root, bench):
     found["late"] = len(re.findall(r"^late ", changes, re.M)) if "marie: end ok" in whole else "-"
     peak = lambda column: max((int(row[column]) for row in memory if row[column].isdigit()), default=0)
     found["refused"] = f"{peak('tex_failed')}/{peak('tex_main_refused')}"
-    found["underruns"] = frames[-1]["underruns"] if frames else 0
+    dry = ",".join(f"{row['channel']}@{row['frame']}" for row in rows(out / "underruns.csv")[:3])
+    found["underruns"] = (frames[-1]["underruns"] if frames else "0") + (f"({dry})" if dry else "")
     slow = collections.Counter()
     worst = (0, 0, "")
     for before, row in zip(frames, frames[1:]):
