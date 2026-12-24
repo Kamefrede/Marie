@@ -26,33 +26,17 @@ const WAV_RATE: u32 = 44_100;
 pub const WAV_FRAME: usize = WAV_RATE as usize / 30;
 /// How much of its track a movie's sound starts with at least, so the lane does not run dry behind the decoder.
 const MOVIE_LEAD_MS: u32 = 250;
-/// BGM is read in chunks of this size, a new one whenever its decoder runs out of whole pages.
-const BGM_CHUNK: u64 = 64 * 1024;
+/// A sound file is read in chunks of this size, a new one whenever its decoder runs out of whole pages.
+const CHUNK: u64 = 64 * 1024;
 
-struct Bgm {
+/// A music, effect or voice file decoded as its channel plays, so its start costs a second of it at most.
+struct Playing {
+    path: String,
     entry: Entry,
     track: Streamed,
 }
 
-impl Bgm {
-    /// The track moved to the channel a fading track plays on.
-    const fn aside(mut self) -> Self {
-        self.track.channel = Channel::FadingBgm;
-        self
-    }
-}
-
-/// A sound effect or voice decoded whole at its command, entering its channel's ring as room frees up. A looping one
-/// goes back to its first sample at its last, and never ends.
-struct Pending {
-    channel: Channel,
-    format: codec::Pcm,
-    samples: Vec<i16>,
-    pushed: usize,
-    looping: bool,
-}
-
-/// The sound of the movie shown.
+/// The sound of a movie: the one shown, or Config's preview.
 enum MovieSound {
     /// Its thread has not decoded past the movie's clock yet: the track starts there once it has. Holds the clock's
     /// sample frame the track is at.
@@ -64,18 +48,17 @@ enum MovieSound {
 }
 
 pub struct Sound<W> {
-    /// Whether a movie's start waits for its whole track, so a run gives the same sound and `audio.csv` every time.
-    /// The window does not: its movie's sound comes in at the movie's clock once decoded.
+    /// Whether a movie's start waits for its whole track, so a run gives the same sound every time, and `audio.csv`
+    /// gives each sound's length, which takes a decode of the whole file. The window does neither: its movie's sound
+    /// comes in at the movie's clock once decoded.
     pub waits: bool,
     /// The mix rate, which every file is resampled to.
     rate: u32,
     vfs: Arc<Vfs<Archives>>,
     feeder: Feeder,
     mixer: Mixer,
-    bgm: Option<Bgm>,
-    /// The track set aside on [`Channel::FadingBgm`], decoded until its fade-out ends.
-    fading: Option<Bgm>,
-    pending: Vec<Pending>,
+    /// What plays, at most one a channel. One set aside decodes on until its fade-out ends.
+    playing: Vec<Playing>,
     wav: W,
     events: W,
     frames: u64,
@@ -83,8 +66,8 @@ pub struct Sound<W> {
     missing: Vec<String>,
     /// The movie last shown: its file, its clock then, and its own track on the movie lane.
     movie: Option<(String, u64, MovieSound)>,
-    /// Config's preview playing on the movie lane, by its file: its movie's track is the preview's sound already.
-    preview: Option<String>,
+    /// Config's preview, by its file, and its track on the movie lane: its movie's track is the preview's sound already.
+    preview: Option<(String, MovieSound)>,
 }
 
 impl Sound<BufWriter<File>> {
@@ -153,9 +136,7 @@ impl<W: std::io::Write> Sound<W> {
             vfs,
             feeder,
             mixer,
-            bgm: None,
-            fading: None,
-            pending: Vec::new(),
+            playing: Vec::new(),
             wav,
             events,
             frames: 0,
@@ -177,6 +158,7 @@ impl<W: std::io::Write> Sound<W> {
         mixed: usize,
     ) -> Result<engine::Sounding, String> {
         self.movie(frame, movie)?;
+        self.open_preview(frame)?;
         for command in commands {
             if let Audio::Volumes(volumes) = command {
                 self.feeder.set_volumes(volumes);
@@ -192,10 +174,19 @@ impl<W: std::io::Write> Sound<W> {
             }
             self.apply(frame, command)?;
         }
-        feed_music(self.rate, &self.vfs, &mut self.feeder, &mut self.bgm)?;
-        feed_music(self.rate, &self.vfs, &mut self.feeder, &mut self.fading)?;
-        self.feed_pending()?;
-        self.feed_movie()?;
+        let mut playing = Vec::with_capacity(self.playing.len());
+        for mut sound in self.playing.drain(..) {
+            if feed(self.rate, &*self.vfs, &mut self.feeder, &mut sound)? {
+                playing.push(sound);
+            }
+        }
+        self.playing = playing;
+        if let Some((path, _, sound)) = &mut self.movie {
+            feed_movie(&mut self.feeder, path, sound)?;
+        }
+        if let Some((path, sound)) = &mut self.preview {
+            feed_movie(&mut self.feeder, path, sound)?;
+        }
         self.grain.resize(mixed * 2, 0);
         self.mixer.mix(&mut self.grain);
         let bytes: Vec<u8> = self
@@ -222,7 +213,11 @@ impl<W: std::io::Write> Sound<W> {
     /// that clock, as the Vita's player sounds the movie it shows, one at a time. The track stops once the movie leaves
     /// the scene or its clock stands (its last frame held, or a skip), and does not start again until another shows.
     fn movie(&mut self, frame: u64, shown: Option<(String, u64)>) -> Result<(), String> {
-        let shown = shown.filter(|(path, _)| self.preview.as_ref() != Some(path));
+        let shown = shown.filter(|(path, _)| {
+            self.preview
+                .as_ref()
+                .is_none_or(|(preview, _)| preview != path)
+        });
         let was = self.movie.take();
         let was_playing = matches!(was, Some((_, _, MovieSound::Playing(_))));
         let Some((path, clock)) = shown else {
@@ -239,7 +234,7 @@ impl<W: std::io::Write> Sound<W> {
             let sound = match sound {
                 _ if stands => MovieSound::Silent,
                 MovieSound::Opening(track, from) => {
-                    self.open_movie(frame, &path, clock, track, from)?
+                    self.open_movie(frame, "Movie", &path, clock, (track, from))?
                 }
                 sound => sound,
             };
@@ -249,14 +244,46 @@ impl<W: std::io::Write> Sound<W> {
         if was_playing {
             self.stop(frame, Channel::Preview, 0)?;
         }
-        let sound = self.start_movie(frame, &path, clock)?;
+        let sound = self.start_movie(frame, "Movie", &path, clock)?;
         self.movie = Some((path, clock, sound));
         Ok(())
     }
 
+    /// Starts Config's preview `path` (below `data/`): its sound is the `WebM`'s own Vorbis track, on the movie lane.
+    fn start_preview(&mut self, frame: u64, path: &str) -> Result<(), String> {
+        let path = format!("data/{path}");
+        if let Some((_, _, MovieSound::Playing(track))) = &mut self.movie {
+            *track = None;
+        }
+        let sound = self.start_movie(frame, "Preview", &path, 0)?;
+        self.preview = Some((path, sound));
+        Ok(())
+    }
+
+    /// Starts the preview's sound from its first sample once its thread has it ready.
+    fn open_preview(&mut self, frame: u64) -> Result<(), String> {
+        let Some((path, sound)) = self.preview.take() else {
+            return Ok(());
+        };
+        let sound = match sound {
+            MovieSound::Opening(track, from) => {
+                self.open_movie(frame, "Preview", &path, 0, (track, from))?
+            }
+            sound => sound,
+        };
+        self.preview = Some((path, sound));
+        Ok(())
+    }
+
     /// Starts decoding movie `path`'s Vorbis track from `clock` (us), played once: a looping movie's second round is
-    /// silent. A movie with no sound track sounds nothing.
-    fn start_movie(&mut self, frame: u64, path: &str, clock: u64) -> Result<MovieSound, String> {
+    /// silent. A movie with no sound track sounds nothing. `label` names its line in `audio.csv`.
+    fn start_movie(
+        &mut self,
+        frame: u64,
+        label: &str,
+        path: &str,
+        clock: u64,
+    ) -> Result<MovieSound, String> {
         let Some(entry) = self.vfs.lookup(path) else {
             self.missing.push(path.to_owned());
             return Ok(MovieSound::Silent);
@@ -264,7 +291,7 @@ impl<W: std::io::Write> Sound<W> {
         let file = EntryReader::new(Arc::clone(&self.vfs), entry);
         let from = self.clock_frames(clock)?;
         let track = Track::start(file, self.rate, from, self.waits);
-        self.open_movie(frame, path, clock, track, from)
+        self.open_movie(frame, label, path, clock, (track, from))
     }
 
     /// Puts `track`, decoded from sample frame `from` on, on the movie lane at `clock` (us), once it holds
@@ -272,10 +299,10 @@ impl<W: std::io::Write> Sound<W> {
     fn open_movie(
         &mut self,
         frame: u64,
+        label: &str,
         path: &str,
         clock: u64,
-        mut track: Track,
-        from: usize,
+        (mut track, from): (Track, usize),
     ) -> Result<MovieSound, String> {
         let lead = audio::millis_frames(MOVIE_LEAD_MS, self.rate) as usize;
         let passed = self.clock_frames(clock)?.saturating_sub(from);
@@ -297,11 +324,9 @@ impl<W: std::io::Write> Sound<W> {
         }
         self.feeder.fade(Channel::Preview, 1.0, 0);
         self.feeder.start(Channel::Preview);
-        self.pending
-            .retain(|pending| pending.channel != Channel::Preview);
         writeln!(
             self.events,
-            "{frame},{},Movie,{path},1,0,{}",
+            "{frame},{},{label},{path},1,0,{}",
             self.frames,
             track.held()
         )
@@ -314,33 +339,6 @@ impl<W: std::io::Write> Sound<W> {
         usize::try_from(clock * u64::from(self.rate) / 1_000_000).map_err(|error| error.to_string())
     }
 
-    /// Pushes as much of the movie's track as its ring takes, ending the lane once all of it is in.
-    fn feed_movie(&mut self) -> Result<(), String> {
-        let Some((path, _, MovieSound::Playing(playing))) = &mut self.movie else {
-            return Ok(());
-        };
-        let Some(track) = playing else {
-            return Ok(());
-        };
-        let room = self.feeder.free(Channel::Preview);
-        track
-            .hold(room)
-            .map_err(|error| format!("{path}: {error}"))?;
-        if let Some(format) = track.format {
-            let samples = track.first(room);
-            self.feeder
-                .push(Channel::Preview, format, samples)
-                .map_err(|error| error.to_string())?;
-            track.drop_first(room);
-        }
-        self.feeder.play(Channel::Preview);
-        if track.ended() {
-            self.feeder.end(Channel::Preview);
-            *playing = None;
-        }
-        Ok(())
-    }
-
     /// Hands the mixer a new voice's `volumes`, setting the voice before aside first when a file `starts`.
     fn make_way_for_voice(&mut self, starts: Option<&str>, volumes: Option<audio::Volumes>) {
         let Some(path) = starts else {
@@ -350,7 +348,7 @@ impl<W: std::io::Write> Sound<W> {
             return;
         };
         if self.feeder.set_voice_aside(path, volumes) {
-            self.set_pending_aside(Channel::Voice, Channel::FadingVoice);
+            self.set_playing_aside(Channel::Voice, Channel::FadingVoice);
         }
     }
 
@@ -392,12 +390,7 @@ impl<W: std::io::Write> Sound<W> {
                     .one_shot(SystemSe::ALL.len())
                     .map_err(|error| error.to_string());
             }
-            // Its sound is the `WebM`'s own Vorbis track, read out of the file.
-            Audio::Preview { path } => {
-                let path = format!("data/{path}");
-                self.preview = Some(path.clone());
-                (Channel::Preview, Some(path), Some(1.0), 0)
-            }
+            Audio::Preview { path } => return self.start_preview(frame, &path),
             // A new effect plays at full volume after a <sestop> faded the channel to 0.
             Audio::Picture { path } => (Channel::Se, Some(path), Some(1.0), 0),
             Audio::Se {
@@ -438,7 +431,7 @@ impl<W: std::io::Write> Sound<W> {
             && let Some(path) = &path
             && self.feeder.set_music_aside(path)
         {
-            self.fading = self.bgm.take().map(Bgm::aside);
+            self.set_playing_aside(Channel::Bgm, Channel::FadingBgm);
         }
         if let Some(volume) = volume {
             if rises {
@@ -465,7 +458,8 @@ impl<W: std::io::Write> Sound<W> {
     fn stop(&mut self, frame: u64, channel: Channel, fade: u32) -> Result<(), String> {
         self.feeder.fade_out(channel, fade);
         if channel == Channel::Bgm && self.feeder.closed(channel) {
-            self.bgm = None;
+            self.playing
+                .retain(|sound| sound.track.channel != Channel::Bgm);
         }
         writeln!(
             self.events,
@@ -475,52 +469,30 @@ impl<W: std::io::Write> Sound<W> {
         .map_err(|error| error.to_string())
     }
 
-    /// Pushes as much of each pending sound as its ring takes, ending the channel once all of it is in.
-    fn feed_pending(&mut self) -> Result<(), String> {
-        for pending in &mut self.pending {
-            feed(&mut self.feeder, pending)?;
-        }
-        self.pending
-            .retain(|pending| pending.pushed < pending.samples.len());
-        Ok(())
-    }
-
-    /// Starts file `path` on `channel`: the music streams, any other sound is decoded whole. Returns the frames
-    /// decoded now.
+    /// Starts file `path` on `channel`. Returns its length in frames for `audio.csv`: 0 for the music, and where no one
+    /// reads it.
     fn open(&mut self, channel: Channel, path: &str, looping: bool) -> Result<usize, String> {
         let Some(entry) = self.vfs.lookup(path) else {
             self.missing.push(path.to_owned());
             return Ok(0);
         };
-        if channel == Channel::Bgm {
-            self.feeder.start(Channel::Bgm);
-            self.bgm = Some(Bgm {
-                entry,
-                track: Streamed::new(Channel::Bgm, u64::from(entry.size), looping, self.rate),
-            });
-            return Ok(0);
-        }
-        if channel == Channel::Preview
-            && let Some((_, _, MovieSound::Playing(playing))) = &mut self.movie
-        {
-            *playing = None;
-        }
-        let file = whole(&self.vfs, entry)?;
-        let mut pcm = Vec::new();
-        let format =
-            codec::decode_vorbis(&file, self.rate, |samples| pcm.extend_from_slice(samples))
+        let length = if self.waits && channel != Channel::Bgm {
+            let file = whole(&self.vfs, entry)?;
+            let mut samples = 0;
+            let format = codec::decode_vorbis(&file, self.rate, |packet| samples += packet.len())
                 .map_err(|error| format!("{path}: {error}"))?;
+            samples / usize::from(format.channels)
+        } else {
+            0
+        };
         self.feeder.start(channel);
-        let decoded = pcm.len() / usize::from(format.channels);
-        self.pending.retain(|pending| pending.channel != channel);
-        self.pending.push(Pending {
-            channel,
-            format,
-            samples: pcm,
-            pushed: 0,
-            looping,
+        self.playing.retain(|sound| sound.track.channel != channel);
+        self.playing.push(Playing {
+            path: path.to_owned(),
+            entry,
+            track: Streamed::new(channel, u64::from(entry.size), looping, self.rate),
         });
-        Ok(decoded)
+        Ok(length)
     }
 
     /// Readies the `<se>` channel for a new effect: when `cut_ms` is set, the playing effect moves to
@@ -531,78 +503,71 @@ impl<W: std::io::Write> Sound<W> {
                 .feeder
                 .set_effect_aside(audio::millis_frames(cut_ms, self.rate));
         if set_aside {
-            self.set_pending_aside(Channel::Se, Channel::FadingSe);
+            self.set_playing_aside(Channel::Se, Channel::FadingSe);
         }
     }
 
     /// Follows the mixer's swap of `current` to `fading`: the sound left on `fading` goes, the one on `current`
     /// moves there.
-    fn set_pending_aside(&mut self, current: Channel, fading: Channel) {
-        self.pending.retain(|pending| pending.channel != fading);
-        for pending in &mut self.pending {
-            if pending.channel == current {
-                pending.channel = fading;
+    fn set_playing_aside(&mut self, current: Channel, fading: Channel) {
+        self.playing.retain(|sound| sound.track.channel != fading);
+        for sound in &mut self.playing {
+            if sound.track.channel == current {
+                sound.track.channel = fading;
             }
         }
     }
 }
 
-/// Pushes as much of `pending` as its ring takes. All of it in, the channel ends, or a looping sound starts over
-/// from its first sample, so the ring holds the seam with no gap.
-fn feed(feeder: &mut Feeder, pending: &mut Pending) -> Result<(), String> {
-    let width = usize::from(pending.format.channels);
-    let room = feeder.free(pending.channel) * width;
-    let end = (pending.pushed + room).min(pending.samples.len());
-    feeder
-        .push(
-            pending.channel,
-            pending.format,
-            &pending.samples[pending.pushed..end],
-        )
-        .map_err(|error| error.to_string())?;
-    pending.pushed = end;
-    feeder.play(pending.channel);
-    if end < pending.samples.len() {
+/// Pushes as much of a movie's `sound` as its ring takes, ending the lane once all of it is in.
+fn feed_movie(feeder: &mut Feeder, path: &str, sound: &mut MovieSound) -> Result<(), String> {
+    let MovieSound::Playing(playing) = sound else {
         return Ok(());
+    };
+    let Some(track) = playing else {
+        return Ok(());
+    };
+    let room = feeder.free(Channel::Preview);
+    track
+        .hold(room)
+        .map_err(|error| format!("{path}: {error}"))?;
+    if let Some(format) = track.format {
+        feeder
+            .push(Channel::Preview, format, track.first(room))
+            .map_err(|error| error.to_string())?;
+        track.drop_first(room);
     }
-    if pending.looping && !feeder.closed(pending.channel) {
-        pending.pushed = 0;
-    } else {
-        feeder.end(pending.channel);
+    feeder.play(Channel::Preview);
+    if track.ended() {
+        feeder.end(Channel::Preview);
+        *playing = None;
     }
     Ok(())
 }
 
-/// Keeps the track in `slot` a second ahead of the mixer, a [`BGM_CHUNK`] read whenever its decoder runs out of whole
-/// pages; the slot empties when the track ends.
-fn feed_music(
+/// Keeps `sound` a second ahead of the mixer, a [`CHUNK`] read whenever its decoder runs out of whole pages. Returns
+/// whether it goes on: false once its last sample is in.
+fn feed(
     rate: u32,
-    vfs: &Vfs<Archives>,
+    files: &impl res::Source,
     feeder: &mut Feeder,
-    slot: &mut Option<Bgm>,
-) -> Result<(), String> {
-    let Some(bgm) = slot else {
-        return Ok(());
-    };
-    let entry = bgm.entry;
-    let fed = bgm.track.feed(feeder, rate as usize, |offset| {
-        let len = BGM_CHUNK.min(entry.read_len() - offset);
-        let chunk = vfs.read(
-            entry,
-            offset,
-            usize::try_from(len).map_err(|error| error.to_string())?,
-        )?;
-        Ok(Cow::Owned(chunk))
-    })?;
+    sound: &mut Playing,
+) -> Result<bool, String> {
+    let entry = sound.entry;
+    let fed = sound
+        .track
+        .feed(feeder, rate as usize, |offset| {
+            let len = CHUNK.min(entry.read_len() - offset);
+            let len = usize::try_from(len).map_err(|error| error.to_string())?;
+            Ok(Cow::Owned(files.read(entry, offset, len)?))
+        })
+        .map_err(|error| format!("{}: {error}", sound.path))?;
     match fed {
-        Fed::Queued => feeder.play(bgm.track.channel),
-        Fed::Hollow => {
-            println!("BGM at {} holds no samples, ending it", entry.offset);
-            *slot = None;
-        }
-        Fed::Ended => *slot = None,
+        Fed::Queued => feeder.play(sound.track.channel),
+        Fed::Hollow => println!("{} holds no samples, ending it", sound.path),
+        Fed::Ended => {}
     }
-    Ok(())
+    Ok(fed == Fed::Queued)
 }
 
 /// A voice `v_xx1234` lives in `data/voice/xx/`.
@@ -638,36 +603,83 @@ fn wav_header(data_bytes: u32) -> [u8; 44] {
 
 #[cfg(test)]
 mod tests {
-    use audio::{Channel, Volumes};
+    use std::path::Path;
+    use std::process::Command;
 
-    use super::{Pending, feed};
+    use audio::{Channel, Streamed, Volumes};
+    use format::libp::Entry;
 
-    /// A looping effect plays its last sample, then its first, with no silent frame between, round after round, and
-    /// a `<sestop>` ends it.
-    #[test]
-    fn a_looping_effect_crosses_its_seam_with_no_gap() {
-        let rate = 44_100;
-        let (mut feeder, mut mixer) = audio::mixer(rate, Vec::new(), Volumes::FULL);
-        let mut effect = Pending {
-            channel: Channel::Se,
-            format: codec::Pcm { rate, channels: 1 },
-            samples: vec![1_000, 2_000, 3_000],
-            pushed: 0,
-            looping: true,
-        };
-        feeder.start(Channel::Se);
-        for _ in 0..4 {
-            feed(&mut feeder, &mut effect).unwrap();
+    use super::{Playing, feed};
+
+    const RATE: u32 = 48_000;
+
+    struct Memory(Vec<u8>);
+
+    impl res::Source for Memory {
+        fn read(&self, _: Entry, start: u64, len: usize) -> Result<Vec<u8>, String> {
+            let start = usize::try_from(start).map_err(|error| error.to_string())?;
+            let mut bytes = self.0[start..self.0.len().min(start + len)].to_vec();
+            bytes.resize(len, 0);
+            Ok(bytes)
         }
-        let mut grain = vec![0_i16; 24];
-        mixer.mix(&mut grain);
-        let heard: Vec<i16> = grain.into_iter().step_by(2).collect();
-        assert_eq!(heard, [1_000, 2_000, 3_000].repeat(4));
-        assert_eq!(feeder.underruns(), 0);
+    }
 
-        feeder.fade_out(Channel::Se, 0);
-        feed(&mut feeder, &mut effect).unwrap();
-        assert!(feeder.closed(Channel::Se));
-        assert_eq!(effect.pushed, effect.samples.len(), "the loop is over");
+    fn ogg(name: &str, seconds: &str) -> Vec<u8> {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-scratch/sound");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(name);
+        let made = Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+            .arg("sine=frequency=440:sample_rate=44100")
+            .args(["-t", seconds, "-c:a", "libvorbis"])
+            .arg(&file)
+            .status()
+            .expect("ffmpeg runs");
+        assert!(made.success());
+        std::fs::read(file).unwrap()
+    }
+
+    /// The frame that starts a long voice decodes a second of it and at most one packet more, and the voice still plays
+    /// to its last sample with no gap.
+    #[test]
+    fn a_long_voices_start_decodes_a_second_of_it() {
+        let file = ogg("voice.ogg", "30");
+        let mut whole = Vec::new();
+        codec::decode_vorbis(&file, RATE, |packet| whole.extend_from_slice(packet)).unwrap();
+        let size = u32::try_from(file.len()).unwrap();
+        let mut voice = Playing {
+            path: "voice.ogg".to_owned(),
+            entry: Entry {
+                archive: 0,
+                offset: 0,
+                size,
+            },
+            track: Streamed::new(Channel::Voice, u64::from(size), false, RATE),
+        };
+        let files = Memory(file);
+        let (mut feeder, mut mixer) = audio::mixer(RATE, Vec::new(), Volumes::FULL);
+        feeder.start(Channel::Voice);
+
+        assert!(feed(RATE, &files, &mut feeder, &mut voice).unwrap());
+        // A resampled packet is 9% longer than the file's.
+        let most = RATE as usize + codec::MAX_PACKET_FRAMES * 48_000 / 44_100 + 1;
+        let started = feeder.queued(Channel::Voice);
+        assert!(
+            started <= most,
+            "{started} frames in the voice's first frame"
+        );
+
+        let mut heard = Vec::new();
+        let mut grain = vec![0_i16; RATE as usize / 30 * 2];
+        while feeder.sounds(Channel::Voice) {
+            mixer.mix(&mut grain);
+            heard.extend(grain.iter().step_by(2).copied());
+            if !feeder.closed(Channel::Voice) {
+                feed(RATE, &files, &mut feeder, &mut voice).unwrap();
+            }
+        }
+        heard.truncate(whole.len());
+        assert!(whole == heard, "the voice's samples differ");
+        assert_eq!(feeder.underruns(), 0);
     }
 }

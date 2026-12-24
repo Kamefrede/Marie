@@ -219,8 +219,9 @@ pub fn decode_vorbis(
     })
 }
 
-/// Decodes the Vorbis track of the `WebM` in `source` as [`decode_vorbis`] does, reading the file only as far as the
-/// packets asked for. `on_packet` gets each packet's format with its samples, and ends the decode by breaking.
+/// Decodes the Vorbis track of the `WebM` in `source` as [`decode_vorbis`] does.
+///
+/// It reads the file only as far as the packets asked for. `on_packet` gets each packet's format with its samples, and ends the decode by breaking.
 ///
 /// # Errors
 ///
