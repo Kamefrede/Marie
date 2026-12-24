@@ -56,6 +56,10 @@ const LIVE_AREA: (&str, &[u8]) = (
     include_bytes!("template.xml"),
 );
 
+/// Said once, with the closing steps: the window stays open on them, and no player waits on it. Nothing checks the DLC.
+const BUY_THE_ROUTES: &str = "The common part of the game is free on Steam. The heroines' routes are sold there as DLC: \
+     buy them to support the people who made the game.\nhttps://store.steampowered.com/app/644540/";
+
 const NO_VPK: &str = "This is a developer's build of the converter: it holds no VPK, so it wrote none. \
      tools/vita-package.sh --release makes one.";
 
@@ -422,7 +426,7 @@ fn done(choices: &Choices, vpk: Option<&Path>, card_bytes: u64, is_new: bool) ->
         "Every file was already there and whole, so none was converted again."
     };
     format!(
-        "\n{opening} {head}\n\nWhat to do next:\n{}",
+        "\n{opening} {head}\n\nWhat to do next:\n{}\n\n{BUY_THE_ROUTES}",
         steps.join("\n")
     )
 }
@@ -538,8 +542,11 @@ mod tests {
         let again = super::done(&choices(false), Some(&vpk), 1, false);
         assert!(again.contains("already there"), "{again}");
         let none = super::done(&choices(false), None, 1, true);
-        assert!(none.ends_with(super::NO_VPK), "{none}");
+        assert!(none.contains(super::NO_VPK), "{none}");
         assert!(!none.contains(super::VPK), "{none}");
+        for text in [folder, card, again, none] {
+            assert_eq!(text.matches(super::BUY_THE_ROUTES).count(), 1, "{text}");
+        }
     }
 
     #[test]
