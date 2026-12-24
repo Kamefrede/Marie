@@ -6,13 +6,16 @@
 #   tools/hw-session.sh push DATA_DIR          copies DATA_DIR's files into ux0:data/marie-bench/, skipping files the
 #                                              Vita already holds with the same size and SHA-256, and adds the empty
 #                                              file `bench` that makes vita-app a benchmark run (job)
-#   tools/hw-session.sh stage RUN_DIR          moves the previous run's control files (inputs.txt, load.dat, ...) out of
-#                                              ux0:data/marie-bench/ into prev/STAMP/, then pushes RUN_DIR's files (job)
+#   tools/hw-session.sh stage RUN_DIR          moves the previous run's control files (inputs.txt, load.dat, ...), and the
+#                                              player folder's saves/ and log.txt, into ux0:data/marie-bench/prev/STAMP/,
+#                                              then pushes RUN_DIR's files; its saves/ goes to the player folder, where
+#                                              every run keeps its saves (job)
 #   tools/hw-session.sh install VPK            uploads VPK to ux0:data/marie-bench-pkg/ and installs it (job)
-#   tools/hw-session.sh run TITLE_ID TIMEOUT_S launches TITLE_ID (art-bench ARTB*, needing plan.txt, or vita-app LCHK*,
-#                                              needing game.dat), waits for ux0:data/marie-bench/out/done.txt or
-#                                              TIMEOUT_S, records performance samples and events, then pulls the out/
-#                                              folder (job)
+#   tools/hw-session.sh run TITLE_ID TIMEOUT_S launches TITLE_ID (art-bench ARTB*, needing plan.txt, vita-app LCHK*,
+#                                              needing game.dat, or the release MARIE0001, needing bench and game.dat),
+#                                              waits for ux0:data/marie-bench/out/done.txt or TIMEOUT_S, records
+#                                              performance samples and events, then pulls the out/ folder, and
+#                                              MARIE0001's log.txt and saves/ (job)
 #   tools/hw-session.sh status [JOB_DIR]       the newest (or given) job's state and log tail
 #   tools/hw-session.sh poweroff               powers the Vita off once no app and no job runs
 #
@@ -39,16 +42,19 @@ hashes="$state/local-hashes.tsv"
 jobs="$evidence/jobs"
 bench=ux0:data/marie-bench
 outputs=$bench/out
+player=ux0:data/marie/dies-irae
+release_title=MARIE0001
 pkg_dir=ux0:data/marie-bench-pkg
 # Files the apps read from $bench to pick a run's mode; a file left over from an earlier run changes the next one.
-control_files=(inputs.txt play.txt save.txt load.dat shots.txt compare.txt plan.txt frames.txt global.dat)
+control_files=(inputs.txt play.txt save.txt load.dat shots.txt compare.txt plan.txt frames.txt global.dat
+    label.txt exact.txt budget.txt grains.txt skips.txt stop.txt dump-copies.txt)
 protected_title=P3VB00001
 # No transfer rate has been measured yet; the first upload over 8 MiB replaces this guess in $state/rate.
 assumed_rate=1500000
 call_limit_s="${MARIE_HW_CALL_LIMIT_S:-250}"
 
 die() { echo "hw-session: $*" >&2; exit 1; }
-usage() { sed -n 4,18p "$0" >&2; exit 2; }
+usage() { sed -n 4,19p "$0" >&2; exit 2; }
 note() { echo "[$(date +%H:%M:%S)] $*"; }
 
 # Runs vita-agent and prints only its final JSON line; fails when that line is missing or its status is not ok.
@@ -313,8 +319,24 @@ job_stage() {
         va fs move "$bench/$name" "$bench/prev/$stamp/$name" >/dev/null
         note "moved earlier control file $name to prev/$stamp/"
     done < <(vita_entries "$bench")
+    for name in saves log.txt; do
+        vita_exists "$player/$name" || continue
+        vita_mkdir_p "$bench/prev/$stamp"
+        va fs move "$player/$name" "$bench/prev/$stamp/$name" >/dev/null
+        note "moved the player folder's $name to prev/$stamp/"
+    done
+    if vita_exists "$bench/saves"; then
+        vita_mkdir_p "$bench/prev/$stamp"
+        va fs move "$bench/saves" "$bench/prev/$stamp/unused-saves" >/dev/null
+        note "moved an earlier stage's saves to prev/$stamp/unused-saves"
+    fi
     note "staging $run_dir"
     job_push "$run_dir"
+    if [[ -d "$run_dir/saves" ]]; then
+        vita_mkdir_p "$player"
+        va fs move "$bench/saves" "$player/saves" >/dev/null
+        note "saves/ is in $player"
+    fi
 }
 
 cmd_stage() {
@@ -384,12 +406,19 @@ job_run() {
     jq -c 'select(.type == "performance.sample")' "$job_dir/events.jsonl" >"$job_dir/performance.jsonl" || true
     jq -r 'select(.type == "tty.data") | .text // empty' "$job_dir/events.jsonl" >"$job_dir/tty.txt" || true
     if vita_exists "$outputs"; then pull "$outputs" "$job_dir/marie-bench/out"; else note "no out/ folder on the Vita"; fi
+    if [[ "$title" == "$release_title" ]]; then
+        if vita_exists "$player/log.txt"; then
+            va fs download "$player/log.txt" "$job_dir/log.txt" >/dev/null || note "download of log.txt failed"
+            note "the game wrote log.txt: a player would have seen an error"
+        fi
+        if vita_exists "$player/saves"; then pull "$player/saves" "$job_dir/saves"; fi
+    fi
     [[ -f "$job_dir/marie-bench/out/done.txt" ]] || note "no done.txt pulled"
     [[ "$phase" == completed ]] || die "run ended as $phase; see run-status.json and events.jsonl"
 }
 
 cmd_run() {
-    local title="${1:?TITLE_ID}" timeout_s="${2:?TIMEOUT_S}" needed
+    local title="${1:?TITLE_ID}" timeout_s="${2:?TIMEOUT_S}" needed file
     [[ "$title" =~ ^[A-Z0-9]{9}$ ]] || die "TITLE_ID must be 9 uppercase letters or digits"
     [[ "$timeout_s" =~ ^[0-9]+$ ]] && ((timeout_s >= 1 && timeout_s <= 3600)) || die "TIMEOUT_S must be 1..3600"
     refuse_protected "$title"
@@ -398,11 +427,14 @@ cmd_run() {
     require_no_run
     require_no_app
     case "$title" in
-    ARTB*) needed=plan.txt ;;
-    LCHK*) needed=game.dat ;;
-    *) die "$title is neither art-bench (ARTB*) nor vita-app (LCHK*)" ;;
+    ARTB*) needed=(plan.txt) ;;
+    LCHK*) needed=(game.dat) ;;
+    "$release_title") needed=(bench game.dat) ;;
+    *) die "$title is neither art-bench (ARTB*), vita-app (LCHK*) nor the release ($release_title)" ;;
     esac
-    vita_exists "$bench/$needed" || die "$bench/$needed is missing; push the inputs first"
+    for file in "${needed[@]}"; do
+        vita_exists "$bench/$file" || die "$bench/$file is missing; push the inputs first"
+    done
     start_job "run-$title" "$title" "$timeout_s"
 }
 
