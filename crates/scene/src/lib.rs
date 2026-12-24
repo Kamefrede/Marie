@@ -956,6 +956,12 @@ fn layer_quads(
         let place = |[x0, y0, x1, y1]: [f32; 4]| {
             [point(x0, y0), point(x0, y1), point(x1, y0), point(x1, y1)]
         };
+        let tile_part = |tile: &Tile, part| {
+            let source = Source::Texture(tile.texture);
+            let white = [1.0, 1.0, 1.0, pc_alpha(opacity)];
+            let quad = quad(source, part_uv(tile, part), place(part), white);
+            picture_quad(quad, tile, layer.filter)
+        };
         match &layer.content {
             Content::Fill { colour, rect } => {
                 let [r, g, b, a] = colour.map(|channel| f32::from(channel) / 255.0);
@@ -982,29 +988,13 @@ fn layer_quads(
             Content::Holed { tiles, hole } => {
                 for tile in tiles {
                     let parts = around(tile_bounds(tile), *hole);
-                    quads.extend(parts.map(|part| {
-                        let quad = quad(
-                            Source::Texture(tile.texture),
-                            part_uv(tile, part),
-                            place(part),
-                            [1.0, 1.0, 1.0, pc_alpha(opacity)],
-                        );
-                        picture_quad(quad, tile, layer.filter)
-                    }));
+                    quads.extend(parts.map(|part| tile_part(tile, part)));
                 }
             }
             Content::Part { tiles, part } => {
                 for tile in tiles {
                     let shared = overlap(tile_bounds(tile), *part);
-                    quads.extend(shared.map(|part| {
-                        let quad = quad(
-                            Source::Texture(tile.texture),
-                            part_uv(tile, part),
-                            place(part),
-                            [1.0, 1.0, 1.0, pc_alpha(opacity)],
-                        );
-                        picture_quad(quad, tile, layer.filter)
-                    }));
+                    quads.extend(shared.map(|part| tile_part(tile, part)));
                 }
             }
             Content::Picture(_) | Content::Movie { .. } => {

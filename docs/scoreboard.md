@@ -145,7 +145,7 @@ row is built with evidence or dropped by the owner. Ids in build order; sources,
 | A20 | Uncensored 18+ CGs | dropped | no copy in the game files (research/feature-gaps.md 4) |
 | A21 | Confirm on the title's focused button as an adaptation | dropped | withdrawn at logo-fix-22 (plan log) |
 | A22 | A bundled italic face (Literata Italic) | both draw it, the Vita in Vita3K only | Reopened by the owner with A1: a real italic, not a slant. The cut's `rvrn` shapes (`v`, `w`) are applied, as HarfBuzz does; a test holds an italic and an upright line to HarfBuzz's widths within 0.05 px. Italics are not in the boot's glyphs: they bake two a frame ahead, 0 late after a title load in Vita3K. Next: with A1 |
-| A23 | Optional 18+ scenes: a Config switch, on by default | built (all-ages-2), headless only: not yet seen in Vita3K or on a Vita | The switch is on Config's Voice tab, over `g_all_ages`. 17 cuts (research/all-ages-scenes.md), read marks kept apart, `data3`'s `h18_a`/`h21_a`/`h21_b` under names of their own, Extra without its scene tab and 18+ groups, covered thumbnails. Next: a look at Config and Extra on both platforms, the digests against main, `text-fit` |
+| A23 | Optional 18+ scenes: a Config switch, on by default | built (all-ages-2), checked on the desktop, in part in Vita3K | The switch is on the Game Setting tab, beside Back, over `g_all_ages`. 17 cuts (research/all-ages-scenes.md), read marks kept apart, `data3`'s `h18_a`/`h21_a`/`h21_b` under names of their own, Extra without its scene tab and 18+ groups, covered thumbnails. Next: the file screen, Extra and a save turned over in Vita3K |
 
 ### Release
 

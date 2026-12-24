@@ -7,7 +7,7 @@
 
 use gfx::Blend;
 use saves::system::System;
-use scene::screen::Paint;
+use scene::screen::{Paint, Placed};
 use scene::text::Label;
 use scene::{Content, Layer, Micros, Tween};
 
@@ -325,6 +325,24 @@ fn arrow(mut picture: Layer) -> Layer {
         };
     }
     picture
+}
+
+/// What our own switches add beside the game page's labels, `picture`: their labels and the 18+ one's arrow.
+fn own_labels(placed: &Placed<'_>, picture: &Layer, opacity: f32) -> [Layer; 3] {
+    let [left, top, right, bottom] = placed.rect;
+    // The page's root scales its units by 0.8.
+    let down = ADULT_ARROW_DOWN * 0.8;
+    let rect = [left, top + down, right, bottom + down];
+    [
+        layer(
+            placed,
+            rect,
+            Tween::constant(opacity),
+            arrow(picture.clone()),
+        ),
+        switch_label(BRANCH_LABEL, BRANCH_LABEL_BOX, opacity),
+        switch_label(ADULT_LABEL, ADULT_LABEL_BOX, opacity),
+    ]
 }
 
 /// A switch's label at `opacity`, in `area` of the page's units.
@@ -1009,17 +1027,7 @@ impl ConfigScreen {
                     Ok(Some(picture)) => {
                         let opacity = placed.opacity * shade * alpha;
                         let picture = if labels {
-                            let [left, top, right, bottom] = placed.rect;
-                            // The page's root scales its units by 0.8.
-                            let down = ADULT_ARROW_DOWN * 0.8;
-                            layers.push(layer(
-                                placed,
-                                [left, top + down, right, bottom + down],
-                                Tween::constant(opacity),
-                                arrow(picture.clone()),
-                            ));
-                            layers.push(switch_label(BRANCH_LABEL, BRANCH_LABEL_BOX, opacity));
-                            layers.push(switch_label(ADULT_LABEL, ADULT_LABEL_BOX, opacity));
+                            layers.extend(own_labels(placed, &picture, opacity));
                             without_old_label(picture)
                         } else {
                             picture

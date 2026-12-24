@@ -643,6 +643,19 @@ impl Check {
     }
 }
 
+/// Prints how many of the all-ages versions' messages the walked pages hold.
+fn print_all_ages(exec: &Exec, frames: &BTreeMap<&[u32], BTreeSet<&str>>) {
+    let editions = Editions::of(exec);
+    let all_ages = |id: &u32| editions.edition(*id) == Edition::AllAges;
+    let pages = frames.keys().flat_map(|page| page.iter().copied());
+    let walked: BTreeSet<u32> = pages.filter(all_ages).collect();
+    let total = (0..)
+        .take(exec.message_index.len())
+        .filter(all_ages)
+        .count();
+    println!("all-ages messages {} of {total}", walked.len());
+}
+
 pub fn run(data_dir: &Path, options: &[String]) -> Result<(), String> {
     let archives = crate::archives::Archives::open(data_dir)?;
     let exec = archives.script()?;
@@ -702,15 +715,7 @@ pub fn run(data_dir: &Path, options: &[String]) -> Result<(), String> {
             check.entry(id, &page, shown.flags)?;
         }
     }
-    let editions = Editions::of(&exec);
-    let of_edition = |ids: &mut dyn Iterator<Item = u32>| {
-        ids.filter(|&id| editions.edition(id) == Edition::AllAges)
-            .collect::<BTreeSet<u32>>()
-            .len()
-    };
-    let copied = of_edition(&mut frames.keys().flat_map(|page| page.iter().copied()));
-    let copies = of_edition(&mut (0..).take(exec.message_index.len()));
-    println!("all-ages messages {copied} of {copies}");
+    print_all_ages(&exec, &frames);
     let unknown = frames.values().filter(|known| known.is_empty()).count();
     for (name, &id) in &names {
         check.name(id, name);
