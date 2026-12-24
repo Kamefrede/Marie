@@ -6,7 +6,7 @@
 
 use core::ffi::{c_char, c_int, c_void};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -16,8 +16,8 @@ use vitasdk_sys::{
     SceAvPlayerEventReplacement, SceAvPlayerFileReplacement, SceAvPlayerFrameInfo,
     SceAvPlayerHandle, SceAvPlayerMemReplacement, sceAudioOutOpenPort, sceAudioOutOutput,
     sceAudioOutReleasePort, sceAudioOutSetVolume, sceAvPlayerAddSource, sceAvPlayerClose,
-    sceAvPlayerGetAudioData, sceAvPlayerGetVideoData, sceAvPlayerIsActive, sceAvPlayerPause,
-    sceAvPlayerResume, sceAvPlayerStop, sceSysmoduleLoadModule,
+    sceAvPlayerCurrentTime, sceAvPlayerGetAudioData, sceAvPlayerGetVideoData, sceAvPlayerIsActive,
+    sceAvPlayerPause, sceAvPlayerResume, sceAvPlayerStop, sceSysmoduleLoadModule,
 };
 
 use crate::memory::{GpuBlock, Kind, Mapping, free, memalign};
@@ -53,6 +53,30 @@ unsafe extern "C" {
 
 /// Set while a [`Movie`] is open: `SceAvPlayer` keeps its state in module globals.
 static OPEN: AtomicBool = AtomicBool::new(false);
+
+/// The open movie's player, which the power callback pauses as the app is suspended ([`hold`]).
+static PLAYER: Mutex<Option<Player>> = Mutex::new(None);
+
+struct Player {
+    handle: SceAvPlayerHandle,
+    paused: bool,
+    /// Paused by [`hold`], until the movie is paused or resumed.
+    held: bool,
+}
+
+fn player() -> MutexGuard<'static, Option<Player>> {
+    PLAYER.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Pauses the open movie's player where it stands, when it runs: a suspend may leave its clock running.
+pub fn hold() {
+    if let Some(player) = player().as_mut().filter(|player| !player.paused) {
+        // SAFETY: the handle is live while it is in `PLAYER`.
+        let paused = unsafe { sceAvPlayerPause(player.handle) };
+        player.held = check("sceAvPlayerPause", paused).is_ok();
+        player.paused = player.held;
+    }
+}
 
 /// Decoder output buffers. Each take hands the previous frame back to the decoder while the GPU may still read the
 /// two before it; lessons "Movies" asks for at least 4, and other ports use 5.
@@ -255,6 +279,11 @@ impl Movie {
         check("sceAvPlayerAddSource", unsafe {
             sceAvPlayerAddSource(handle, SOURCE_NAME.as_ptr())
         })?;
+        *player() = Some(Player {
+            handle,
+            paused: false,
+            held: false,
+        });
         let stop = Arc::clone(&movie.audio.stop);
         movie.audio.thread = Some(std::thread::spawn(move || {
             feed_audio(handle, gain, &stop, &stats);
@@ -307,8 +336,15 @@ impl Movie {
         if self.closed {
             return Ok(());
         }
+        let mut player = player();
         // SAFETY: the handle is live.
-        check("sceAvPlayerPause", unsafe { sceAvPlayerPause(self.handle) }).map(drop)
+        check("sceAvPlayerPause", unsafe { sceAvPlayerPause(self.handle) })?;
+        if let Some(player) = player.as_mut() {
+            player.paused = true;
+            player.held = false;
+        }
+        drop(player);
+        Ok(())
     }
 
     /// Restarts the player's clock where [`Movie::pause`] stopped it.
@@ -319,11 +355,33 @@ impl Movie {
         if self.closed {
             return Ok(());
         }
+        let mut player = player();
         // SAFETY: the handle is live.
         check("sceAvPlayerResume", unsafe {
             sceAvPlayerResume(self.handle)
-        })
-        .map(drop)
+        })?;
+        if let Some(player) = player.as_mut() {
+            player.paused = false;
+            player.held = false;
+        }
+        drop(player);
+        Ok(())
+    }
+
+    /// Whether a suspend paused it and nothing has resumed it since.
+    #[must_use]
+    pub fn held(&self) -> bool {
+        !self.closed && player().as_ref().is_some_and(|player| player.held)
+    }
+
+    /// The player's own time.
+    #[must_use]
+    pub fn time_ms(&self) -> u64 {
+        if self.closed {
+            return 0;
+        }
+        // SAFETY: the handle is live.
+        unsafe { sceAvPlayerCurrentTime(self.handle) }
     }
 
     /// False once the player has played to the end or failed.
@@ -389,6 +447,8 @@ impl Movie {
         if let Some(thread) = self.audio.thread.take() {
             let _ = thread.join();
         }
+        // From here the power callback finds no player to pause.
+        *player() = None;
         // SAFETY: the handle is live, no other thread uses it now, and it is closed once.
         unsafe {
             sceAvPlayerStop(self.handle);

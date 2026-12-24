@@ -45,6 +45,8 @@
 #[cfg(any(target_os = "vita", test))]
 mod error_log;
 #[cfg(any(target_os = "vita", test))]
+mod film_sync;
+#[cfg(any(target_os = "vita", test))]
 mod message_box;
 #[cfg(any(target_os = "vita", test))]
 mod one_player;
@@ -71,6 +73,7 @@ mod vita {
     use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex, PoisonError, mpsc};
 
+    use crate::film_sync::{self, FilmSync};
     use engine::residency::{PICTURE_BUDGET, PICTURE_ESTIMATE, Residency};
     use engine::{Engine, Found, Input, MaskError, Pictures};
     use format::dzi::Dzi;
@@ -499,6 +502,25 @@ mod vita {
         /// The packets the picture trailed by when a second take last came back with no new one, 0 for none
         /// ([`scene::take_movie_frames`]).
         empty_gap: u64,
+        sync: FilmSync,
+    }
+
+    impl Playing {
+        /// Holds the player to the film's `clock` over a suspend ([`FilmSync`]).
+        fn keep_time(&mut self, clock: u64, once: bool) -> Result<(), String> {
+            let player_us = self.movie.time_ms().saturating_sub(self.first_ms) * 1000;
+            let lead = film_sync::lead(player_us, clock, self.length, once);
+            let act = self.sync.frame(process_time_us(), self.movie.held(), lead);
+            match act {
+                Some(film_sync::Act::Pause) => {
+                    log(&format!("marie: movie {} leads by {lead} us", self.key));
+                    self.movie.pause()
+                }
+                Some(film_sync::Act::Resume) => self.movie.resume(),
+                None => Ok(()),
+            }
+            .map_err(|error| error.to_string())
+        }
     }
 
     /// A movie waiting for its first frame.
@@ -830,6 +852,7 @@ mod vita {
                     playing.movie.resume().map_err(|error| error.to_string())?;
                     playing.started = true;
                 }
+                playing.keep_time(clock, once)?;
                 if let Some(error) = playing.movie.take_read_error() {
                     report_load(&playing.key, &error);
                 }
@@ -870,6 +893,20 @@ mod vita {
                 .map_err(|error| error.to_string())?;
             }
             Ok(())
+        }
+
+        /// The device came back: a film's clock is compared with the story's, and one still opening goes on.
+        fn resumed(&mut self) {
+            for playing in self.movies.values_mut() {
+                playing.sync.resumed();
+            }
+            for (key, opening) in &mut self.opening {
+                if opening.movie.held()
+                    && let Err(error) = opening.movie.resume()
+                {
+                    report_load(key, &error.to_string());
+                }
+            }
         }
 
         /// Pauses each opening movie on its first frame and makes its layer; one with no first frame within
@@ -1169,6 +1206,7 @@ mod vita {
                     shown: 0,
                     first_ms: first.timestamp_ms,
                     empty_gap: 0,
+                    sync: FilmSync::default(),
                 },
             );
             // The tile spans the padded frame, placed by the movie's own size so its padding rows fall below it; the
@@ -3240,6 +3278,7 @@ mod vita {
     /// The pad forgets what it took while the app was away.
     fn draws(
         (clock, skips): &mut (engine::Clock, Option<u64>),
+        loader: &mut Loader,
         pad: &mut crate::pad::Pad,
         frame: u64,
         worked: u64,
@@ -3252,6 +3291,7 @@ mod vita {
             ));
             clock.resumed();
             pad.forget();
+            loader.resumed();
         }
         let paced = match clock.pace(frame, process_time_us(), worked) {
             engine::Pace::Wait(us) => {
@@ -3353,7 +3393,7 @@ mod vita {
                 break format!("{end:?}");
             }
             // A change frame or a shot is benchmark output, so it is drawn even when the clock has passed it.
-            let draw = draws(&mut clock, &mut player.pad, frame, worked) || ppms.is_some();
+            let draw = draws(&mut clock, loader, &mut player.pad, frame, worked) || ppms.is_some();
             let resting = shots.resting(&engine);
             sample_memory(&mut memory, frame, loader)?;
             try_save(&engine, &mut save_at)?;

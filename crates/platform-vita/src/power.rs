@@ -27,7 +27,9 @@ const LEAVES: c_int = (SCE_POWER_CB_BUTTON_PS_PRESS
     | SCE_POWER_CB_APP_SUSPEND
     | SCE_POWER_CB_SYSTEM_SUSPEND)
     .cast_signed();
-const STACK_SIZE: u32 = 16 * 1024;
+/// The app stops running soon: a film's player is paused here, as the frame thread may not run again before it.
+const SUSPENDS: c_int = (SCE_POWER_CB_APP_SUSPEND | SCE_POWER_CB_SYSTEM_SUSPEND).cast_signed();
+const STACK_SIZE: u32 = 32 * 1024;
 /// The highest user priority, as the mixer: the callback is short and the clock needs it before the next frame.
 const PRIORITY: c_int = 64;
 /// Any core.
@@ -43,6 +45,9 @@ unsafe extern "C" fn on_power(
         "power: kinds {kinds:#x} at process time {} us",
         process_time_us()
     ));
+    if kinds & SUSPENDS != 0 {
+        crate::movie::hold();
+    }
     if kinds & RESUMES != 0 {
         WAKES.fetch_add(1, Ordering::Release);
         RESUMED.store(true, Ordering::Release);
