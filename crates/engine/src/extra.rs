@@ -82,6 +82,29 @@ pub fn scene_open(system: &System, label: &str) -> bool {
 }
 
 impl Gallery {
+    /// The gallery from the game's five lists, and an error for each that `read` could not give. `has` tells whether
+    /// the archives hold a path: only `data3` holds [`STORY_LIST`], and without it the title has no Story button.
+    pub fn read(
+        has: impl Fn(&str) -> bool,
+        read: impl Fn(&str) -> Result<Vec<u8>, String>,
+    ) -> (Self, Vec<String>) {
+        let mut errors = Vec::new();
+        let mut text = |path: &str| match read(path) {
+            Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+            Err(error) => {
+                errors.push(error);
+                String::new()
+            }
+        };
+        let mut gallery = Self::new(&text(CG_LIST), &text(MOVIE_LIST));
+        gallery.music = crate::extra_music::tracks(&text(MUSIC_LIST));
+        gallery.scenes = scenes(&text(SCENE_LIST));
+        if has(STORY_LIST) {
+            gallery.stories = stories(&text(STORY_LIST));
+        }
+        (gallery, errors)
+    }
+
     /// The gallery from the text of `cg.csv` and `movie.csv`, [`OMITTED_VARIANTS`] after their groups' variants and
     /// [`PROLOGUE_MOVIE`] after the movies.
     #[must_use]

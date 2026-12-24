@@ -1461,41 +1461,15 @@ fn start<'a>(
         }
         Err(error) => engine.run.missing.push((0, error)),
     }
-    match (
-        read(&loader.vfs, engine::extra::CG_LIST),
-        read(&loader.vfs, engine::extra::MOVIE_LIST),
-    ) {
-        (Ok(cgs), Ok(movies)) => {
-            engine.run.gallery = engine::extra::Gallery::new(
-                &String::from_utf8_lossy(&cgs),
-                &String::from_utf8_lossy(&movies),
-            );
-        }
-        (Err(error), _) | (_, Err(error)) => engine.run.missing.push((0, error)),
-    }
-    // Only `data3` holds the side stories' list: without it the title has no Story button.
-    if loader.vfs.lookup(engine::extra::STORY_LIST).is_some() {
-        match read(&loader.vfs, engine::extra::STORY_LIST) {
-            Ok(stories) => {
-                engine.run.gallery.stories =
-                    engine::extra::stories(&String::from_utf8_lossy(&stories));
-            }
-            Err(error) => engine.run.missing.push((0, error)),
-        }
-    }
-    match read(&loader.vfs, engine::extra::MUSIC_LIST) {
-        Ok(music) => {
-            engine.run.gallery.music =
-                engine::extra_music::tracks(&String::from_utf8_lossy(&music));
-        }
-        Err(error) => engine.run.missing.push((0, error)),
-    }
-    match read(&loader.vfs, engine::extra::SCENE_LIST) {
-        Ok(scenes) => {
-            engine.run.gallery.scenes = engine::extra::scenes(&String::from_utf8_lossy(&scenes));
-        }
-        Err(error) => engine.run.missing.push((0, error)),
-    }
+    let (gallery, errors) = engine::extra::Gallery::read(
+        |path| loader.vfs.lookup(path).is_some(),
+        |path| read(&loader.vfs, path),
+    );
+    engine.run.gallery = gallery;
+    engine
+        .run
+        .missing
+        .extend(errors.into_iter().map(|error| (0, error)));
     if options.play {
         engine.run.mode = engine::Mode::Play;
     }

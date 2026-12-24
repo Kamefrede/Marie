@@ -512,7 +512,7 @@ fn print_standing(label: &str, stop: usize, save: &saves::Save) {
 }
 
 /// The first quad two draw lists differ at: pass, index, and each side's source, corners and colour.
-fn first_quad_difference(loaded: &DrawList, unbroken: &DrawList) -> String {
+pub fn first_quad_difference(loaded: &DrawList, unbroken: &DrawList) -> String {
     let quads = |list: &DrawList| -> Vec<(usize, gfx::Quad)> {
         list.passes
             .iter()
@@ -558,7 +558,7 @@ fn first_quad_difference(loaded: &DrawList, unbroken: &DrawList) -> String {
     )
 }
 
-fn quads(list: &DrawList) -> usize {
+pub fn quads(list: &DrawList) -> usize {
     list.passes.iter().map(|pass| pass.quads.len()).sum()
 }
 
@@ -803,12 +803,11 @@ impl Rest {
     /// The script memory without the globals (class 3): the PC's load keeps the session's, and the sweep's loading
     /// engine never ran the boot that sets them.
     fn of(save: &saves::Save, exec: &Exec, playing: &Playing) -> Self {
-        const GLOBAL: u32 = 3;
         let mut memory = save.vm.memory.clone();
         for global in exec
             .variables
             .iter()
-            .filter(|variable| variable.class == GLOBAL)
+            .filter(|variable| variable.class == engine::GLOBAL)
         {
             if let Some(bytes) =
                 memory.get_mut(global.address as usize..(global.address + global.size) as usize)

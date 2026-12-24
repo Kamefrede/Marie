@@ -27,19 +27,25 @@ fn record(name: &str, value: &[u8]) -> Vec<u8> {
     .concat()
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 pub struct Options {
     pub replace_own: bool,
     pub g_pro: bool,
+    /// Further global flags to set, as `extra/story.csv` names them.
+    pub flags: Vec<String>,
 }
 
 impl Options {
     pub fn parse(flags: &[String]) -> Result<Self, String> {
         let mut options = Self::default();
-        for flag in flags {
+        let mut flags = flags.iter();
+        while let Some(flag) = flags.next() {
             match flag.as_str() {
                 "--replace-own" => options.replace_own = true,
                 "--g-pro" => options.g_pro = true,
+                "--flag" => options
+                    .flags
+                    .push(flags.next().ok_or("--flag takes a flag's name")?.clone()),
                 _ => return Err(format!("unknown global-save flag: {flag}")),
             }
         }
@@ -48,8 +54,12 @@ impl Options {
 }
 
 pub fn bytes(g_pro: bool) -> Vec<u8> {
+    flags(&own_flags(g_pro))
+}
+
+fn own_flags(g_pro: bool) -> Vec<String> {
     let names: &[&str] = if g_pro { &["g_ex", "g_pro"] } else { &["g_ex"] };
-    flags(names)
+    names.iter().map(|&name| name.to_owned()).collect()
 }
 
 /// A global save with each of `names` set to 1.
@@ -64,8 +74,8 @@ pub fn flags(names: &[impl AsRef<str>]) -> Vec<u8> {
 
 /// Creates `path` with the save. An existing file is never touched, except with `replace_own` when its bytes are
 /// exactly the save this tool writes with the same options; another file is refused either way.
-pub fn run(path: &Path, options: Options) -> Result<(), String> {
-    let save = bytes(options.g_pro);
+pub fn run(path: &Path, options: &Options) -> Result<(), String> {
+    let save = flags(&[own_flags(options.g_pro), options.flags.clone()].concat());
     if options.replace_own {
         match std::fs::read(path) {
             Ok(existing) if existing == save => {
@@ -112,8 +122,9 @@ mod tests {
         let replace = Options {
             replace_own: true,
             g_pro: false,
+            ..Options::default()
         };
-        run(&path, own).unwrap();
+        run(&path, &own).unwrap();
         let written = std::fs::read(&path).unwrap();
         let expected: &[u8] = &[
             1, 0, 0, 0, // record count
@@ -124,26 +135,31 @@ mod tests {
         ];
         assert_eq!(written, expected);
 
-        assert!(run(&path, own).unwrap_err().contains("not overwriting"));
-        run(&path, replace).unwrap();
+        assert!(run(&path, &own).unwrap_err().contains("not overwriting"));
+        run(&path, &replace).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), expected);
 
         std::fs::write(&path, b"player save").unwrap();
-        assert!(run(&path, own).unwrap_err().contains("not overwriting"));
-        assert!(run(&path, replace).unwrap_err().contains("not overwriting"));
+        assert!(run(&path, &own).unwrap_err().contains("not overwriting"));
+        assert!(
+            run(&path, &replace)
+                .unwrap_err()
+                .contains("not overwriting")
+        );
         assert_eq!(std::fs::read(&path).unwrap(), b"player save");
 
         std::fs::remove_file(&path).unwrap();
-        run(&path, replace).unwrap();
+        run(&path, &replace).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), expected);
 
         let g_pro = Options {
             replace_own: true,
             g_pro: true,
+            ..Options::default()
         };
-        assert!(run(&path, g_pro).unwrap_err().contains("not overwriting"));
+        assert!(run(&path, &g_pro).unwrap_err().contains("not overwriting"));
         std::fs::remove_file(&path).unwrap();
-        run(&path, g_pro).unwrap();
+        run(&path, &g_pro).unwrap();
         let written = std::fs::read(&path).unwrap();
         assert_eq!(&written[..4], &[2, 0, 0, 0]);
         assert_eq!(&written[4..expected.len()], &expected[4..]);

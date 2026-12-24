@@ -74,7 +74,7 @@ const LOOKAHEAD_PICTURES: usize = 16;
 /// `maliescenario` afresh (step 4's report: its trace shows none of `main@adv`'s natives after the dialog).
 const TITLE_DIALOG: u32 = 441;
 /// The variable-table class of a global flag, the variables `global.dat` carries.
-const GLOBAL: u32 = 3;
+pub const GLOBAL: u32 = 3;
 const OVERLAP_SLOT: CaptureSlot = CaptureSlot(0);
 /// An `<imgblk>` capture's start until its `</imgblk>` runs it: far past any frame, so the capture shows whole.
 const BLOCK_HELD: Micros = Micros::MAX / 4;
@@ -2246,6 +2246,19 @@ impl<'a> Engine<'a> {
         self.exec
             .variable(name)
             .filter(|variable| variable.class == GLOBAL && variable.name != "s_scene")
+    }
+
+    /// Every script variable: its name, class and bytes.
+    #[must_use]
+    pub fn variables(&self) -> Vec<(String, u32, Vec<u8>)> {
+        self.exec
+            .variables
+            .iter()
+            .filter_map(|variable| {
+                let bytes = self.vm.memory(variable.address, variable.size)?;
+                Some((variable.name.clone(), variable.class, bytes.to_vec()))
+            })
+            .collect()
     }
 
     /// The script variable `name`'s value.

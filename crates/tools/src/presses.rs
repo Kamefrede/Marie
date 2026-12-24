@@ -259,18 +259,12 @@ fn start_at<'a>(
     label: Option<&str>,
 ) -> Result<Engine<'a>, String> {
     let mut engine = start(exec, archives, label.unwrap_or_default(), false)?;
-    let text = |path| {
-        archives
-            .read(path)
-            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-    };
-    engine.run.gallery = engine::extra::Gallery::new(
-        &text(engine::extra::CG_LIST)?,
-        &text(engine::extra::MOVIE_LIST)?,
-    );
-    engine.run.gallery.music = engine::extra_music::tracks(&text(engine::extra::MUSIC_LIST)?);
-    engine.run.gallery.scenes = engine::extra::scenes(&text(engine::extra::SCENE_LIST)?);
-    engine.run.gallery.stories = engine::extra::stories(&text(engine::extra::STORY_LIST)?);
+    let (gallery, errors) =
+        engine::extra::Gallery::read(|path| archives.exists(path), |path| archives.read(path));
+    if let Some(error) = errors.into_iter().next() {
+        return Err(error);
+    }
+    engine.run.gallery = gallery;
     if label.is_some() {
         return Ok(engine);
     }
