@@ -3329,7 +3329,10 @@ impl<'a> Engine<'a> {
             // Silent, and a plain 300 ms crossfade once the screen has loaded (leftovers-13 run w1: no sound from
             // the press to the open, one `EFFECT$` of 0.3 s).
             title::Action::Config => {
-                self.config = Some(config_screen::ConfigScreen::new(config_screen::Page::Game));
+                self.config = Some(config_screen::ConfigScreen::new(
+                    config_screen::Page::Game,
+                    self.pad,
+                ));
                 self.dialog_sweep = Some(Sweep::Due {
                     mask: None,
                     ms: CONFIG_OVER_TITLE_MS,
@@ -4398,7 +4401,7 @@ impl<'a> Engine<'a> {
                     _ => None,
                 };
                 self.config = Some(prepared.unwrap_or_else(|| {
-                    config_screen::ConfigScreen::new(config_screen::Page::Game)
+                    config_screen::ConfigScreen::new(config_screen::Page::Game, self.pad)
                 }));
             }
             menu::Command::Backlog => {
@@ -4644,7 +4647,10 @@ impl<'a> Engine<'a> {
             Some(menu::Command::Load) => file_screen::Mode::Load,
             Some(menu::Command::Config) => {
                 let prepared = self.prepared.get_or_insert_with(|| {
-                    Prepared::Config(config_screen::ConfigScreen::new(config_screen::Page::Game))
+                    Prepared::Config(config_screen::ConfigScreen::new(
+                        config_screen::Page::Game,
+                        self.pad,
+                    ))
                 });
                 if let Prepared::Config(screen) = prepared {
                     let _ = screen.load(pictures);

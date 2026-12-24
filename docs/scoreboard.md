@@ -103,6 +103,7 @@ leaves the table when its last open point is settled, by a test or a run it can 
 | 44.1 kHz mix, 48 kHz files resampled; Vorbis kept | one mixer rate; Vorbis 15.8x realtime on hardware | 2026-12-19 |
 | 192 MiB of main memory for textures, in the kernel's bytes and never passed, then CDRAM, then eviction (mem-1), with 32 MiB of each pool left free, 80 MiB heap (48 until perf-1: a high skip ran out), lookahead; a late picture delays its transition, old screen live | memory and the scene-change budget | 2026-12-17 (owner), 2026-12-18/19 |
 | R skips a full-screen movie, standing in for the PC's Shift+Ctrl hold (and pad button 7); Cross does not, as a click does not on the PC | no keyboard; R is the skip button in the Vita map (research/controls.md) | 2026-12-20 |
+| Config's Display Aspect Ratio options are greyed on the Vita and take no focus and no tap; a stored value stands | it reshapes a window, which a Vita has not | 2026-12-24 (orchestrator) |
 | Western button map (Cross confirms, Circle cancels, Triangle menu, Square hide, Start auto, Select voice, L back, R skip; d-pad focus with the PC pad's repeat; touch hovers while held, taps on release); Cross and Circle swap where the system confirms on Circle (`vita-app` main.rs `circle_confirms`; hardware check in row 40) | Vita controls; research/controls.md | 2026-12-19, swap built since |
 | Saves in our own `MRSV` format; PC saves do not load | PC layout not researched | 2026-12-19 |
 | No route-clear gate or Steam check at start | not applicable on the Vita | 2026-12-19 |
