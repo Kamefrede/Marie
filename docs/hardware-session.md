@@ -23,16 +23,33 @@ The Vita's earlier sessions: hw1 (2026-12-18/19, `art-bench`), the prototype and
 | A first open against a second | 5, 51 | `frames.csv` at the title's Load, Config and Extra and the menu, each opened twice | both under 33.3 ms; Vita3K takes 32 to 96 ms on the title's first opens and 5 to 10 on the second, with neither the parse nor the pictures the cause (vita-checks-11), likely its translation of code run for the first time |
 | A missing save folder | 51 | `tty.txt` on a first boot | no `saves` error: Vita3K answers ENOTDIR, which ours reads as no slots since 0b8e88eb |
 | Suspend | 98 | `frames.csv`, `tty.txt` | below |
-
-Scripts are in `~/.cache/marie/evidence/`.
-
 | The PS button in a movie and in the story | 60, 98 | press it, wait 10 s, come back; `frames.csv`, `tty.txt` | the movie or the page goes on where it stood, its sound with it, no error; nothing has ever run this, Vita3K included |
 | A system overlay | 98 | the volume bar, a notification or the battery warning over a page with a running fade | the game goes on under it, no frame passes 33.3 ms, no input leaks through |
 | The first check of a new copy | R10 | the message past 1 s, `log.txt` | the busy message shows and closes, the title follows |
-| The copy to the card | R8 | a clock | the time of 4.6 GB, for the README |
+| The copy to the card | R8 | a clock | the time of 4.3 GB, for the README |
 
-A player's run reads `ux0:data/marie/dies-irae/` and writes no `out/` files. For the numbers above the run needs the file `bench` in `ux0:data/marie-bench/`, which also moves the data folder there
-(`vita-app`'s header): play the first chapter that way, the rest as a player does.
+Scripts are in `~/.cache/marie/evidence/`.
+
+A player's run reads `ux0:data/marie/dies-irae/` and writes no `out/` files. For the numbers above, the run needs the file `bench`
+in `ux0:data/marie-bench/`, and the data in that folder too (step 6 below).
+
+## Steps
+
+The PC's side is ready when `marie-converter` has written `data/` and `Dies irae.vpk` (README.md). Steps 2 to 7 are on the Vita, in
+VitaShell.
+
+1. On the PC, check that the folder is whole: run the converter again. It says every file was already there.
+2. Keep old saves. If `ux0:data/marie/saves` exists, move it to `ux0:data/marie/dies-irae/saves`. A save of another format version
+   does not load ([saves.md](saves.md)), so an old one may show no slot.
+3. Free the space: delete what earlier builds left in `ux0:data/marie/`, that is `data1.dat` to `data4.dat`, `install/`, `game.dat`,
+   `manifest.sha256` and `log.txt`. Leave `dies-irae/`. Do the same in `ux0:data/marie-bench/`, except `out/` and `prev/`.
+4. Copy the PC's `data` folder and `Dies irae.vpk` to the top of `ux0:` over USB. Time the copy: it is row R8's number.
+5. Install the VPK. Delete the old `lang-check` bubble. Look at the new bubble and its LiveArea page, which no emulator run has shown.
+6. For the first chapter, measured: move `game.dat`, `install/` and `manifest.sha256` from `ux0:data/marie/dies-irae/` into
+   `ux0:data/marie-bench/`, and add there an empty file `bench` and a `frames.txt` that holds a large number,
+   such as 100000. Without `frames.txt` the run ends after 3,000 frames. Pull `out/` afterwards.
+7. For the rest, as a player: move the three back and delete `bench`. The first start checks the folder and shows the title.
+   `log.txt` must not exist at the end.
 
 ## The one step only the owner can do: a suspend
 
@@ -45,8 +62,7 @@ vita-agent cannot suspend a Vita. On a text page with music: press the power but
 
 ## Before the session
 
-- Everything on the Vita is out of date: the archives (one `game.dat` replaces `data1-4.dat`), the install folder, the saves and both VPKs. The release installs itself
-  from the player's own files, and that install is the first thing the session tests.
+- Everything on the Vita is out of date: the archives, the install folder, the saves' place and both VPKs. Steps 2 to 5 replace them.
 - `tools/hw-session.sh check` lists what is on the Vita. `stage`, `install` and `run` each start a job and return at once: wait until
   `status` says it ended before the next.
 - `tools/hw-session.sh poweroff` ends the session once no app runs.
