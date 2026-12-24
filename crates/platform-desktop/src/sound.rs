@@ -2,6 +2,8 @@
 //! written to `audio.wav`. The audio clock is the frame clock, as in compare mode. `audio.csv` gives, per command,
 //! the WAV frame it starts on, so a segment can be checked against another decode of the same file.
 
+mod track;
+
 use std::fs::File;
 use std::io::{BufWriter, Seek as _, SeekFrom, Write as _};
 use std::path::Path;
@@ -15,11 +17,15 @@ use format::libp::Entry;
 use res::{Source as _, Vfs};
 
 use crate::archives::Archives;
+use crate::movie::EntryReader;
+use track::Track;
 
 /// `audio.wav`'s rate. All SE files and all but 17 BGM and voice files are 44.1 kHz; the rest are resampled to it.
 const WAV_RATE: u32 = 44_100;
 /// One engine frame's sample frames in `audio.wav`.
 pub const WAV_FRAME: usize = WAV_RATE as usize / 30;
+/// How much of its track a movie's sound starts with at least, so the lane does not run dry behind the decoder.
+const MOVIE_LEAD_MS: u32 = 250;
 /// BGM is read in chunks of this size, a new one whenever its decoder runs out of whole pages.
 const BGM_CHUNK: u64 = 64 * 1024;
 
@@ -46,7 +52,21 @@ struct Pending {
     looping: bool,
 }
 
+/// The sound of the movie shown.
+enum MovieSound {
+    /// Its thread has not decoded past the movie's clock yet: the track starts there once it has. Holds the clock's
+    /// sample frame the track is at.
+    Opening(Track, usize),
+    /// On the movie lane, with what is not in the lane's ring yet.
+    Playing(Option<Track>),
+    /// Without a track, or stopped.
+    Silent,
+}
+
 pub struct Sound<W> {
+    /// Whether a movie's start waits for its whole track, so a run gives the same sound and `audio.csv` every time.
+    /// The window does not: its movie's sound comes in at the movie's clock once decoded.
+    pub waits: bool,
     /// The mix rate, which every file is resampled to.
     rate: u32,
     vfs: Arc<Vfs<Archives>>,
@@ -61,8 +81,8 @@ pub struct Sound<W> {
     frames: u64,
     grain: Vec<i16>,
     missing: Vec<String>,
-    /// The movie last shown: its file, its clock then, and whether its own track still sounds on the movie lane.
-    movie: Option<(String, u64, bool)>,
+    /// The movie last shown: its file, its clock then, and its own track on the movie lane.
+    movie: Option<(String, u64, MovieSound)>,
     /// Config's preview playing on the movie lane, by its file: its movie's track is the preview's sound already.
     preview: Option<String>,
 }
@@ -128,6 +148,7 @@ impl<W: std::io::Write> Sound<W> {
         });
         let (feeder, mixer) = audio::mixer(rate, clips, audio::Volumes::PC);
         Ok(Self {
+            waits: true,
             rate,
             vfs,
             feeder,
@@ -174,6 +195,7 @@ impl<W: std::io::Write> Sound<W> {
         feed_music(self.rate, &self.vfs, &mut self.feeder, &mut self.bgm)?;
         feed_music(self.rate, &self.vfs, &mut self.feeder, &mut self.fading)?;
         self.feed_pending()?;
+        self.feed_movie()?;
         self.grain.resize(mixed * 2, 0);
         self.mixer.mix(&mut self.grain);
         let bytes: Vec<u8> = self
@@ -202,76 +224,121 @@ impl<W: std::io::Write> Sound<W> {
     fn movie(&mut self, frame: u64, shown: Option<(String, u64)>) -> Result<(), String> {
         let shown = shown.filter(|(path, _)| self.preview.as_ref() != Some(path));
         let was = self.movie.take();
-        let was_sounding = was.as_ref().is_some_and(|(_, _, sounding)| *sounding);
+        let was_playing = matches!(was, Some((_, _, MovieSound::Playing(_))));
         let Some((path, clock)) = shown else {
-            if was_sounding {
+            if was_playing {
                 self.stop(frame, Channel::Preview, 0)?;
             }
             return Ok(());
         };
-        if let Some((was_path, at, sounding)) = was.filter(|(was_path, ..)| *was_path == path) {
-            let sounding = sounding && clock != at;
-            if was_sounding && !sounding {
+        if let Some((_, at, sound)) = was.filter(|(was_path, ..)| *was_path == path) {
+            let stands = clock == at;
+            if was_playing && stands {
                 self.stop(frame, Channel::Preview, 0)?;
             }
-            self.movie = Some((was_path, clock, sounding));
+            let sound = match sound {
+                _ if stands => MovieSound::Silent,
+                MovieSound::Opening(track, from) => {
+                    self.open_movie(frame, &path, clock, track, from)?
+                }
+                sound => sound,
+            };
+            self.movie = Some((path, clock, sound));
             return Ok(());
         }
-        if was_sounding {
+        if was_playing {
             self.stop(frame, Channel::Preview, 0)?;
         }
-        let sounding = self.start_movie(frame, &path, clock)?;
-        self.movie = Some((path, clock, sounding));
+        let sound = self.start_movie(frame, &path, clock)?;
+        self.movie = Some((path, clock, sound));
         Ok(())
     }
 
-    /// Starts movie `path`'s Vorbis track on the movie lane at `clock` (us), played once: a looping movie's second round is silent. A
-    /// movie with no sound track starts nothing. Returns whether the track sounds.
-    fn start_movie(&mut self, frame: u64, path: &str, clock: u64) -> Result<bool, String> {
+    /// Starts decoding movie `path`'s Vorbis track from `clock` (us), played once: a looping movie's second round is
+    /// silent. A movie with no sound track sounds nothing.
+    fn start_movie(&mut self, frame: u64, path: &str, clock: u64) -> Result<MovieSound, String> {
         let Some(entry) = self.vfs.lookup(path) else {
             self.missing.push(path.to_owned());
-            return Ok(false);
+            return Ok(MovieSound::Silent);
         };
-        let file = whole(&self.vfs, entry)?;
-        let mut pcm = Vec::new();
-        let format = match codec::decode_vorbis(&file, self.rate, |samples| {
-            pcm.extend_from_slice(samples);
-        }) {
-            Ok(format) => format,
-            Err(codec::Error::Unsupported(_)) => return Ok(false),
-            Err(error) => return Err(format!("{path}: {error}")),
+        let file = EntryReader::new(Arc::clone(&self.vfs), entry);
+        let from = self.clock_frames(clock)?;
+        let track = Track::start(file, self.rate, from, self.waits);
+        self.open_movie(frame, path, clock, track, from)
+    }
+
+    /// Puts `track`, decoded from sample frame `from` on, on the movie lane at `clock` (us), once it holds
+    /// [`MOVIE_LEAD_MS`] from there or its end.
+    fn open_movie(
+        &mut self,
+        frame: u64,
+        path: &str,
+        clock: u64,
+        mut track: Track,
+        from: usize,
+    ) -> Result<MovieSound, String> {
+        let lead = audio::millis_frames(MOVIE_LEAD_MS, self.rate) as usize;
+        let passed = self.clock_frames(clock)?.saturating_sub(from);
+        // `audio.csv` gives the whole track's length, so a run that waits decodes it all.
+        let wanted = if self.waits {
+            usize::MAX
+        } else {
+            passed + lead
         };
-        let width = usize::from(format.channels);
-        let skipped = usize::try_from(clock * u64::from(self.rate) / 1_000_000)
-            .map_err(|error| error.to_string())?
-            * width;
-        if skipped >= pcm.len() {
-            return Ok(false);
+        let ready = track
+            .hold(wanted)
+            .map_err(|error| format!("{path}: {error}"))?;
+        let from = from + track.drop_first(passed);
+        if !ready {
+            return Ok(MovieSound::Opening(track, from));
+        }
+        if track.held() == 0 {
+            return Ok(MovieSound::Silent);
         }
         self.feeder.fade(Channel::Preview, 1.0, 0);
         self.feeder.start(Channel::Preview);
         self.pending
             .retain(|pending| pending.channel != Channel::Preview);
-        self.pending.push(Pending {
-            channel: Channel::Preview,
-            format,
-            samples: pcm,
-            pushed: skipped,
-            looping: false,
-        });
         writeln!(
             self.events,
             "{frame},{},Movie,{path},1,0,{}",
             self.frames,
-            (self
-                .pending
-                .last()
-                .map_or(0, |pending| pending.samples.len())
-                - skipped)
-                / width
+            track.held()
         )
         .map_err(|error| error.to_string())?;
-        Ok(true)
+        Ok(MovieSound::Playing(Some(track)))
+    }
+
+    /// The sample frame a movie's `clock` (us) stands at.
+    fn clock_frames(&self, clock: u64) -> Result<usize, String> {
+        usize::try_from(clock * u64::from(self.rate) / 1_000_000).map_err(|error| error.to_string())
+    }
+
+    /// Pushes as much of the movie's track as its ring takes, ending the lane once all of it is in.
+    fn feed_movie(&mut self) -> Result<(), String> {
+        let Some((path, _, MovieSound::Playing(playing))) = &mut self.movie else {
+            return Ok(());
+        };
+        let Some(track) = playing else {
+            return Ok(());
+        };
+        let room = self.feeder.free(Channel::Preview);
+        track
+            .hold(room)
+            .map_err(|error| format!("{path}: {error}"))?;
+        if let Some(format) = track.format {
+            let samples = track.first(room);
+            self.feeder
+                .push(Channel::Preview, format, samples)
+                .map_err(|error| error.to_string())?;
+            track.drop_first(room);
+        }
+        self.feeder.play(Channel::Preview);
+        if track.ended() {
+            self.feeder.end(Channel::Preview);
+            *playing = None;
+        }
+        Ok(())
     }
 
     /// Hands the mixer a new voice's `volumes`, setting the voice before aside first when a file `starts`.
@@ -432,6 +499,11 @@ impl<W: std::io::Write> Sound<W> {
                 track: Streamed::new(Channel::Bgm, u64::from(entry.size), looping, self.rate),
             });
             return Ok(0);
+        }
+        if channel == Channel::Preview
+            && let Some((_, _, MovieSound::Playing(playing))) = &mut self.movie
+        {
+            *playing = None;
         }
         let file = whole(&self.vfs, entry)?;
         let mut pcm = Vec::new();

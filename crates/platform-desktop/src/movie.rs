@@ -64,6 +64,16 @@ impl Read for EntryReader {
     }
 }
 
+impl codec::MediaSource for EntryReader {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        Some(self.entry.size.into())
+    }
+}
+
 impl Seek for EntryReader {
     fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
         let base = match to {

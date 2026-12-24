@@ -5,6 +5,7 @@
 
 use std::fmt;
 use std::io::{self, Cursor};
+use std::ops::ControlFlow;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use symphonia::core::audio::GenericAudioBufferRef;
@@ -12,7 +13,8 @@ use symphonia::core::codecs::audio::AudioDecoder;
 use symphonia::core::codecs::audio::{AudioCodecParameters, AudioDecoderOptions};
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, FormatReader, TrackType};
-use symphonia::core::io::{MediaSource, MediaSourceStream, MediaSourceStreamOptions};
+pub use symphonia::core::io::MediaSource;
+use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::core::meta::MetadataOptions;
 
 mod blur;
@@ -205,10 +207,40 @@ pub fn decode_vorbis(
     output: u32,
     mut on_packet: impl FnMut(&[i16]),
 ) -> Result<Pcm, Error> {
-    let source = MediaSourceStream::new(
-        Box::new(Cursor::new(file)),
-        MediaSourceStreamOptions::default(),
-    );
+    let mut end = EndTrim::default();
+    let mut pages = file;
+    while let Some(len) = page_len(pages) {
+        end.page(&pages[..len]);
+        pages = &pages[len..];
+    }
+    decode_source(Box::new(Cursor::new(file)), end, output, |_, samples| {
+        on_packet(samples);
+        ControlFlow::Continue(())
+    })
+}
+
+/// Decodes the Vorbis track of the `WebM` in `source` as [`decode_vorbis`] does, reading the file only as far as the
+/// packets asked for. `on_packet` gets each packet's format with its samples, and ends the decode by breaking.
+///
+/// # Errors
+///
+/// When the file holds no Vorbis track or a packet fails to decode.
+#[cfg(feature = "mkv")]
+pub fn decode_webm_sound(
+    source: impl MediaSource + 'static,
+    output: u32,
+    on_packet: impl FnMut(Pcm, &[i16]) -> ControlFlow<()>,
+) -> Result<Pcm, Error> {
+    decode_source(Box::new(source), EndTrim::default(), output, on_packet)
+}
+
+fn decode_source(
+    source: Box<dyn MediaSource + '_>,
+    mut end: EndTrim,
+    output: u32,
+    mut on_packet: impl FnMut(Pcm, &[i16]) -> ControlFlow<()>,
+) -> Result<Pcm, Error> {
+    let source = MediaSourceStream::new(source, MediaSourceStreamOptions::default());
     let mut format = symphonia::default::get_probe().probe(
         &Hint::new(),
         source,
@@ -218,12 +250,6 @@ pub fn decode_vorbis(
     let (mut decoder, track_id) = make_vorbis_decoder(format.as_ref())?;
     let mut converter = Converter::new(output);
     let mut source = None;
-    let mut end = EndTrim::default();
-    let mut pages = file;
-    while let Some(len) = page_len(pages) {
-        end.page(&pages[..len]);
-        pages = &pages[len..];
-    }
     while let Some(mut packet) = format.next_packet()? {
         if packet.track_id != track_id {
             continue;
@@ -231,14 +257,19 @@ pub fn decode_vorbis(
         end.trim(&mut packet);
         let frames = decoder.decode(&packet)?;
         let from = *source.get_or_insert(source_format(&frames)?);
-        on_packet(converter.convert(&frames, from));
+        let to = from.at(output);
+        if on_packet(to, converter.convert(&frames, from)).is_break() {
+            return Ok(to);
+        }
     }
     let source: Pcm = source.ok_or(Error::Unsupported("ogg: no audio packets"))?;
+    let to = source.at(output);
     let tail = converter.finish();
     if !tail.is_empty() {
-        on_packet(tail);
+        // The last samples: whether to go on no longer matters.
+        let _ = on_packet(to, tail);
     }
-    Ok(source.at(output))
+    Ok(to)
 }
 
 impl Pcm {

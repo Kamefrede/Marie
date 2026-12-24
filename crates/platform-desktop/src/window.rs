@@ -110,6 +110,7 @@ pub fn run(
         std::io::sink(),
         Arc::clone(&vfs),
     )?;
+    sound.waits = false;
     println!("saves in {}", saves.display());
     let mut store = saves::dir::Dir::new(saves);
     let mut engine = start(&exec, white, options, &mut loader)?;
