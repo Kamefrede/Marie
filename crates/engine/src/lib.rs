@@ -3848,10 +3848,9 @@ impl<'a> Engine<'a> {
             return;
         }
         let mask = match name.map(|name| (name, pictures.mask(name))) {
-            None => None,
+            None | Some((_, Err(MaskError::Passed))) => None,
             Some((_, Ok(None))) => return,
             Some((_, Ok(Some(mask)))) => Some(mask),
-            Some((_, Err(MaskError::Passed))) => None,
             Some((name, Err(MaskError::Absent))) => {
                 self.run.absent_masks.push((self.frame, name.to_owned()));
                 None
