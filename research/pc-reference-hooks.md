@@ -184,8 +184,8 @@ why.
     the skip run flag `0x88f9a0` (set by `0x64f620`).
 - Both key reads go through `0x5095f0`, which needs `GetActiveWindow() == APP`.
 
-So the prologue's movie ends on Shift+Ctrl held (Ctrl alone once skip-unread is on), never on a click, Return or
-Escape. The `ImageWnd` input flag `0x7aeb60` plays no part in it. Its writers: `0x64e390` clears it and `0x64e3f0`
+So the prologue's movie ends on Shift+Ctrl held (Ctrl alone once skip-unread is on, or once the page after the movie
+was read in an earlier play: film-keys `ctrl-read`), never on a click, Return or Escape. The `ImageWnd` input flag `0x7aeb60` plays no part in it. Its writers: `0x64e390` clears it and `0x64e3f0`
 sets it, and `0x64dae0` (play a label) calls the two around starting the label; `0x64ee60` and `0x64ee00` clear it
 for the duration of a screen fade. The proxy's `watch` event logs the flag and the skip check's inputs each second.
 

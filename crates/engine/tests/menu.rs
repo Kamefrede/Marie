@@ -2054,7 +2054,12 @@ fn a_replay_obeys_the_characters_voice_box() {
 
 /// `main` plays the story film, then shows message 7 and waits for a key.
 fn film_exec() -> Exec {
-    let mut exec = exec_of(&[7]);
+    film_exec_before(7)
+}
+
+/// `main` plays the story film, then shows `message` and waits for a key.
+fn film_exec_before(message: u32) -> Exec {
+    let mut exec = exec_of(&[message]);
     let mut code = vec![0x0A, 0, 0];
     for arg in [0_u32, 240, 0] {
         code.push(0x0D);
@@ -2217,6 +2222,91 @@ fn the_auto_key_over_a_film_leaves_auto_off() {
         assert!(!engine.auto.on);
         input(&mut engine, Input::Auto);
         assert!(engine.auto.on, "at the page it switches on");
+    }
+}
+
+/// `main` shows message 7, clears it, plays the story film, then shows message 8.
+fn page_film_page() -> Exec {
+    let mut exec = film_exec_before(8);
+    let mut code = Vec::new();
+    call(&mut code, SEND_MESSAGE, &[0, 224, 0, 7]);
+    call(&mut code, SEND_MESSAGE, &[0, 221]);
+    call(&mut code, SEND_MESSAGE, &[0, 222]);
+    code.append(&mut exec.code);
+    exec.code = code;
+    exec
+}
+
+/// At [`page_film_page`]'s first page, an earlier play having read up to message `mark`, with Config's skip as `mode`.
+fn before_the_film<'a>(exec: &'a Exec, pad: engine::Pad, mark: u32, mode: &str) -> Engine<'a> {
+    let mut store = saves::slot::Memory::default();
+    let mut earlier = at_page_wait(exec);
+    input(&mut earlier, Input::Confirm);
+    if mark == 8 {
+        steps(&mut earlier, 150);
+        input(&mut earlier, Input::Confirm);
+    }
+    steps(&mut earlier, 3);
+    assert_eq!(earlier.read_mark(), Some(mark));
+    earlier.store_system(&mut store).unwrap();
+
+    let mut engine = at_page_wait(exec);
+    engine.load_system(&mut store).unwrap();
+    assert_eq!(engine.read_mark(), Some(mark));
+    engine.pad = pad;
+    engine.set_config("SkipMode", mode.to_owned());
+    engine
+}
+
+/// The page after a story film decides for the PC's skip, not the page before it: read in an earlier play, or with
+/// Config's skip set to all, the film ends at once and the skip goes on; unread, the film plays to its end and that page
+/// waits (film-keys: `menu-read2`, `f8-read`, `ctrl-read`, `on-read`; `menu-all`, `f8-all`, `ctrl-all`, `on-all`;
+/// `f8-41`, `on-41`).
+#[test]
+fn skip_ends_a_film_only_when_the_page_after_it_may_be_passed() {
+    let exec = page_film_page();
+    for (mark, mode, passes) in [
+        (8, "readonly", true),
+        (7, "all", true),
+        (7, "readonly", false),
+    ] {
+        for start in ["running", "menu", "right", "ctrl"] {
+            let pad = if start == "ctrl" {
+                engine::Pad::Pc
+            } else {
+                engine::Pad::Vita
+            };
+            let mut engine = before_the_film(&exec, pad, mark, mode);
+            if start == "running" {
+                engine.skip.on = true;
+            } else {
+                input(&mut engine, Input::Confirm);
+            }
+            steps(&mut engine, 5);
+            match start {
+                "menu" => {
+                    input(&mut engine, Input::Menu);
+                    steps(&mut engine, 1);
+                    input(&mut engine, Input::Tap { x: SKIP_X, y: 30.0 });
+                    steps(&mut engine, CLOSE_FRAMES);
+                }
+                "right" => {
+                    input(&mut engine, Input::Right);
+                }
+                "ctrl" => engine.skip.held = true,
+                _ => {}
+            }
+            let case = format!("{start}, mark {mark}, {mode}");
+            steps(&mut engine, 8);
+            let films_on = engine.page.is_empty() && engine.end.is_none();
+            assert_eq!(films_on, !passes, "{case}: the film plays");
+            steps(&mut engine, 120);
+            assert_eq!(engine.end.is_some(), passes, "{case}: the skip went on");
+            if !passes {
+                assert_eq!(engine.page, [8], "{case}: the unread page waits");
+                assert!(!engine.skip.on, "{case}");
+            }
+        }
     }
 }
 

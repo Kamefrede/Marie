@@ -1264,6 +1264,8 @@ pub struct Engine<'a> {
     run_changes: usize,
     /// The message indices on the window's page, in arrival order.
     pub page: Vec<u32>,
+    /// The last message of the page last emptied, with its label's offset.
+    page_before: Option<(u32, u32)>,
     /// How the window places the page's text block: the last message 173's, kept across pages as the PC keeps it
     /// (`0x8912ac`).
     pub align: scene::text::Align,
@@ -2133,6 +2135,7 @@ impl<'a> Engine<'a> {
             rest: None,
             run_changes: 0,
             page: Vec::new(),
+            page_before: None,
             align: scene::text::Align::TOP,
             page_records: 0,
             page_ends: Vec::new(),
@@ -4181,7 +4184,7 @@ impl<'a> Engine<'a> {
     /// once every command the script issued is applied, so a skipped page never shows half-loaded. A timed wait ends at
     /// once at both speeds: the PC's three `MALIE_WAIT`s from New Game to the first choice take 20 ms at normal and
     /// 10 ms at high (dialog-26 `align.txt`). A movie ends at once at both speeds: the PC's movie wait `0x65b830` holds
-    /// only while the skip check `0x5096f0` fails (research/pc-reference-hooks.md).
+    /// only while the skip check `0x5096f0` fails (research/pc-reference-hooks.md), which an unread page after it does.
     fn skip_read(&mut self, time: Micros, sink: &mut impl Sink) {
         self.take_skip_button(time, sink);
         if !self.skip.on {
@@ -4235,7 +4238,9 @@ impl<'a> Engine<'a> {
                 self.effect = None;
                 self.resume_at = Some(self.frame);
             }
-            Some(Wait::Movie) => self.skip_movie(),
+            Some(Wait::Movie) if self.may_pass_segment() => self.skip_movie(),
+            // The jump's black would hide the film.
+            Some(Wait::Movie) if self.skip.reach == Reach::Choice => self.skip.on = false,
             _ => {}
         }
         if self.rest != Some(Wait::Key)
@@ -4323,8 +4328,18 @@ impl<'a> Engine<'a> {
             && self.resume_at == Some(self.frame)
     }
 
-    /// Whether the label's read mark covers the message the shown segment ends in.
+    /// Whether the label's read mark covers the message the shown segment ends in. Over a story film it is the message
+    /// after the film that counts: with the page before it read and that one not, the PC's running skip and its F8 let
+    /// the film play to its end (film-keys `on-41`, `f8-41`), and with that one read they end it (`on-read`, `f8-read`).
     fn segment_read(&self) -> bool {
+        if self.rest == Some(Wait::Movie) {
+            let label = self.label().map(|label| label.offset);
+            let before = self
+                .page_before
+                .filter(|&(of, _)| Some(of) == label)
+                .map(|(_, message)| message);
+            return self.read_mark().is_some_and(|mark| Some(mark) > before);
+        }
         let ends_in = if self.segment_to > 0 {
             self.page_ends
                 .iter()
@@ -5506,6 +5521,9 @@ impl<'a> Engine<'a> {
     /// Empties the page, its speaker and its reveal, as the PC's `clear` (`0x61f090`) empties the window's page text
     /// (`0x6509d0`) with no backlog entry; returns the page it held.
     fn empty_page(&mut self) -> Vec<u32> {
+        if let Some(&message) = self.page.last() {
+            self.page_before = self.label().map(|label| (label.offset, message));
+        }
         self.speaker = None;
         self.voice_slot = None;
         self.page_records = 0;
