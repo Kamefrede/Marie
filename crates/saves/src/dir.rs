@@ -87,10 +87,10 @@ impl Dir {
         if stop == Step::Renamed {
             return Ok(());
         }
-        let cleared = match previous {
-            Some(previous) => fs::rename(&old, self.path.join(previous)),
-            None => fs::remove_file(&old),
-        };
+        let cleared = previous.map_or_else(
+            || fs::remove_file(&old),
+            |previous| fs::rename(&old, self.path.join(previous)),
+        );
         match cleared {
             Err(first) if first.kind() == std::io::ErrorKind::NotFound => Ok(()),
             removed => removed.map_err(at(&old)),

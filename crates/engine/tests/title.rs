@@ -784,7 +784,7 @@ fn a_boot_that_lost_both_system_files_says_so_and_goes_on() {
     let mut next = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
     next.load_system(&mut store).unwrap();
     assert_eq!(prompt(&next), None, "the next boot reads the new file");
-    assert!(next.run.missing.is_empty());
+    assert_eq!(next.run.missing.len(), 0);
 }
 
 /// A store that cannot list (no folder, a locked card) shows an empty page and logs a line; the system file's failed

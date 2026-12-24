@@ -1550,10 +1550,8 @@ pub struct Skip {
     pub unread: bool,
     /// The buttons at the last step.
     was: SkipButtons,
-    /// When the skip button went down at the reader: none once it is up, and none for a press in a screen.
-    pressed_at: Option<Micros>,
-    /// Whether that press stopped the skip, so holding it on starts it again.
-    press_stopped: bool,
+    /// The skip button's press now held.
+    press: Press,
     /// Whether the skip runs.
     pub on: bool,
     /// When normal skip's next page turn is due.
@@ -1577,6 +1575,18 @@ impl Skip {
     pub const fn turn_at(&mut self, due: Micros) {
         self.due = due;
     }
+}
+
+/// The skip button's press at the reader, and when it began.
+#[derive(Clone, Copy, Debug, Default)]
+enum Press {
+    /// None is held, or a screen took it.
+    #[default]
+    None,
+    /// It started the skip, or was held until the skip ran again: a long one ends it at its release.
+    Started(Micros),
+    /// It stopped the skip: held on, it starts it again.
+    Stopped(Micros),
 }
 
 /// How far a skip runs.
@@ -3978,12 +3988,8 @@ impl<'a> Engine<'a> {
         self.skip.on = true;
     }
 
-    /// Skip's step: a read segment shows whole at once and its page wait turns, one turn a frame. Page waits come only
-    /// once every command the script issued is applied, so a skipped page never shows half-loaded. A timed wait ends at
-    /// once at both speeds: the PC's three `MALIE_WAIT`s from New Game to the first choice take 20 ms at normal and
-    /// 10 ms at high (dialog-26 `align.txt`). A movie ends at once at both speeds: the PC's movie wait `0x65b830` holds
-    /// only while the skip check `0x5096f0` fails (research/pc-reference-hooks.md).
-    fn skip_read(&mut self, time: Micros, sink: &mut impl Sink) {
+    /// The skip button's press, hold and release since the last step.
+    fn take_skip_button(&mut self, time: Micros, sink: &mut impl Sink) {
         let Skip { held, unread, .. } = self.skip;
         let was = std::mem::replace(&mut self.skip.was, SkipButtons { held, unread });
         let pressed = held && !was.held;
@@ -3991,8 +3997,11 @@ impl<'a> Engine<'a> {
         let widened = unread && !was.unread;
         // A screen's R turns its page, no skip behind it.
         if pressed && !self.in_a_screen() {
-            self.skip.pressed_at = Some(time);
-            self.skip.press_stopped = self.skip.on;
+            self.skip.press = if self.skip.on {
+                Press::Stopped(time)
+            } else {
+                Press::Started(time)
+            };
             if self.skip.on {
                 self.skip.on = false;
             } else if self.pad == Pad::Vita {
@@ -4005,17 +4014,31 @@ impl<'a> Engine<'a> {
         if widened && !self.in_a_screen() {
             self.skip.on = true;
         }
-        let long = self
-            .skip
-            .pressed_at
-            .is_some_and(|at| time.saturating_sub(at) >= SKIP_HOLD);
-        if long && held && !self.in_a_screen() && std::mem::take(&mut self.skip.press_stopped) {
+        if let Press::Stopped(at) = self.skip.press
+            && held
+            && time.saturating_sub(at) >= SKIP_HOLD
+            && !self.in_a_screen()
+        {
+            self.skip.press = Press::Started(at);
             self.switch_skip_on(sink);
         }
         if released {
-            self.skip.on &= !long;
-            self.skip.pressed_at = None;
+            let press = std::mem::take(&mut self.skip.press);
+            if let Press::Started(at) = press
+                && time.saturating_sub(at) >= SKIP_HOLD
+            {
+                self.skip.on = false;
+            }
         }
+    }
+
+    /// Skip's step: a read segment shows whole at once and its page wait turns, one turn a frame. Page waits come only
+    /// once every command the script issued is applied, so a skipped page never shows half-loaded. A timed wait ends at
+    /// once at both speeds: the PC's three `MALIE_WAIT`s from New Game to the first choice take 20 ms at normal and
+    /// 10 ms at high (dialog-26 `align.txt`). A movie ends at once at both speeds: the PC's movie wait `0x65b830` holds
+    /// only while the skip check `0x5096f0` fails (research/pc-reference-hooks.md).
+    fn skip_read(&mut self, time: Micros, sink: &mut impl Sink) {
+        self.take_skip_button(time, sink);
         if !self.skip.on {
             if self.skip.reach == Reach::Choice {
                 // The jump's black holds until the page it ends on is whole.
