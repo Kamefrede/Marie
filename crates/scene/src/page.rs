@@ -253,6 +253,27 @@ struct Entry {
     baked: bool,
 }
 
+/// A coming page laid out ahead.
+struct Laid {
+    shown: Shown,
+    letters: usize,
+    records: usize,
+    /// Each screen's letters, and where they stand.
+    screens: Vec<(core::ops::Range<usize>, Vec<Placed>)>,
+    name: Vec<Placed>,
+    /// The glyphs still to bake, the next one last.
+    queue: Vec<Key>,
+}
+
+impl Laid {
+    /// The screen that holds `letters`, clamped to the page's.
+    fn screen(&self, letters: &core::ops::Range<usize>) -> Option<&[Placed]> {
+        let wanted = letters.start.min(self.letters)..letters.end.min(self.letters);
+        let (_, placed) = self.screens.iter().find(|(held, _)| *held == wanted)?;
+        Some(placed)
+    }
+}
+
 /// What the backlog's screen places its marks by, in SVG px: each entry's height, its lines and its items.
 #[derive(Debug, Default)]
 pub struct Entries {
@@ -283,10 +304,11 @@ pub struct Story {
     page: Vec<Glyph>,
     records: usize,
     name: Vec<Glyph>,
-    /// The pages whose glyphs are all baked or queued, and the glyphs still to bake.
-    laid: Vec<Shown>,
-    queue: Vec<Key>,
+    /// The coming pages laid out so far.
+    laid: Vec<Laid>,
     log: Vec<Entry>,
+    /// The backlog's glyphs still to bake.
+    queue: Vec<Key>,
     /// The letters' fill, red, green and blue 0 to 1.
     pub colour: [f32; 3],
     /// Whether the letters have their shadow: Config's `OpenFace`.
@@ -348,18 +370,31 @@ impl Story {
             now.messages == shown.messages
                 && (now.column, now.style, now.align) == (shown.column, shown.style, shown.align)
         });
+        let ahead = self.laid.iter().find(|laid| laid.shown == *shown);
         if !same_page || letters != self.letters {
-            let page = Page::new(&shown.items(exec)?);
-            self.records = page.records();
-            let letters = letters.start.min(page.len())..letters.end.min(page.len());
-            self.page =
-                glyphs(
-                    self.fonts
-                        .place(&page, letters, shown.column, shown.style, shown.align),
-                );
+            if let Some((records, placed)) =
+                ahead.and_then(|laid| Some((laid.records, laid.screen(&letters)?.to_vec())))
+            {
+                self.records = records;
+                self.page = glyphs(placed);
+            } else {
+                let page = Page::new(&shown.items(exec)?);
+                self.records = page.records();
+                let letters = letters.start.min(page.len())..letters.end.min(page.len());
+                self.page = glyphs(self.fonts.place(
+                    &page,
+                    letters,
+                    shown.column,
+                    shown.style,
+                    shown.align,
+                ));
+            }
         }
         if self.shown.as_ref().map(|now| &now.name) != Some(&shown.name) {
-            self.name = glyphs(plate(&mut self.fonts, shown.name.as_deref()));
+            self.name = glyphs(match ahead {
+                Some(laid) => laid.name.clone(),
+                None => plate(&mut self.fonts, shown.name.as_deref()),
+            });
         }
         if self.shown.as_ref() != Some(shown) {
             self.shown = Some(shown.clone());
@@ -462,21 +497,27 @@ impl Story {
     where
         R::Error: core::fmt::Debug,
     {
-        if self.laid.iter().any(|laid| !coming.contains(laid)) {
-            // What an earlier page still wanted waits for its turn: the pages now coming go first.
-            self.laid.clear();
-            self.log.iter_mut().for_each(|entry| entry.baked = false);
-            self.queue.clear();
+        self.laid.retain(|laid| coming.contains(&laid.shown));
+        for shown in coming {
+            match self.laid.iter().position(|laid| laid.shown == *shown) {
+                Some(at) if self.laid[at].queue.is_empty() => {}
+                Some(at) => {
+                    let mut queue = core::mem::take(&mut self.laid[at].queue);
+                    let fits = self.bake_ahead(&mut queue, budget, renderer)?;
+                    if fits {
+                        self.laid[at].queue = queue;
+                    }
+                    return Ok(());
+                }
+                None => {
+                    let mut laid = self.lay(exec, shown)?;
+                    self.bake_ahead(&mut laid.queue, budget, renderer)?;
+                    self.laid.push(laid);
+                    return Ok(());
+                }
+            }
         }
-        let next = coming.iter().find(|page| !self.laid.contains(page));
-        if self.queue.is_empty()
-            && let Some(next) = next
-        {
-            let keys = self.keys(exec, next)?;
-            self.queue = self.unbaked(keys);
-            self.queue.reverse();
-            self.laid.push(next.clone());
-        } else if self.queue.is_empty() {
+        if self.queue.is_empty() {
             self.file(exec, log, 1)?;
             let entry = self.log.iter_mut().rev().find(|entry| !entry.baked);
             if let Some(entry) = entry {
@@ -485,41 +526,70 @@ impl Story {
                 self.queue = self.unbaked(keys);
             }
         }
+        let mut queue = core::mem::take(&mut self.queue);
+        self.bake_ahead(&mut queue, budget, renderer)?;
+        self.queue = queue;
+        Ok(())
+    }
+
+    /// Bakes up to `budget` glyphs off the end of `queue`. False when the sheet is full, `queue` then emptied: the next
+    /// page that lacks a glyph starts the sheet over.
+    fn bake_ahead<R: gfx::Renderer>(
+        &mut self,
+        queue: &mut Vec<Key>,
+        budget: usize,
+        renderer: &mut R,
+    ) -> Result<bool, String>
+    where
+        R::Error: core::fmt::Debug,
+    {
         for _ in 0..budget {
-            let Some(key) = self.queue.pop() else {
+            let Some(key) = queue.pop() else {
                 break;
             };
             if self.sheet.cells.contains_key(&key) {
                 continue;
             }
             if !self.sheet.bake(&mut self.fonts, key, renderer)? {
-                // Full: the next page that lacks a glyph starts the sheet over.
-                self.queue.clear();
-                break;
+                queue.clear();
+                return Ok(false);
             }
             self.bakes.ahead += 1;
         }
-        Ok(())
+        Ok(true)
     }
 
-    /// The glyphs of every screen of `page` and of its name, in reading order.
-    fn keys(&mut self, exec: &Exec, shown: &Shown) -> Result<Vec<Key>, String> {
+    /// Every screen of `shown` and its name, laid out, with the glyphs the sheet lacks in reading order.
+    fn lay(&mut self, exec: &Exec, shown: &Shown) -> Result<Laid, String> {
         let page = Page::new(&shown.items(exec)?);
-        let mut keys: Vec<Key> = plate(&mut self.fonts, shown.name.as_deref())
-            .iter()
-            .map(|one| one.key)
+        let name = plate(&mut self.fonts, shown.name.as_deref());
+        let screens: Vec<_> = self
+            .fonts
+            .split(&page, shown.column, shown.style)
+            .into_iter()
+            .map(|screen| {
+                let placed = self.fonts.place(
+                    &page,
+                    screen.letters.clone(),
+                    shown.column,
+                    shown.style,
+                    shown.align,
+                );
+                (screen.letters, placed)
+            })
             .collect();
-        for screen in self.fonts.split(&page, shown.column, shown.style) {
-            let placed = self.fonts.place(
-                &page,
-                screen.letters,
-                shown.column,
-                shown.style,
-                shown.align,
-            );
-            keys.extend(placed.iter().map(|one| one.key));
-        }
-        Ok(keys)
+        let placed = screens.iter().flat_map(|(_, placed)| placed);
+        let keys = name.iter().chain(placed).map(|one| one.key).collect();
+        let mut queue = self.unbaked(keys);
+        queue.reverse();
+        Ok(Laid {
+            shown: shown.clone(),
+            letters: page.len(),
+            records: page.records(),
+            screens,
+            name,
+            queue,
+        })
     }
 
     fn unbaked(&self, keys: Vec<Key>) -> Vec<Key> {

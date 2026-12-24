@@ -242,6 +242,70 @@ fn a_page_prepared_ahead_bakes_nothing_on_the_frame_that_shows_it() {
     assert_eq!(text.0.bakes.late, 0);
 }
 
+/// A turn drops the page read and keeps the others: nothing is laid out again, not even to show the next page.
+#[test]
+fn a_turned_page_leaves_the_pages_after_it_laid_out() {
+    let exec = exec(&["one two", "Three four.", "Five, six!"]);
+    let pages = [0, 1, 2].map(|message| Shown {
+        messages: vec![message],
+        ..shown_large(Some(NAME))
+    });
+    let mut text = story();
+    let prepare = |text: &mut Story, coming: &[Shown]| {
+        text.prepare(
+            &exec,
+            coming,
+            std::iter::empty(),
+            BAKES_AHEAD,
+            &mut Writes::default(),
+        )
+        .unwrap();
+    };
+    for _ in 0..60 {
+        prepare(&mut text.0, &pages);
+    }
+    let (work, bakes) = (text.0.work(), text.0.bakes);
+
+    text.0.show(&exec, &pages[1], 0..usize::MAX).unwrap();
+    for _ in 0..60 {
+        prepare(&mut text.0, &pages[1..]);
+    }
+
+    assert_eq!((text.0.work(), text.0.bakes), (work, bakes));
+    let glyphs = "Threefour.".len() + NAME.len();
+    assert_eq!(draw(&mut text, Text::Page, WHOLE).len(), 2 * glyphs);
+    assert_eq!(text.0.bakes.late, 0);
+}
+
+/// A page the turn finds half baked goes on from there.
+#[test]
+fn a_turn_keeps_what_a_coming_page_still_has_to_bake() {
+    let exec = exec(&["abcdefghijkl"]);
+    let page = shown_large(None);
+    let mut text = story();
+    let gone = Shown {
+        name: Some(NAME.to_owned()),
+        ..page.clone()
+    };
+    let coming = [gone, page];
+    for frame in 0..60 {
+        let from = usize::from(frame >= 8);
+        text.0
+            .prepare(
+                &exec,
+                &coming[from..],
+                std::iter::empty(),
+                BAKES_AHEAD,
+                &mut Writes::default(),
+            )
+            .unwrap();
+    }
+
+    text.0.show(&exec, &coming[1], 0..usize::MAX).unwrap();
+    assert_eq!(draw(&mut text, Text::Page, WHOLE).len(), 2 * 12);
+    assert_eq!(text.0.bakes.late, 0);
+}
+
 #[test]
 fn a_plain_page_on_the_first_frame_bakes_nothing() {
     let exec = exec(&[
