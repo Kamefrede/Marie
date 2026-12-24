@@ -267,3 +267,24 @@ fn the_story_runs_by_itself_through_a_movie_auto_and_a_voice_and_not_at_a_page()
     engine.sounding.voice = true;
     assert!(engine.runs_by_itself(), "a voice sounds");
 }
+
+/// Square or Circle during a film hides nothing, then or later: the page after it shows its window (audit-3, fault 2).
+#[test]
+fn a_hide_during_a_movie_is_not_kept_for_the_next_page() {
+    for press in [Input::Hide, Input::Cancel] {
+        let exec = film_then_page();
+        let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+        engine.pad = engine::Pad::Vita;
+        engine.run.mode = engine::Mode::Play;
+        let mut tags = Tags::default();
+        for _ in 0..3 {
+            engine.step(&mut tags, &mut OneMovie).unwrap();
+        }
+        engine.input(press, &mut tags).unwrap();
+        for _ in 0..200 {
+            engine.step(&mut tags, &mut OneMovie).unwrap();
+        }
+        assert!(engine.reveal().to > 0, "the page came");
+        assert!(engine.message_window.shown(), "{press:?}: its window shows");
+    }
+}

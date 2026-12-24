@@ -2704,7 +2704,7 @@ impl<'a> Engine<'a> {
                 self.reader_hidden = true;
                 self.message_window.hide_for_player(frame_time(self.frame));
                 self.play(Audio::System(SystemSe::Check), sink);
-            } else if self.between_segments() {
+            } else if self.between_segments() && self.message_window.shown() {
                 self.held_input = Some(Input::Hide);
             }
             return Ok(());
@@ -6990,6 +6990,9 @@ impl<'a> Engine<'a> {
                 if let Some(visible) = visible {
                     self.window.hidden = !visible;
                     if !visible {
+                        // A hide held for a page the script closes instead would open the next one hidden, after a
+                        // film even.
+                        self.held_input.take_if(|held| *held == Input::Hide);
                         let hidden = self.message_window.show(false, time, self.skip.on);
                         if self.restoring == 0 {
                             self.hidden_at = hidden;
