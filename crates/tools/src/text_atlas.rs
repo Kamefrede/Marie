@@ -67,18 +67,18 @@ pub fn run(data_dir: &Path) -> Result<(), String> {
 
     let mut all: HashSet<Key> = seen;
     all.extend(bakes.iter().flat_map(|page| page.entry.iter().copied()));
-    let mut taken = Vec::new();
+    let mut sizes = Vec::new();
     for &key in &all {
         let baked = fonts.bake(key).map_err(|error| error.to_string())?;
         let texels = [&baked.letter, &baked.shadow].map(|bitmap| bitmap.buffer.len());
-        taken.push(texels.iter().sum());
+        sizes.push(texels.iter().sum());
     }
     println!(
         "distinct glyphs with the backlog's {}, their texels {}",
         all.len(),
-        taken.iter().sum::<usize>()
+        sizes.iter().sum::<usize>()
     );
-    spread("texels a letter and its shadow take", taken);
+    spread("texels a letter and its shadow take", sizes);
     for side in SIDES {
         let clears = clears(side, &bakes, &mut fonts)?;
         println!(
