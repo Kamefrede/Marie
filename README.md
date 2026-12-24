@@ -5,15 +5,20 @@ on a PC and copy them to the Vita.
 
 ## What you need
 
-- **The game on Steam:** Dies irae ~Amantes amentes~, installed on a PC.
-- **The free English 18+ patch.** It adds the file `data4.dat`, which the Steam version does not have.
-- **A PS Vita with HENkaku** (or another homebrew enabler) and VitaShell.
+- **The game on Steam:** [Dies irae ~Amantes amentes~](https://store.steampowered.com/app/644540/), installed on a PC. Its common
+  part is free. The heroines' routes are sold there as DLC: buy them to support the people who made the game.
+- **The English 18+ patch.** It adds the file `data4.dat`, which the Steam version does not have. Its makers posted it in
+  [this Kickstarter update](https://www.kickstarter.com/projects/1986219362/dies-irae-english-localization-project-commences/posts/2074640).
+- **A PS Vita that runs homebrew**, on firmware 3.60 to 3.74, with [VitaShell](https://github.com/TheOfficialFloW/VitaShell).
+  [vita.hacks.guide](https://vita.hacks.guide) shows how to set one up.
 - **A memory card of 8 GB or more**, with **4.6 GB free**. A 4 GB card is too small.
-- **A PC** to run the converter, and a USB cable or FTP to copy files to the Vita.
+- **A PC with 64-bit Windows or Linux** for the converter, and a USB cable or FTP to copy files to the Vita. Converting to a
+  folder on the PC needs 4.6 GB free there too. There is no Mac version.
+- **The converter**, from this project's [releases](https://github.com/Kamefrede/Marie/releases).
 
 ## Steps
 
-1. Install the game from Steam. Apply the English 18+ patch to the game's folder.
+1. Install the game from Steam. Unpack the 18+ patch into the game's folder, so that `data4.dat` lies beside `data1.dat`.
 2. Double-click `marie-converter` (`marie-converter.exe` on Windows). It finds the game in Steam by itself, and asks when it
    cannot. It shows how far it is and the time left.
    - With the Vita connected through VitaShell's USB, it offers to write straight to the memory card. Step 3 is then done.
@@ -28,6 +33,29 @@ that run it without windows.
 
 When a file is missing or cut short, Marie says so at start and asks you to run the converter again. That run writes only
 what is missing or cut short. Then copy the folder `data` again.
+
+## Controls
+
+| Button | While reading | In menus |
+|---|---|---|
+| Cross | next page, or pick the marked choice | confirm |
+| Circle | stop skip or auto, otherwise hide the text | back |
+| Square | hide the text, and show it again | |
+| Triangle | menu: save, load, settings, title | |
+| L | the pages you have read | page back |
+| R | tap: skip on or off. Hold: skip while held. Skips a movie too | page forward |
+| Start | auto mode: pages turn by themselves | |
+| Select | hear the voice line again | |
+| Up / Down | read pages / next page | move |
+| Left / Right | menu / skip | move |
+
+On a Vita that confirms with Circle, Cross and Circle change places.
+
+By touch, while reading: tap for the next page, flick left for auto, right for skip, up for the pages you have read, down for
+the menu. Touch with three fingers to hide the text.
+
+Skip passes only text you have read, unless you choose otherwise in the settings. The story you have not reached stays locked
+until you get there: the Other Story button, the pictures under Extra, and the list of routes on New Game.
 
 ## Your saves
 
