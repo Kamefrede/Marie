@@ -78,4 +78,12 @@ declare -A first
         rule "x264 (inside ffmpeg): GNU General Public License, version 2 or later. Copyright (C) 2003-2025 the x264 project."
         cat out/encoder/source/x264-COPYING.txt
     fi
+    if [[ "$target" == *-windows-gnu ]]; then
+        rule "MinGW-w64 runtime 13.0.0 (Windows' C library, in every program here): the licences of its parts"
+        cat tools/notices/mingw-w64-runtime.txt
+        rule "winpthreads (MinGW-w64's threads): MIT and BSD-3-Clause"
+        cat tools/notices/winpthreads.txt
+        rule "libgcc (GCC's runtime library): GNU General Public License, version 3 or later, with this exception"
+        cat tools/notices/gcc-runtime-exception.txt
+    fi
 } >"$out"
