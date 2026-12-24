@@ -969,9 +969,10 @@ impl<'a> Natives<'a> {
             }
         }
         let number = |key| tag::attr(attrs, key).and_then(|value| value.trim().parse().ok());
+        // The PC reads the name as a number (`0x626653`), so `3` plays track 03; one that ends in a letter is a file's.
         let src = tag::attr(attrs, "src")
             .filter(|src| !src.is_empty())
-            .map(str::to_owned);
+            .map(|src| src.parse().map_or_else(|_| src.to_owned(), track_name));
         // A new track starts at play volume 100 unless the tag gives one, so a fade-out's 0 does not carry over. The
         // PC's play call (`0x64a970`) got 100 on all 49 starts of sound-volume run 1, the 9 `<se>` without a volume
         // among them; a bare `<sound src>` there is assumed alike (one site in exec.dat, sound-volume-3).
@@ -984,14 +985,14 @@ impl<'a> Natives<'a> {
         });
     }
 
-    /// The PC names the file `%02d` below 100, `%d` from there (`0x627320`), and plays it at full volume.
+    /// The PC plays track `track` at full volume.
     fn music(&mut self, track: u32, fade_ms: u32) {
         if track == self.track {
             return;
         }
         self.track = track;
         self.commands.push(Command::Sound {
-            src: Some(format!("{track:02}")),
+            src: Some(track_name(track)),
             volume: Some(1.0),
             fade: seconds(fade_ms),
         });
@@ -1341,6 +1342,11 @@ pub fn movie_sources(exec: &Exec) -> Result<Vec<String>, String> {
         sources.insert(name);
     }
     Ok(sources.into_iter().collect())
+}
+
+/// Track `track`'s file, as the PC names it: `%02d` below 100, `%d` from there (`0x627320`).
+fn track_name(track: u32) -> String {
+    format!("{track:02}")
 }
 
 /// A message's fade in ms as the `fade-time` seconds [`Command::Sound`] carries.

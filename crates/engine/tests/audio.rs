@@ -101,6 +101,21 @@ fn exec_with(first: &str, second: &str) -> Exec {
     }
 }
 
+/// The soak's run-0048 (`r_ver`): `<sound src='3'>` is the PC's `03.ogg`, and was silence here.
+#[test]
+fn a_track_named_by_one_digit_plays_its_two_digit_file() {
+    let exec = exec_with("<se src='3'>", "<sound src='3'>");
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine
+        .step(&mut Sounds::default(), &mut NoPictures)
+        .unwrap();
+    let names = engine.audio.iter().filter_map(|audio| match audio {
+        Audio::Se { src, .. } | Audio::Music { src: Some(src), .. } => Some(src.as_str()),
+        _ => None,
+    });
+    assert_eq!(names.collect::<Vec<_>>(), ["3", "03"]);
+}
+
 #[test]
 fn sound_tags_and_message_142_become_audio_commands_in_script_order() {
     let exec = exec();
