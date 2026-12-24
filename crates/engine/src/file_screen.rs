@@ -1521,6 +1521,16 @@ mod glyph_boxes {
             Ok(())
         }
 
+        fn write(
+            &mut self,
+            _: gfx::TextureId,
+            _: [u32; 2],
+            _: [u32; 2],
+            _: &[u8],
+        ) -> Result<(), ()> {
+            Ok(())
+        }
+
         fn bake_ahead(&mut self, _: gfx::TextureId, _: gfx::Filter) -> Result<(), ()> {
             Ok(())
         }

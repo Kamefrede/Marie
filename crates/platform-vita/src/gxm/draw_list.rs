@@ -1020,6 +1020,54 @@ impl gfx::Renderer for Renderer {
         Ok(())
     }
 
+    fn write(
+        &mut self,
+        texture: TextureId,
+        at: [u32; 2],
+        size: [u32; 2],
+        rgba: &[u8],
+    ) -> Result<(), Error> {
+        let started = crate::process_time_us();
+        let index = usize::try_from(texture.0)
+            .ok()
+            .and_then(|index| index.checked_add(1))
+            .ok_or(Error::Invalid("unknown texture"))?;
+        let Entry {
+            texture, backing, ..
+        } = self
+            .draw_list_state()?
+            .textures
+            .get_mut(index)
+            .and_then(Option::as_mut)
+            .ok_or(Error::Invalid("unknown texture"))?;
+        let Backing::Own { memory: block } = backing else {
+            return Err(Error::Invalid(
+                "texture shares its memory and cannot be written",
+            ));
+        };
+        // SAFETY: `texture` is a live texture this renderer initialised.
+        let (width, height) = unsafe {
+            (
+                sceGxmTextureGetWidth(texture),
+                sceGxmTextureGetHeight(texture),
+            )
+        };
+        let row_bytes = size[0] as usize * 4;
+        if at[0] + size[0] > width
+            || at[1] + size[1] > height
+            || rgba.len() != row_bytes * size[1] as usize
+        {
+            return Err(Error::Invalid("texels do not match their place"));
+        }
+        let stride = width.next_multiple_of(8) as usize * 4;
+        let start = at[1] as usize * stride + at[0] as usize * 4;
+        for (row, texels) in rgba.chunks_exact(row_bytes.max(1)).enumerate() {
+            block.write(start + row * stride, texels)?;
+        }
+        self.updates.write_us += crate::process_time_us() - started;
+        Ok(())
+    }
+
     fn bake_ahead(&mut self, texture: TextureId, filter: gfx::Filter) -> Result<(), Error> {
         if self
             .draw_list_state()?

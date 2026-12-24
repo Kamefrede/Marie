@@ -17,9 +17,11 @@ use crate::text::{Align, FONT_SIZE, Item, Picture};
 
 /// The text's size at the script's own [`FONT_SIZE`], and its line pitch.
 const PPEM: u32 = 24;
-const PITCH: u32 = 35;
+pub const PITCH: u32 = 35;
 /// The baseline below its line's top, over [`PPEM`].
 const BASELINE: u32 = 27;
+/// [`BASELINE`] in pixels at the script's own size.
+pub(crate) const BASELINE_Y: i32 = BASELINE.cast_signed();
 /// A reading's size, and its baseline above its base's, over [`PPEM`]: the largest whose letters stand clear of the base's
 /// ascenders below and the last line's descenders above.
 const READING: u32 = 11;
@@ -51,6 +53,33 @@ pub const TALL: Column = Column {
     top: 42,
     width: 649.5,
     height: 455,
+};
+
+/// The speaker's name, one line centred in the `normal` frame's name box: the SVG's 203, 444, 290 x 27, wrapping at 288.
+pub const NAME: Column = Column {
+    left: 152.25,
+    top: 328,
+    width: 216.0,
+    height: 35,
+};
+/// The backlog's text and name columns, from an entry's top. The text is as wide as a page's, so an entry breaks its lines
+/// where its page did, on the glyphs its page baked.
+pub const BACKLOG: Column = Column {
+    left: 206.25,
+    top: 0,
+    width: SHORT.width,
+    height: i32::MAX,
+};
+pub const BACKLOG_NAME: Column = Column {
+    left: 88.5,
+    top: 0,
+    width: 117.75,
+    height: PITCH.cast_signed(),
+};
+/// A name's size in the backlog: at 16 px every speaker's name stays on one line.
+pub const BACKLOG_NAME_STYLE: Style = Style {
+    ppem: 16,
+    pitch: PITCH,
 };
 
 /// The text's size and line pitch in pixels.
@@ -96,6 +125,8 @@ struct Letter {
     picture: bool,
     /// The ruby group whose base it is in.
     group: Option<usize>,
+    /// Its place among the page's letters and readings, in the script's order: what a reveal counts.
+    record: usize,
 }
 
 impl Letter {
@@ -158,12 +189,14 @@ impl Page {
         let mut page = Self::default();
         let mut italic = false;
         let mut in_base = false;
+        let mut records = 0..;
         for item in items {
-            let letter = |code, picture, group| Letter {
+            let mut letter = |code, picture, group| Letter {
                 code,
                 italic,
                 picture,
                 group,
+                record: records.next().unwrap_or(0),
             };
             let group = in_base.then(|| page.readings.len() - 1);
             match *item {
@@ -191,6 +224,13 @@ impl Page {
             }
         }
         page
+    }
+
+    /// A page of `text` alone.
+    #[must_use]
+    pub fn line(text: &str) -> Self {
+        let items: Vec<Item> = text.chars().map(|c| Item::Char(c.into())).collect();
+        Self::new(&items)
     }
 
     /// Letters in the page.
@@ -334,6 +374,10 @@ pub struct Placed {
     pub origin: [i32; 2],
     pub line: usize,
     pub reading: bool,
+    /// Its place among the page's letters and readings, as [`crate::text::Reveal`] counts them.
+    pub record: usize,
+    /// The whole pixels its pen starts and ends at.
+    pub pen: [i32; 2],
     /// Its font has no such character: `.notdef` stands for it.
     pub missing: bool,
 }
@@ -460,27 +504,53 @@ impl Fonts {
         font.pixels(font.spacing.pair(left.index, right.index), ppem)
     }
 
-    /// The bitmaps of glyph `key`.
+    /// The bitmaps of glyph `key`, drawn once.
     ///
     /// # Errors
     /// When the glyph fails to load or rasterise.
     pub fn bake(&mut self, key: Key) -> Result<&Baked, glyph::Error> {
         if !self.baked.contains_key(&key) {
-            let baked = if key.source == Source::Picture {
-                self.picture(key.index)
-                    .map_or_else(Baked::default, glyph::story::bake_picture)
-            } else {
-                let face = match key.source {
-                    Source::Upright => &mut self.upright.face,
-                    Source::Italic => &mut self.italic.face,
-                    Source::Symbols | Source::Picture => &mut self.symbols.face,
-                };
-                face.set_pixel_size(key.ppem)?;
-                glyph::story::bake(face, key.index, key.quarter)?
-            };
+            let baked = self.draw(key)?;
             self.baked.insert(key, baked);
         }
         Ok(&self.baked[&key])
+    }
+
+    /// The bitmaps of glyph `key`, drawn anew: for a caller that keeps them itself.
+    ///
+    /// # Errors
+    /// When the glyph fails to load or rasterise.
+    pub fn draw(&mut self, key: Key) -> Result<Baked, glyph::Error> {
+        let face = match key.source {
+            Source::Upright => &mut self.upright.face,
+            Source::Italic => &mut self.italic.face,
+            Source::Symbols => &mut self.symbols.face,
+            Source::Picture => {
+                let picture = self.picture(key.index);
+                return Ok(picture.map_or_else(Baked::default, glyph::story::bake_picture));
+            }
+        };
+        face.set_pixel_size(key.ppem)?;
+        glyph::story::bake(face, key.index, key.quarter)
+    }
+
+    /// The upright letters, figures and marks of plain English at the text's size, at each place across a pixel, the
+    /// commonest last.
+    pub(crate) fn stock(&mut self) -> Vec<Key> {
+        let marks = "QZXJ#$%&*+/<=>@[]^_`{|}~\\0123456789()KVUqzjxNLRFDGPOCEYBMSHAWIT:;!?\"-\u{2014}\u{2018}\u{2026}\u{201d}\u{201c}\u{2019}'kvbpgywcfmuldhrsinoat,.e";
+        let page = Page::line(marks);
+        let metrics = self.pens(&page.letters, PPEM).0;
+        metrics
+            .iter()
+            .flat_map(|one| {
+                (0..PLACES).map(|quarter| Key {
+                    source: one.source,
+                    index: one.index,
+                    ppem: PPEM,
+                    quarter,
+                })
+            })
+            .collect()
     }
 
     /// Each letter's pen place from the first, and one past the last's end, `letters` set on one line.
@@ -776,6 +846,8 @@ fn place(
         origin: [whole, if picture { baseline - rise } else { baseline }],
         line,
         reading: false,
+        record: letter.record,
+        pen: [x, x + metrics.advance].map(|x| x.round() as i32),
         missing: metrics.missing,
     }
 }

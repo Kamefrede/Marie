@@ -660,6 +660,42 @@ impl gfx::Renderer for Renderer {
         Ok(())
     }
 
+    fn write(
+        &mut self,
+        texture: TextureId,
+        at: [u32; 2],
+        size: [u32; 2],
+        rgba: &[u8],
+    ) -> Result<(), String> {
+        let texture = usize::try_from(texture.0)
+            .ok()
+            .and_then(|index| self.textures.get(index)?.as_ref())
+            .ok_or_else(|| format!("texture {} is unknown", texture.0))?;
+        let [width, height] = size;
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                origin: wgpu::Origin3d {
+                    x: at[0],
+                    y: at[1],
+                    z: 0,
+                },
+                ..texture.as_image_copy()
+            },
+            rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(width * 4),
+                rows_per_image: None,
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        Ok(())
+    }
+
     fn bake_ahead(&mut self, texture: TextureId, filter: Filter) -> Result<(), String> {
         if self.baked.contains_key(&(texture, filter)) {
             return Ok(());

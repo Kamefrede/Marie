@@ -3,6 +3,7 @@
 //! platform.
 
 pub mod filter;
+pub mod page;
 pub mod probe;
 pub mod screen;
 pub mod story;

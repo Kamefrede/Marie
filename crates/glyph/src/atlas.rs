@@ -26,13 +26,48 @@ pub struct Key {
     pub ppem: u32,
 }
 
+/// Places for bitmaps in a square: left to right in shelves as tall as their tallest.
+#[derive(Clone, Debug)]
+pub struct Shelves {
+    size: u32,
+    top: u32,
+    height: u32,
+    pen: u32,
+}
+
+impl Shelves {
+    #[must_use]
+    pub const fn new(size: u32) -> Self {
+        Self {
+            size,
+            top: 0,
+            height: 0,
+            pen: 0,
+        }
+    }
+
+    /// The top-left of a free place `width` x `height`, or `None` when there is no room left.
+    pub fn insert(&mut self, [width, height]: [u32; 2]) -> Option<[u32; 2]> {
+        if self.pen + width > self.size {
+            self.top += self.height + GAP;
+            self.height = 0;
+            self.pen = 0;
+        }
+        if width > self.size || self.top + height > self.size {
+            return None;
+        }
+        let at = [self.pen, self.top];
+        self.pen += width + GAP;
+        self.height = self.height.max(height);
+        Some(at)
+    }
+}
+
 pub struct Atlas {
     size: u32,
     rgba: Vec<u8>,
     slots: HashMap<Key, Slot>,
-    shelf_top: u32,
-    shelf_height: u32,
-    pen: u32,
+    shelves: Shelves,
     dirty: bool,
 }
 
@@ -44,9 +79,7 @@ impl Atlas {
             size,
             rgba: vec![0; texels(size, size) * 4],
             slots: HashMap::new(),
-            shelf_top: 0,
-            shelf_height: 0,
-            pen: 0,
+            shelves: Shelves::new(size),
             dirty: true,
         }
     }
@@ -78,17 +111,10 @@ impl Atlas {
             return Some(slot);
         }
         let (width, height) = (bitmap.width, bitmap.rows);
-        if self.pen + width > self.size {
-            self.shelf_top += self.shelf_height + GAP;
-            self.shelf_height = 0;
-            self.pen = 0;
-        }
-        if width > self.size || self.shelf_top + height > self.size {
-            return None;
-        }
+        let [x, y] = self.shelves.insert([width, height])?;
         let slot = Slot {
-            x: self.pen,
-            y: self.shelf_top,
+            x,
+            y,
             width,
             height,
         };
@@ -106,8 +132,6 @@ impl Atlas {
                 *texel = [255, 255, 255, alpha];
             }
         }
-        self.pen += width + GAP;
-        self.shelf_height = self.shelf_height.max(height);
         self.slots.insert(key, slot);
         self.dirty = true;
         Some(slot)
@@ -117,9 +141,7 @@ impl Atlas {
     pub fn clear(&mut self) {
         self.rgba.fill(0);
         self.slots.clear();
-        self.shelf_top = 0;
-        self.shelf_height = 0;
-        self.pen = 0;
+        self.shelves = Shelves::new(self.size);
         self.dirty = true;
     }
 

@@ -295,6 +295,19 @@ pub trait Renderer {
     /// When the texture is unknown, `rgba` is not its size, or the backend fails.
     fn update(&mut self, texture: TextureId, rgba: &[u8]) -> Result<(), Self::Error>;
 
+    /// Writes a `size` rectangle of `texture`, an [`Renderer::upload`]ed texture, from `at` with `rgba`, rows packed. No frame
+    /// submitted so far may sample those texels: the renderer does not wait for one.
+    ///
+    /// # Errors
+    /// When the texture is unknown, the rectangle leaves it, `rgba` is not its size, or the backend fails.
+    fn write(
+        &mut self,
+        texture: TextureId,
+        at: [u32; 2],
+        size: [u32; 2],
+        rgba: &[u8],
+    ) -> Result<(), Self::Error>;
+
     /// Draws one frame and presents it.
     ///
     /// # Errors

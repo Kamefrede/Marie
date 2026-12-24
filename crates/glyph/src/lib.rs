@@ -13,6 +13,6 @@ pub mod raster;
 mod spacing;
 pub mod story;
 
-pub use atlas::{Atlas, Key, Slot};
+pub use atlas::{Atlas, Key, Shelves, Slot};
 pub use face::{Error, Face, Font, Glyph};
 pub use spacing::Spacing;

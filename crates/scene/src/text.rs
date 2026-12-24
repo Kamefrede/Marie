@@ -171,6 +171,8 @@ pub struct Align(u8);
 
 impl Align {
     pub const TOP: Self = Self(0x00);
+    /// Each line in the middle of its box, the block at its top.
+    pub const CENTRED: Self = Self(0x01);
 
     #[must_use]
     pub const fn from_flags(flags: u8) -> Self {
@@ -2047,7 +2049,7 @@ fn line_marks(message: &[Record]) -> (Vec<[i32; 4]>, Vec<usize>) {
 }
 
 /// Each range's first and last line, the letters on the lines `line_of`.
-fn backlog_items(line_of: &[usize], ranges: &[BacklogRange]) -> Vec<BacklogItem> {
+pub(crate) fn backlog_items(line_of: &[usize], ranges: &[BacklogRange]) -> Vec<BacklogItem> {
     let last_line = line_of.iter().copied().max().unwrap_or(0);
     // A reading may follow letters of the line under its own, so an item's lines are the least and the greatest.
     let lines = |[from, to]: [usize; 2]| {
@@ -2329,6 +2331,16 @@ mod tests {
         }
 
         fn update(&mut self, _: TextureId, _: &[u8]) -> Result<(), ()> {
+            Ok(())
+        }
+
+        fn write(
+            &mut self,
+            _: gfx::TextureId,
+            _: [u32; 2],
+            _: [u32; 2],
+            _: &[u8],
+        ) -> Result<(), ()> {
             Ok(())
         }
 
