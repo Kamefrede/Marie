@@ -2,9 +2,9 @@
 
 use vitasdk_sys::{
     SCE_COMMON_DIALOG_MAGIC_NUMBER, SCE_COMMON_DIALOG_STATUS_FINISHED, SCE_IME_DIALOG_BUTTON_ENTER,
-    SCE_IME_DIALOG_MAX_TEXT_LENGTH, SCE_IME_TYPE_DEFAULT, SceImeDialogParam, SceImeDialogResult,
-    sceImeDialogAbort, sceImeDialogGetResult, sceImeDialogGetStatus, sceImeDialogInit,
-    sceImeDialogTerm,
+    SCE_IME_DIALOG_DIALOG_MODE_WITH_CANCEL, SCE_IME_DIALOG_MAX_TEXT_LENGTH, SCE_IME_TYPE_DEFAULT,
+    SceImeDialogParam, SceImeDialogResult, sceImeDialogAbort, sceImeDialogGetResult,
+    sceImeDialogGetStatus, sceImeDialogInit, sceImeDialogTerm,
 };
 
 use crate::{Error, check};
@@ -48,6 +48,8 @@ impl Keyboard {
         param.commonParam.magic = SCE_COMMON_DIALOG_MAGIC_NUMBER.wrapping_add(address);
         param.sdkVersion = SDK_VERSION;
         param.type_ = SCE_IME_TYPE_DEFAULT;
+        // The default mode has no way out but Enter.
+        param.dialogMode = SCE_IME_DIALOG_DIALOG_MODE_WITH_CANCEL;
         param.maxTextLength = max;
         param.initialText = initial.as_mut_ptr();
         param.inputTextBuffer = typed.as_mut_ptr();
