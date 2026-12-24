@@ -284,7 +284,9 @@ def measure(root, bench):
     missing = re.findall(r"^missing at .*", changes, re.M)
     # A run that starts at a label lacks the dress an earlier label sets.
     found["undressed"] = sum(line.endswith("no dress yet") for line in missing)
-    found["missing"] = len(missing) - found["undressed"]
+    # The script misnames a few characters: the PC draws nobody there either.
+    found["misnamed"] = sum(line.endswith("is not in the archives") and "/chara/" in line for line in missing)
+    found["missing"] = len(missing) - found["undressed"] - found["misnamed"]
     # Without a clean end changes.txt has no such lines.
     found["late"] = len(re.findall(r"^late ", changes, re.M)) if "marie: end ok" in whole else "-"
     # Pictures that stood on screen over 60 frames as their BC packs.
