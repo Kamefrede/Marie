@@ -1213,6 +1213,7 @@ fn an_unlocked_cg_tile_opens_the_viewer_and_escape_closes_it() {
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
     engine.load_global(&ROUTE_CLEARED).unwrap();
     engine.run.gallery = engine::extra::Gallery {
+        all_ages_cgs: Vec::new(),
         cgs: vec![vec!["c0_a".to_owned(), "c0_b".to_owned()]],
         movies: Vec::new(),
         music: Vec::new(),
@@ -1256,6 +1257,7 @@ fn a_seen_movie_tile_plays_it_and_its_end_returns_to_the_grid() {
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
     engine.load_global(&ROUTE_CLEARED).unwrap();
     engine.run.gallery = engine::extra::Gallery {
+        all_ages_cgs: Vec::new(),
         cgs: Vec::new(),
         movies: vec![MOVIE.to_owned()],
         music: Vec::new(),

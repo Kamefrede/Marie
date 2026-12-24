@@ -419,6 +419,9 @@ mod tests {
             "data3",
             &[
                 ("data/extra/cg.csv", b"cg,301_a".to_vec()),
+                ("data/picture/event/h18_a.dzi", b"own".to_vec()),
+                ("data/picture/event/h18_a_files/0/0_0.png", b"tile".to_vec()),
+                ("data/picture/event/thumbnl/h18_a.png", b"thumb".to_vec()),
                 ("data/screen/extra/extra.svg", b"old".to_vec()),
                 ("data/screen/title/story_n.dzi", b"story".to_vec()),
                 ("data/screen/title/title.svg", b"amantes".to_vec()),
@@ -429,6 +432,7 @@ mod tests {
             "data4",
             &[
                 ("data/extra/cg.csv", b"other,14_a".to_vec()),
+                ("data/picture/event/h18_a.dzi", b"other".to_vec()),
                 ("data/screen/extra/extra.svg", b"new".to_vec()),
                 ("data/screen/title/title.svg", b"fabula".to_vec()),
                 ("data/system/exec.dat", b"exec".to_vec()),
@@ -463,6 +467,10 @@ mod tests {
             ("data/screen/title.aa/story_n.dzi", Some("story")),
             ("data/extra/cg.csv", Some("other,14_a")),
             ("data/extra/cg.aa.csv", Some("cg,301_a")),
+            ("data/picture/event/h18_a.dzi", Some("other")),
+            ("data/picture/event/h18aa_a.dzi", Some("own")),
+            ("data/picture/event/h18aa_a_files/0/0_0.png", Some("tile")),
+            ("data/picture/event/thumbnl/h18aa_a.png", Some("thumb")),
             ("data/screen/extra/extra.svg", Some("new")),
             ("data/screen/extra.aa/extra.svg", None),
         ] {

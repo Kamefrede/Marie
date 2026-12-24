@@ -242,6 +242,147 @@ const CUTS: [Cut; 17] = [
     },
 ];
 
+/// Whose text a message is, once the splice stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Edition {
+    /// The 18+ script's outside its cuts, which both editions' ways show, and the other splices'.
+    Shared,
+    /// A cut's, shown with [`ALL_AGES`] unset.
+    Adult,
+    /// The version played instead, shown with [`ALL_AGES`] set.
+    AllAges,
+}
+
+/// The 18+ script's messages inside each cut that has any, as the script numbers them.
+const ADULT_MESSAGES: [Range<u32>; 15] = [
+    4895..5178,
+    9042..9063,
+    10050..10245,
+    10575..10731,
+    10747..10989,
+    11013..11031,
+    12516..12528,
+    13588..13879,
+    14624..14785,
+    16825..16845,
+    21715..21755,
+    21848..22268,
+    24451..25016,
+    26316..26620,
+    27366..27510,
+];
+/// How many messages the versions played instead have: the script's last ones.
+const ALL_AGES_MESSAGES: usize = 410;
+
+/// The labels whose pages are part 18+ and part shared, so that one read mark cannot count both.
+const SPLIT_LABELS: [&str; 14] = [
+    "$L00000168",
+    "ka_7_kk_7m",
+    "ka_8_h03",
+    "ka_9_h04",
+    "ke_10_ke_10e3",
+    "ma_11_11_j",
+    "ma_11_h10",
+    "ma_7_h07",
+    "ma_7_h13",
+    "ma_7_ma_7d",
+    "r_ru_h09",
+    "r_ru_ru_h01",
+    "re_11_11_b",
+    "re_11_re_h203_2",
+];
+
+/// Every label that holds 18+ pages or pictures: a save made there may show one.
+const ADULT_LABELS: [&str; 31] = [
+    "$L00000168",
+    "ka_11_h05",
+    "ka_11_kah2007",
+    "ka_7_h02",
+    "ka_7_h12",
+    "ka_7_kk_7m",
+    "ka_8_h03",
+    "ka_8_ka_08b",
+    "ka_9_h04",
+    "ke_10_h12",
+    "ke_10_ke_10e3",
+    "ke_8_ke_8a",
+    "ma_11_11_j",
+    "ma_11_h10",
+    "ma_7_h07",
+    "ma_7_h13",
+    "ma_7_ma_7d",
+    "r_3v2_3_x",
+    "r_3v2_h01",
+    "r_ru_h08",
+    "r_ru_h09",
+    "r_ru_ru_h01",
+    "re_11_11_b",
+    "re_11_h11",
+    "re_11_re_h203_1",
+    "re_11_re_h203_2",
+    "re_11_re_h203_a",
+    "re_11_re_h203_b",
+    "re_11_re_h203_c",
+    "re_11_re_h203_d",
+    "r_3v2",
+];
+
+/// The Amantes amentes script's own pictures whose names the 18+ archive gives to others, and the names they are kept
+/// under: the mount adds the files (`res::Vfs::mount_editions`) and the copied code draws them.
+pub const RENAMED_PICTURES: [(&str, &str); 3] = [
+    ("h18_a", "h18aa_a"),
+    ("h21_a", "h21aa_a"),
+    ("h21_b", "h21aa_b"),
+];
+
+/// Tells whose text each message of one script is.
+#[derive(Clone, Copy, Debug)]
+pub struct Editions {
+    /// The first message of the versions played instead; none in a script this splice did not make.
+    copied: Option<u32>,
+}
+
+impl Editions {
+    #[must_use]
+    pub fn of(exec: &Exec) -> Self {
+        let first = exec.message_index.len().checked_sub(ALL_AGES_MESSAGES);
+        Self {
+            copied: exec
+                .variable(ALL_AGES)
+                .and(first)
+                .and_then(|first| u32::try_from(first).ok()),
+        }
+    }
+
+    #[must_use]
+    pub fn edition(self, message: u32) -> Edition {
+        match self.copied {
+            Some(copied) if message >= copied => Edition::AllAges,
+            Some(_) if ADULT_MESSAGES.iter().any(|cut| cut.contains(&message)) => Edition::Adult,
+            _ => Edition::Shared,
+        }
+    }
+
+    /// Whether the row `at` of `exec`'s labels is one that holds 18+ pages. The row a copied version's pages count under
+    /// has the same name but follows it.
+    #[must_use]
+    pub fn adult_label(self, exec: &Exec, at: u32) -> bool {
+        let Some(label) = exec.labels.get(at as usize) else {
+            return false;
+        };
+        let first = || exec.labels.iter().position(|each| each.name == label.name);
+        self.copied.is_some()
+            && ADULT_LABELS.contains(&label.name.as_str())
+            && first() == Some(at as usize)
+    }
+
+    /// Whether the pages of `label` are part 18+ and part shared.
+    #[must_use]
+    pub fn splits(self, label: &str) -> bool {
+        self.copied.is_some() && SPLIT_LABELS.contains(&label)
+    }
+}
+
 /// One instruction: its offset, its opcode, its first operand and its length.
 #[derive(Clone, Copy)]
 struct Op {
@@ -319,6 +460,17 @@ fn function(exec: &Exec, name: &str) -> Result<u32, String> {
     exec.function(name)
         .map(|function| function.id)
         .ok_or_else(|| format!("no function {name}"))
+}
+
+/// A copied constant, its pictures by the names of [`RENAMED_PICTURES`].
+fn with_renamed_pictures(units: &[u16]) -> Vec<u16> {
+    let Ok(mut text) = String::from_utf16(units) else {
+        return units.to_vec();
+    };
+    for (name, kept) in RENAMED_PICTURES {
+        text = text.replace(name, kept);
+    }
+    text.encode_utf16().collect()
 }
 
 /// Whether a symbol names variable memory: a function's or native's row holds its id in the address.
@@ -456,6 +608,7 @@ impl<'a> Splicer<'a> {
             .amantes
             .data_utf16(offset)
             .ok_or_else(|| format!("no constant at {offset:#x}"))?;
+        let units = with_renamed_pictures(&units);
         let moved = len_u32(&self.out.data)?;
         self.out
             .data

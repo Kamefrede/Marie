@@ -76,14 +76,19 @@ impl Tab {
             .map_or(CLOSE, |(_, id)| id)
     }
 
+    /// The tabs in their order: with the 18+ scenes off there is no scene tab, as it replays nothing else.
+    fn shown(adult_scenes: bool) -> impl Iterator<Item = (Self, &'static str)> {
+        Self::ALL
+            .into_iter()
+            .filter(move |(tab, _)| adult_scenes || *tab != Self::Scene)
+    }
+
     /// The tab L (`up` false) or R turns to, wrapping as the tabs sit.
-    fn turned(self, up: bool) -> Self {
-        let at = Self::ALL
-            .iter()
-            .position(|(tab, _)| *tab == self)
-            .unwrap_or(0);
-        let count = Self::ALL.len();
-        Self::ALL[if up { at + 1 } else { at + count - 1 } % count].0
+    fn turned(self, up: bool, adult_scenes: bool) -> Self {
+        let tabs: Vec<Self> = Self::shown(adult_scenes).map(|(tab, _)| tab).collect();
+        let at = tabs.iter().position(|tab| *tab == self).unwrap_or(0);
+        let count = tabs.len();
+        tabs[if up { at + 1 } else { at + count - 1 } % count]
     }
 
     /// The grid this tab shows, by place in [`ExtraScreen`]'s grids, and its header and footer pictures.
@@ -95,6 +100,35 @@ impl Tab {
             Self::Music => None,
         }
     }
+}
+
+/// How far the music tab moves left to stand where the scene tab was.
+const TAB_STEP: u32 = 296;
+
+/// `extra.svg` without the scene tab: the music tab takes its place, so the row has no hole.
+fn without_scene_tab(mut svg: String) -> String {
+    if let Some(start) = svg.find("<ui:button id='tab_scene_opt'")
+        && let Some(len) = svg[start..].find("/>")
+    {
+        svg.replace_range(start..start + len + 2, "");
+    }
+    for tag in ["<image id='tab_music_", "<ui:button id='tab_music_opt'"] {
+        let mut from = 0;
+        while let Some(start) = svg[from..].find(tag).map(|at| from + at) {
+            from = start + tag.len();
+            let Some(value) = svg[from..].find(" x='").map(|at| from + at + 4) else {
+                break;
+            };
+            let Some(len) = svg[value..].find('\'') else {
+                break;
+            };
+            if let Ok(x) = svg[value..value + len].parse::<u32>() {
+                let moved = x.saturating_sub(TAB_STEP).to_string();
+                svg.replace_range(value..value + len, &moved);
+            }
+        }
+    }
+    svg
 }
 
 /// What an input asks of the screen's caller.
@@ -166,6 +200,8 @@ struct Turn {
 
 pub struct ExtraScreen {
     pub tab: Tab,
+    /// Whether the 18+ scenes are on: their pictures are listed and the scene tab shows.
+    adult_scenes: bool,
     frame: Option<Dialog>,
     arrows: Option<Dialog>,
     /// `extra.svg`'s buttons, then `cg.svg`'s.
@@ -234,10 +270,10 @@ impl ExtraScreen {
 
     /// The CG tab shows first (extra-3), each grid from `gallery` and what `system` marks seen.
     #[must_use]
-    pub fn new(time: Micros, gallery: &Gallery, system: &System) -> Self {
+    pub fn new(time: Micros, gallery: &Gallery, system: &System, adult_scenes: bool) -> Self {
+        let rows = gallery.cgs_shown(adult_scenes);
         let seen = |name: &String| system.seen.contains(name);
-        let cgs = gallery
-            .cgs
+        let cgs = rows
             .iter()
             .map(|variants| Entry {
                 thumbnail: variants[0].clone(),
@@ -265,19 +301,19 @@ impl ExtraScreen {
             })
             .collect();
         let scenes_seen = scenes.iter().filter(|entry| entry.seen).count();
-        let seen_variants = gallery
-            .cgs
+        let seen_variants = rows
             .iter()
             .map(|variants| variants.iter().filter(|name| seen(name)).cloned().collect())
             .collect();
         Self {
             tab: Tab::Cg,
+            adult_scenes,
             frame: None,
             arrows: None,
             ids: Vec::new(),
             buttons: Buttons::new([], None, 0),
             percents: [
-                extra::percent(system, gallery),
+                extra::percent(system, rows),
                 percent(movies_seen, movies.len()),
                 percent(scenes_seen, scenes.len()),
             ],
@@ -300,10 +336,20 @@ impl ExtraScreen {
         }
     }
 
-    /// Extra as a replay's end opens it (title.nut's `restoreScene`): the scene tab, the focus on tile `row`.
+    /// Extra as a replay's end opens it (title.nut's `restoreScene`): the scene tab, the focus on tile `row`. When the 18+
+    /// scenes were turned off inside the replay, it opens as [`Self::new`] does.
     #[must_use]
-    pub fn restore(time: Micros, gallery: &Gallery, system: &System, row: usize) -> Self {
-        let mut screen = Self::new(time, gallery, system);
+    pub fn restore(
+        time: Micros,
+        gallery: &Gallery,
+        system: &System,
+        row: usize,
+        adult_scenes: bool,
+    ) -> Self {
+        let mut screen = Self::new(time, gallery, system, adult_scenes);
+        if !adult_scenes {
+            return screen;
+        }
         screen.tab = Tab::Scene;
         screen.grids[2].page = row / extra_grid::PER_PAGE;
         screen.grids[2].cursor = row % extra_grid::PER_PAGE;
@@ -318,7 +364,11 @@ impl ExtraScreen {
             return Ok(true);
         }
         let (Some(frame), Some(arrows)) = (
-            Dialog::load(pictures, SVG)?,
+            if self.adult_scenes {
+                Dialog::load(pictures, SVG)?
+            } else {
+                Dialog::load_edited(pictures, SVG, without_scene_tab)?
+            },
             Dialog::load(pictures, GRID_SVG)?,
         ) else {
             return Ok(false);
@@ -367,9 +417,8 @@ impl ExtraScreen {
 
     /// The pad's stops in file order: the tabs, then close.
     fn stops(&self) -> Vec<usize> {
-        Tab::ALL
-            .iter()
-            .map(|(_, id)| *id)
+        Tab::shown(self.adult_scenes)
+            .map(|(_, id)| id)
             .chain([CLOSE])
             .filter_map(|id| self.key(id))
             .collect()
@@ -412,7 +461,8 @@ impl ExtraScreen {
                 return (None, None);
             }
             Input::PagePrev | Input::PageNext => {
-                Some(self.tab.turned(input == Input::PageNext).id().to_owned())
+                let next = input == Input::PageNext;
+                Some(self.tab.turned(next, self.adult_scenes).id().to_owned())
             }
             Input::Tap { x, y } => {
                 if let Some(tile) = self.tile(x, y) {
@@ -1202,6 +1252,7 @@ mod tests {
     /// [`screen`] with the CG variants `seen` seen too.
     fn screen_seeing(seen: &[&str]) -> ExtraScreen {
         let gallery = Gallery {
+            all_ages_cgs: Vec::new(),
             stories: Vec::new(),
             cgs: (0..25)
                 .map(|row| vec![format!("c{row}_a"), format!("c{row}_b")])
@@ -1222,7 +1273,7 @@ mod tests {
         system
             .seen
             .extend(seen.iter().map(|name| (*name).to_owned()));
-        ExtraScreen::new(PULSE_HALF, &gallery, &system)
+        ExtraScreen::new(PULSE_HALF, &gallery, &system, true)
     }
 
     /// Tile `at`'s middle on the display.
@@ -1503,13 +1554,14 @@ mod tests {
     #[test]
     fn the_pulse_opens_at_its_peak() {
         let gallery = Gallery {
+            all_ages_cgs: Vec::new(),
             cgs: vec![vec!["c0_a".to_owned()]],
             movies: Vec::new(),
             music: Vec::new(),
             scenes: Vec::new(),
             stories: Vec::new(),
         };
-        let screen = ExtraScreen::new(18_700_000, &gallery, &System::default());
+        let screen = ExtraScreen::new(18_700_000, &gallery, &System::default(), true);
         let cursor = screen
             .quads(18_700_000)
             .into_iter()
@@ -1543,7 +1595,7 @@ mod tests {
                 if seen {
                     system.seen.push(omitted.to_owned());
                 }
-                let mut screen = ExtraScreen::new(PULSE_HALF, &gallery, &system);
+                let mut screen = ExtraScreen::new(PULSE_HALF, &gallery, &system, true);
                 assert_eq!(
                     screen.input(0, tile(row)),
                     (Some(SystemSe::Ok), Some(Command::View))
@@ -1564,6 +1616,7 @@ mod tests {
     #[test]
     fn the_viewer_opens_steps_and_closes() {
         let gallery = Gallery {
+            all_ages_cgs: Vec::new(),
             cgs: vec![vec![
                 "c0_a".to_owned(),
                 "c0_b".to_owned(),
@@ -1576,7 +1629,7 @@ mod tests {
         };
         let mut system = System::default();
         system.seen.extend(["c0_a".to_owned(), "c0_c".to_owned()]);
-        let mut screen = ExtraScreen::new(PULSE_HALF, &gallery, &system);
+        let mut screen = ExtraScreen::new(PULSE_HALF, &gallery, &system, true);
         assert_eq!(
             screen.input(0, tile(0)),
             (Some(SystemSe::Ok), Some(Command::View))
@@ -1747,6 +1800,7 @@ mod tests {
     #[test]
     fn a_drag_pans_the_viewer_and_its_lift_is_no_step() {
         let gallery = Gallery {
+            all_ages_cgs: Vec::new(),
             cgs: vec![vec!["c0_a".to_owned(), "c0_b".to_owned()]],
             movies: Vec::new(),
             music: Vec::new(),
@@ -1755,7 +1809,7 @@ mod tests {
         };
         let mut system = System::default();
         system.seen.extend(["c0_a".to_owned(), "c0_b".to_owned()]);
-        let mut screen = ExtraScreen::new(PULSE_HALF, &gallery, &system);
+        let mut screen = ExtraScreen::new(PULSE_HALF, &gallery, &system, true);
         assert_eq!(screen.input(0, tile(0)).1, Some(Command::View));
         let pan = |screen: &ExtraScreen| screen.viewer.as_ref().map(|viewer| viewer.pan);
         assert_eq!(pan(&screen), Some(PAN_REST));
@@ -1785,5 +1839,27 @@ mod tests {
             "2.98 frame units of travel still step"
         );
         assert_eq!(pan(&screen), Some(PAN_REST));
+    }
+
+    /// With the 18+ scenes off, Extra has three tabs with no hole between them: the music tab stands where the scene tab
+    /// was, and L and R pass from one neighbour to the other.
+    #[test]
+    fn the_scene_tab_goes_with_the_18_plus_scenes_and_leaves_no_hole() {
+        let svg = "<image id='tab_music_n' x='940' y='0'/><image id='tab_scene_n' x='644' y='0'/>\
+                   <image id='tab_music_o' x='944' y='0'/>\
+                   <g id='tab_scene'><ui:button id='tab_scene_opt' tabstop='true' x='645' y='0'/></g>\
+                   <ui:button id='tab_music_opt' tabstop='true' x='941' y='0'/>";
+        assert_eq!(
+            without_scene_tab(svg.to_owned()),
+            "<image id='tab_music_n' x='644' y='0'/><image id='tab_scene_n' x='644' y='0'/>\
+             <image id='tab_music_o' x='648' y='0'/>\
+             <g id='tab_scene'></g>\
+             <ui:button id='tab_music_opt' tabstop='true' x='645' y='0'/>"
+        );
+        assert_eq!(Tab::Movie.turned(true, false), Tab::Music);
+        assert_eq!(Tab::Music.turned(false, false), Tab::Movie);
+        assert_eq!(Tab::Movie.turned(true, true), Tab::Scene);
+        let restored = ExtraScreen::restore(0, &Gallery::default(), &System::default(), 3, false);
+        assert_eq!(restored.tab, Tab::Cg);
     }
 }

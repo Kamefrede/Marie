@@ -4,6 +4,7 @@
 //! `movie.csv` (`0x67efe0` finds the name first). Ours keeps the names seen in the system file, written with its other
 //! writes and at the first page wait after a new mark, where the PC writes at the mark itself.
 
+use format::splice::RENAMED_PICTURES;
 use saves::system::System;
 
 pub const CG_LIST: &str = "data/extra/cg.csv";
@@ -22,13 +23,15 @@ pub const PROLOGUE_MOVIE: &str = "mv_301";
 /// research/gallery-variants.md Q5).
 pub const OMITTED_VARIANTS: [&str; 3] = ["82_d", "89_f", "30_d"];
 /// Groups of `data3`'s `cg.csv` that stand in for 18+ pictures the gallery already lists, so they stay out of it
-/// (scoreboard A8, research/extra-cgs.md Q4).
+/// (scoreboard A8, research/extra-cgs.md Q4). With the 18+ scenes off it lists them in those pictures' place.
 const STAND_INS: [&str; 2] = ["322", "324"];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Gallery {
     /// Each `cg.csv` row's picture variants: the row's first word is its category, not a picture.
     pub cgs: Vec<Vec<String>>,
+    /// The CG tab's rows with the 18+ scenes off: `cgs` without the 18+ groups, and [`STAND_INS`] at their places.
+    pub all_ages_cgs: Vec<Vec<String>>,
     pub movies: Vec<String>,
     /// The music tab's `bgm/` tracks, `music.csv`'s fields in order.
     pub music: Vec<String>,
@@ -134,6 +137,7 @@ impl Gallery {
             movies.push(PROLOGUE_MOVIE.to_owned());
         }
         Self {
+            all_ages_cgs: cgs.clone(),
             cgs,
             movies,
             music: Vec::new(),
@@ -143,8 +147,31 @@ impl Gallery {
     }
 
     /// Joins `data3`'s `cg.csv` to the CG tab: a variant its group's row lacks goes to that row's end, and a group the
-    /// tab lacks follows the row `data3` lists before it. [`STAND_INS`] stay out.
+    /// tab lacks follows the row `data3` lists before it. [`STAND_INS`] join the all-ages rows alone.
     fn add_amantes_cgs(&mut self, csv: &str) {
+        self.join_amantes_cgs(csv);
+        self.all_ages_cgs = self
+            .cgs
+            .iter()
+            .filter(|row| !row.first().is_some_and(|cg| adult_group(group(cg))))
+            .cloned()
+            .collect();
+        let mut next = 0;
+        for variants in cg_rows(csv) {
+            let Some(name) = variants.first().map(|first| group(first)) else {
+                continue;
+            };
+            if let Some(at) = row_of_group(&self.all_ages_cgs, name) {
+                next = at + 1;
+            } else {
+                let kept = variants.iter().map(|cg| kept_name(cg)).collect();
+                self.all_ages_cgs.insert(next, kept);
+                next += 1;
+            }
+        }
+    }
+
+    fn join_amantes_cgs(&mut self, csv: &str) {
         let mut next = 0;
         for variants in cg_rows(csv) {
             let Some(name) = variants.first().map(|first| group(first)) else {
@@ -168,10 +195,21 @@ impl Gallery {
         }
     }
 
+    /// Whether either way of the 18+ switch lists `name`.
     #[must_use]
     pub fn lists(&self, name: &str) -> bool {
-        self.movies.iter().any(|movie| movie == name)
-            || self.cgs.iter().flatten().any(|cg| cg == name)
+        let cgs = self.cgs.iter().chain(&self.all_ages_cgs);
+        self.movies.iter().any(|movie| movie == name) || cgs.flatten().any(|cg| cg == name)
+    }
+
+    /// The CG tab's rows, with the 18+ scenes on or off.
+    #[must_use]
+    pub fn cgs_shown(&self, adult_scenes: bool) -> &[Vec<String>] {
+        if adult_scenes {
+            &self.cgs
+        } else {
+            &self.all_ages_cgs
+        }
     }
 }
 
@@ -194,11 +232,11 @@ pub fn mark_scene(system: &mut System, caption: &str) -> bool {
     true
 }
 
-/// The CG tab's `percent`: the CG variants seen × 100 over every variant of every row, floored, and 1 when at least one
+/// The CG tab's `percent`: the CG variants seen × 100 over every variant of every row of `cgs`, floored, and 1 when at least one
 /// is seen and the floor is 0 (`0x647cc0` over `0x647e00`). Movies do not count.
 #[must_use]
-pub fn percent(system: &System, gallery: &Gallery) -> u32 {
-    let variants = gallery.cgs.iter().flatten();
+pub fn percent(system: &System, cgs: &[Vec<String>]) -> u32 {
+    let variants = cgs.iter().flatten();
     let total = variants.clone().count();
     let seen = variants.filter(|cg| system.seen.contains(cg)).count();
     if total == 0 {
@@ -218,6 +256,21 @@ fn cg_rows(csv: &str) -> impl Iterator<Item = Vec<String>> + '_ {
 /// A variant's group: `82` of `82_d`.
 fn group(variant: &str) -> &str {
     variant.rsplit_once('_').map_or(variant, |(group, _)| group)
+}
+
+/// Whether CG group `name` is one of the 18+ scenes': `h` and a number, as light names them.
+fn adult_group(name: &str) -> bool {
+    name.strip_prefix('h')
+        .is_some_and(|rest| rest.starts_with(|digit: char| digit.is_ascii_digit()))
+}
+
+/// The name `data3`'s own picture `cg` is kept under.
+fn kept_name(cg: &str) -> String {
+    RENAMED_PICTURES
+        .iter()
+        .find(|(name, _)| *name == cg)
+        .map_or(cg, |(_, kept)| *kept)
+        .to_owned()
 }
 
 fn row_of_group(cgs: &[Vec<String>], name: &str) -> Option<usize> {
@@ -316,11 +369,50 @@ mod tests {
         for cg in ["220_a", "h04_a", "250_a", "249_a", "249_b", "cut01"] {
             assert!(mark(&mut system, &gallery, cg));
         }
-        assert_eq!(percent(&system, &gallery), 60);
+        assert_eq!(percent(&system, &gallery.cgs), 60);
         for cg in ["250_c", "301_a", "301_b", "319_a"] {
             assert!(mark(&mut system, &gallery, cg));
         }
-        assert_eq!(percent(&system, &gallery), 100);
-        assert!(!mark(&mut system, &gallery, "322_a"));
+        assert_eq!(percent(&system, &gallery.cgs), 100);
+    }
+
+    /// With the 18+ scenes off, the CG tab has no 18+ group, `data3`'s own pictures under the names they are kept by, and
+    /// the stand-ins where `data3` lists them. What either way marked seen stays, and each percent counts its own rows.
+    #[test]
+    fn the_all_ages_cg_tab_has_the_stand_ins_and_no_18_plus_group() {
+        let files = |path: &str| match path {
+            CG_LIST => Ok(b"other,220_a\nother,h04_a\nother,h18_a,h18_b\nother,249_a\n".to_vec()),
+            AMANTES_CG_LIST => {
+                Ok(b"cg,220_a\ncg,322_a,322_b\ncg,h18_a\ncg,324_a\ncg,249_a\n".to_vec())
+            }
+            _ => Ok(Vec::new()),
+        };
+        let (gallery, _) = Gallery::read(|_| true, files);
+        assert_eq!(
+            gallery.cgs_shown(true),
+            [
+                ["220_a"].as_slice(),
+                &["h04_a"],
+                &["h18_a", "h18_b"],
+                &["249_a"]
+            ]
+        );
+        assert_eq!(
+            gallery.cgs_shown(false),
+            [
+                ["220_a"].as_slice(),
+                &["322_a", "322_b"],
+                &["h18aa_a"],
+                &["324_a"],
+                &["249_a"]
+            ]
+        );
+
+        let mut system = System::default();
+        for cg in ["h04_a", "322_a", "h18aa_a", "220_a"] {
+            assert!(mark(&mut system, &gallery, cg), "{cg}");
+        }
+        assert_eq!(percent(&system, gallery.cgs_shown(true)), 40);
+        assert_eq!(percent(&system, gallery.cgs_shown(false)), 50);
     }
 }

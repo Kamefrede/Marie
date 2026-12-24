@@ -114,7 +114,7 @@ fn the_pictures_and_scenes_the_script_shows_are_kept_once_in_the_system_file() {
     let system = stored(&mut engine);
     assert_eq!(system.seen, ["ev_a2", "ev_b1"]);
     assert_eq!(system.scenes, ["one", "two"]);
-    assert_eq!(extra::percent(&system, &engine.run.gallery), 66);
+    assert_eq!(extra::percent(&system, &engine.run.gallery.cgs), 66);
     assert!(
         engine.natives.unknown.is_empty(),
         "{:?}",
@@ -168,13 +168,21 @@ fn the_percent_counts_cg_variants_only_and_shows_1_for_any_seen() {
         .join("\n");
     let gallery = extra::Gallery::new(&rows, "mv_101\n");
     let mut system = System::default();
-    assert_eq!(extra::percent(&system, &gallery), 0);
+    assert_eq!(extra::percent(&system, &gallery.cgs), 0);
     extra::mark(&mut system, &gallery, extra::TITLE_MOVIE);
-    assert_eq!(extra::percent(&system, &gallery), 0, "a movie is not a CG");
+    assert_eq!(
+        extra::percent(&system, &gallery.cgs),
+        0,
+        "a movie is not a CG"
+    );
     extra::mark(&mut system, &gallery, "ev_0");
-    assert_eq!(extra::percent(&system, &gallery), 1, "1 of 300 floors to 0");
+    assert_eq!(
+        extra::percent(&system, &gallery.cgs),
+        1,
+        "1 of 300 floors to 0"
+    );
     for row in 1..300 {
         extra::mark(&mut system, &gallery, &format!("ev_{row}"));
     }
-    assert_eq!(extra::percent(&system, &gallery), 100);
+    assert_eq!(extra::percent(&system, &gallery.cgs), 100);
 }

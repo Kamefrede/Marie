@@ -40,7 +40,7 @@ use choice_screen::{ChoiceOption, ChoiceScreen};
 use file_screen::FileScreen;
 use format::exec::Exec;
 use format::screen::{self, Screen};
-use format::splice::ROUTE;
+use format::splice::{ALL_AGES, Edition, Editions, ROUTE};
 use gfx::{CaptureSlot, DrawList, TextureId};
 use menu::Menu;
 use message_window::MessageWindow;
@@ -1150,8 +1150,14 @@ const REPLAY_TITLE_PROMPT: u64 = 0x43ed_93b1_3623_cdd7;
 /// box's 500 ms close and a frame, then `App_EndModal 0` 495 ms on).
 const QUIT_FADE: Micros = 500_000;
 
+/// What follows a label's name in the names of its marks for the pages of the version played instead of a cut and, in a
+/// label that holds 18+ pages too, for the pages both ways show.
+const ALL_AGES_MARK: &str = "#all-ages";
+const SHARED_MARK: &str = "#shared";
+
 pub struct Engine<'a> {
     exec: &'a Exec,
+    editions: Editions,
     vm: Vm<'a>,
     pub natives: Natives<'a>,
     pub scene: Scene,
@@ -2076,6 +2082,7 @@ impl<'a> Engine<'a> {
     pub fn new(exec: &'a Exec, picks: Vec<u32>, white: TextureId) -> Result<Self, String> {
         Ok(Self {
             exec,
+            editions: Editions::of(exec),
             vm: started(exec)?,
             natives: Natives::new(exec, picks),
             scene: Scene::new(white),
@@ -2299,20 +2306,15 @@ impl<'a> Engine<'a> {
         }
     }
 
-    /// The extra branch's switch, as the script's flag has it.
-    fn branch(&self) -> config_screen::Branch {
-        if self.flag(config_screen::BRANCH_FLAG) {
-            config_screen::Branch::On
-        } else {
-            config_screen::Branch::Off
-        }
+    /// Whether Config's `switch` is on, as the script's flag has it.
+    fn switched_on(&self, switch: config_screen::Switch) -> bool {
+        switch.flag_set(self.flag(switch.flag()))
     }
 
-    /// Sets the script's flag that opens the extra branch: a global, so the system file carries it from the next write
+    /// Turns `switch` on or off by its flag in the script: a global, so the system file carries it from the next write
     /// and a slot's load leaves it.
-    fn set_branch(&mut self, branch: config_screen::Branch) {
-        let flag = config_screen::BRANCH_FLAG;
-        let on = u32::from(branch == config_screen::Branch::On);
+    pub fn turn_switch(&mut self, switch: config_screen::Switch, on: bool) {
+        let flag = switch.flag();
         let Some(address) = self.exec.variable(flag).map(|variable| variable.address) else {
             self.run.missing.push((
                 self.frame,
@@ -2320,7 +2322,10 @@ impl<'a> Engine<'a> {
             ));
             return;
         };
-        if let Err(error) = self.vm.set_variable(address, on) {
+        if let Err(error) = self
+            .vm
+            .set_variable(address, u32::from(switch.flag_set(on)))
+        {
             self.run
                 .missing
                 .push((self.frame, format!("config screen: {flag}: {error}")));
@@ -2561,7 +2566,7 @@ impl<'a> Engine<'a> {
             Some(config_screen::Command::Set { key, value }) => {
                 self.set_config(key, value.to_owned());
             }
-            Some(config_screen::Command::Branch(branch)) => self.set_branch(branch),
+            Some(config_screen::Command::Switch(switch, on)) => self.turn_switch(switch, on),
             Some(config_screen::Command::Toggle { key }) => {
                 let value = if config::flag(&self.run.system, key) {
                     "FALSE"
@@ -3331,6 +3336,7 @@ impl<'a> Engine<'a> {
             &self.run.gallery,
             &self.run.system,
             row,
+            self.switched_on(config_screen::Switch::AdultScenes),
         ));
         self.dialog_sweep = Some(Sweep::Due {
             mask: Some(RESTORE_MASK),
@@ -3454,6 +3460,7 @@ impl<'a> Engine<'a> {
                     frame_time(self.frame),
                     &self.run.gallery,
                     &self.run.system,
+                    self.switched_on(config_screen::Switch::AdultScenes),
                 ));
                 self.dialog_sweep = Some(Sweep::Due {
                     mask: Some(file_screen::OPEN_MASK),
@@ -4349,7 +4356,10 @@ impl<'a> Engine<'a> {
                 .page_before
                 .filter(|&(of, _)| Some(of) == label)
                 .map(|(_, message)| message);
-            return self.read_mark().is_some_and(|mark| Some(mark) > before);
+            let edition = before.map_or(Edition::Shared, |message| self.editions.edition(message));
+            return self
+                .mark_of(self.label(), edition)
+                .is_some_and(|mark| Some(mark) > before);
         }
         let ends_in = if self.segment_to > 0 {
             self.page_ends
@@ -4359,9 +4369,7 @@ impl<'a> Engine<'a> {
         } else {
             self.page.last()
         };
-        ends_in
-            .zip(self.read_mark())
-            .is_some_and(|(&message, mark)| message <= mark)
+        ends_in.is_some_and(|&message| self.message_read(self.label(), message))
     }
 
     fn segment_state(&self) -> Segment {
@@ -4403,8 +4411,7 @@ impl<'a> Engine<'a> {
             _ => None,
         });
         next.or_else(|| self.page.last().copied())
-            .zip(self.read_mark())
-            .is_some_and(|(message, mark)| message <= mark)
+            .is_some_and(|message| self.message_read(self.label(), message))
     }
 
     /// Whether a screen of its own takes the inputs: the logo, the title or one over the story.
@@ -4865,6 +4872,7 @@ impl<'a> Engine<'a> {
         time: Micros,
         pictures: &mut impl Pictures,
     ) {
+        let adult_scenes = self.switched_on(config_screen::Switch::AdultScenes);
         let Some((file, _)) = &mut self.file else {
             return;
         };
@@ -4886,7 +4894,17 @@ impl<'a> Engine<'a> {
             saves::slot::State::Unreadable(error) => Some(format!("save not read: {error}")),
             _ => None,
         }));
+        let covered = states
+            .iter()
+            .map(|state| match state {
+                saves::slot::State::Filled { head, .. } => {
+                    !adult_scenes && self.editions.adult_label(self.exec, head.label)
+                }
+                _ => false,
+            })
+            .collect();
         file.newest = newest;
+        file.covered = covered;
         file.show(time, page, states, pictures);
         for error in errors {
             self.store_failed(error);
@@ -5084,9 +5102,12 @@ impl<'a> Engine<'a> {
             self.parts.file = (self.scene.layers.len(), shown.len());
             self.scene.layers.extend(shown);
         }
-        let branch = self.branch();
+        let switches = config_screen::Switches {
+            branch: self.switched_on(config_screen::Switch::Branch),
+            adult_scenes: self.switched_on(config_screen::Switch::AdultScenes),
+        };
         if let Some(screen) = &mut self.config {
-            screen.branch = branch;
+            screen.switches = switches;
             let shown = screen.draw(
                 self.frame,
                 time,
@@ -5426,9 +5447,10 @@ impl<'a> Engine<'a> {
         let Some(message) = self.last_whole_message() else {
             return;
         };
-        let Some(label) = self.label().map(|label| label.name.clone()) else {
+        let Some(label) = self.label() else {
             return;
         };
+        let label = self.mark_name(&label.name, self.editions.edition(message));
         let marks = &mut self.run.system.read;
         match marks.iter_mut().find(|(name, _)| *name == label) {
             Some((_, mark)) => *mark = (*mark).max(message),
@@ -5436,20 +5458,61 @@ impl<'a> Engine<'a> {
         }
     }
 
-    /// The read mark of the label the script runs in, by [`saves::system::System::read`].
-    #[must_use]
-    pub fn read_mark(&self) -> Option<u32> {
-        self.mark_of(self.label())
+    /// The name a page of `edition` under `label` marks read. In a label that holds a cut the plain name counts its 18+
+    /// pages alone, as Extra's Scenes tab asks for it, and the others have marks of their own beside it: the pages'
+    /// indices do not follow the order they show in, so one mark would count pages never shown.
+    fn mark_name(&self, label: &str, edition: Edition) -> String {
+        match edition {
+            Edition::AllAges => format!("{label}{ALL_AGES_MARK}"),
+            Edition::Shared if self.editions.splits(label) => format!("{label}{SHARED_MARK}"),
+            Edition::Shared | Edition::Adult => label.to_owned(),
+        }
     }
 
-    fn mark_of(&self, label: Option<&format::exec::Label>) -> Option<u32> {
+    /// The read mark of the label the script runs in for pages such as the one shown, by
+    /// [`saves::system::System::read`].
+    #[must_use]
+    pub fn read_mark(&self) -> Option<u32> {
+        let shown = self.page.last();
+        let edition = shown.map_or(Edition::Shared, |&message| self.editions.edition(message));
+        self.mark_of(self.label(), edition)
+    }
+
+    /// The highest message read of the pages of `edition` under `label`. The plain mark counts for a shared page too: a
+    /// system file from before the switch has no other, and the pages before an 18+ one read were read.
+    fn mark_of(&self, label: Option<&format::exec::Label>, edition: Edition) -> Option<u32> {
         let label = label?;
+        let own = self.mark_named(&self.mark_name(&label.name, edition));
+        if edition == Edition::Shared {
+            own.max(self.mark_named(&label.name))
+        } else {
+            own
+        }
+    }
+
+    fn mark_named(&self, name: &str) -> Option<u32> {
         self.run
             .system
             .read
             .iter()
-            .find(|(name, _)| *name == label.name)
+            .find(|(label, _)| label == name)
             .map(|&(_, mark)| mark)
+    }
+
+    fn message_read(&self, label: Option<&format::exec::Label>, message: u32) -> bool {
+        self.mark_of(label, self.editions.edition(message))
+            .is_some_and(|mark| message <= mark)
+    }
+
+    /// Whether any page the switch's way shows under label `name` was read.
+    fn label_read(&self, name: &str) -> bool {
+        let marked = |edition| self.mark_named(&self.mark_name(name, edition)).is_some();
+        let own = if self.flag(ALL_AGES) {
+            Edition::AllAges
+        } else {
+            Edition::Adult
+        };
+        marked(Edition::Shared) || marked(own)
     }
 
     /// How far the window's page shows on the frame [`Engine::step`] last drew.
@@ -5578,8 +5641,7 @@ impl<'a> Engine<'a> {
         if self.restoring > 0 {
             return;
         }
-        let marked = self.run.system.read.iter().any(|(label, _)| label == name);
-        let segment = if marked {
+        let segment = if self.label_read(name) {
             Segment::Read
         } else {
             Segment::Unread

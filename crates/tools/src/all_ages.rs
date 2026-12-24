@@ -10,7 +10,7 @@ use std::thread;
 
 use engine::Engine;
 use format::exec::Exec;
-use format::splice::ALL_AGES;
+use format::splice::{ALL_AGES, Edition, Editions};
 
 use crate::archives::Archives;
 use crate::engine_sweep::{Log, Measure, Playing, save_lists, start};
@@ -335,6 +335,37 @@ fn first_copied(exec: &Exec) -> Result<usize, String> {
         .ok_or_else(|| "no r_we".to_owned())
 }
 
+/// Each label a cut's messages stand in, with its counts of 18+, all-ages and shared messages.
+fn labels_of_cuts(exec: &Exec) -> Result<String, String> {
+    let mut labels: BTreeMap<&str, [usize; 3]> = BTreeMap::new();
+    let editions = Editions::of(exec);
+    let mut offsets: Vec<_> = exec.labels.iter().collect();
+    offsets.sort_by_key(|label| label.offset);
+    for (index, at) in message_places(exec, exec.code.len()) {
+        let before = offsets.partition_point(|label| label.offset <= at);
+        let label = offsets[..before]
+            .last()
+            .ok_or("a message before any label")?;
+        let counts = labels.entry(&label.name).or_default();
+        counts[match editions.edition(index) {
+            Edition::Adult => 0,
+            Edition::AllAges => 1,
+            Edition::Shared => 2,
+        }] += 1;
+    }
+    let mut text = String::new();
+    for (label, counts) in labels
+        .iter()
+        .filter(|(_, [adult, copied, _])| adult + copied > 0)
+    {
+        let _ = writeln!(
+            text,
+            "{label}: {counts:?} 18+, all-ages and shared messages"
+        );
+    }
+    Ok(text)
+}
+
 pub fn run_all(data_dir: &Path, only: &[String]) -> Result<(), String> {
     let archives = Archives::open(data_dir)?;
     let exec = archives.script()?;
@@ -343,6 +374,7 @@ pub fn run_all(data_dir: &Path, only: &[String]) -> Result<(), String> {
         .iter()
         .filter(|case| only.is_empty() || only.iter().any(|name| name == case.start))
         .collect();
+    print!("{}", labels_of_cuts(&exec)?);
     let next = AtomicUsize::new(0);
     thread::scope(|scope| {
         for _ in 0..WORKERS {

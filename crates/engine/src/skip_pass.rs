@@ -255,17 +255,13 @@ impl Engine<'_> {
         if self.passing.coming.is_none() && !self.held.iter().any(|held| message(held).is_some()) {
             self.passing.coming = Some(self.frame_ahead(SKIP_HIGH_PAGES));
         }
-        let mut mark = self.read_mark();
+        let mut label = self.label();
         for command in self.held.iter().chain(self.passing.coming.iter().flatten()) {
             match command {
                 Command::Label { name } => {
-                    let read = &self.run.system.read;
-                    mark = read
-                        .iter()
-                        .find(|(label, _)| label == name)
-                        .map(|&(_, mark)| mark);
+                    label = self.exec.labels.iter().find(|label| label.name == *name);
                 }
-                Command::Message(index) => return mark.is_some_and(|mark| *index <= mark),
+                Command::Message(index) => return self.message_read(label, *index),
                 _ => {}
             }
         }
@@ -373,9 +369,7 @@ impl Engine<'_> {
     fn passes_message(&self, message: Option<u32>, label: Option<&format::exec::Label>) -> bool {
         self.skip.unread
             || config::get(&self.run.system, "SkipMode") == "all"
-            || message
-                .zip(self.mark_of(label))
-                .is_some_and(|(message, mark)| message <= mark)
+            || message.is_some_and(|message| self.message_read(label, message))
     }
 
     /// Whether the skip replaces the picture of `command`, the first held one, before a frame shows it. The jump to the

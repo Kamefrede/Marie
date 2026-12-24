@@ -97,37 +97,81 @@ fn option(id: &str) -> Option<(&'static str, &'static str)> {
     })
 }
 
-/// The script's global flag that opens the extra branch (`format::splice`).
-pub const BRANCH_FLAG: &str = "g_hint";
-/// The extra branch's switch.
+/// The settings light's Config lacks, each a global flag of the script (`format::splice`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Branch {
-    Off,
-    On,
+pub enum Switch {
+    /// The extra branch: on opens it.
+    Branch,
+    /// The 18+ scenes: off plays the all-ages version of each.
+    AdultScenes,
 }
 
-impl Branch {
-    /// The switch's position option `id` sets.
-    fn of(id: &str) -> Option<Self> {
+impl Switch {
+    #[must_use]
+    pub const fn flag(self) -> &'static str {
+        match self {
+            Self::Branch => "g_hint",
+            Self::AdultScenes => format::splice::ALL_AGES,
+        }
+    }
+
+    /// Whether the script's flag is set while the switch is `on`, or the reverse.
+    #[must_use]
+    pub const fn flag_set(self, on: bool) -> bool {
+        match self {
+            Self::Branch => on,
+            Self::AdultScenes => !on,
+        }
+    }
+
+    /// The switch and the position option `id` sets.
+    fn of(id: &str) -> Option<(Self, bool)> {
         Some(match id {
-            "branch_yes_opt" => Self::On,
-            "branch_no_opt" => Self::Off,
+            "branch_yes_opt" => (Self::Branch, true),
+            "branch_no_opt" => (Self::Branch, false),
+            "adult_yes_opt" => (Self::AdultScenes, true),
+            "adult_no_opt" => (Self::AdultScenes, false),
             _ => return None,
         })
     }
 }
 
-/// The switch's options: the row's buttons as the game page names them, and as ours.
+/// Each [`Switch`]'s position.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Switches {
+    pub branch: bool,
+    pub adult_scenes: bool,
+}
+
+impl Default for Switches {
+    fn default() -> Self {
+        Self {
+            branch: false,
+            adult_scenes: true,
+        }
+    }
+}
+
+impl Switches {
+    const fn on(self, switch: Switch) -> bool {
+        match switch {
+            Switch::Branch => self.branch,
+            Switch::AdultScenes => self.adult_scenes,
+        }
+    }
+}
+
+/// The branch switch's options: the row's buttons as the game page names them, and as ours.
 const BRANCH_OPTIONS: [(&str, &str); 2] = [
     ("screen_window_opt", "branch_yes_opt"),
     ("screen_full_opt", "branch_no_opt"),
 ];
-/// The switch's label.
+/// The branch switch's label.
 const BRANCH_LABEL: &str = "Bonus story branch";
 /// The label's box in the page's units, its size and lean: its neighbours' cap height, baseline, left edge and slant.
 const BRANCH_LABEL_BOX: [f32; 4] = [74.0, 160.0, 580.0, 209.0];
-const BRANCH_LABEL_SIZE: u32 = 28;
-const BRANCH_LABEL_SLANT: f32 = 0.2;
+const LABEL_SIZE: u32 = 28;
+const LABEL_SLANT: f32 = 0.2;
 /// The game page's picture of every label, with nothing behind their letters.
 const LABELS_PICTURE: &str = "./game_base.png";
 /// That picture's place on the page and its width.
@@ -178,6 +222,75 @@ fn with_branch_switch(mut svg: String) -> String {
     svg
 }
 
+/// The 18+ scenes' switch: its label and the label's box, as [`BRANCH_LABEL_BOX`] sits over its row.
+const ADULT_LABEL: &str = "18+ scenes";
+const ADULT_LABEL_BOX: [f32; 4] = [670.0, 498.0, 1176.0, 547.0];
+/// The voice page's heading, drawn whole with the page.
+const VOICE_HEADING: &str = "./voice_text.png";
+/// Where the switch's pills sit: the other pages' right column, over the boxes of the voice page's last row that have
+/// no character.
+const ADULT_PILLS: [(&str, &str, u32); 2] = [("adult_yes", "yes", 696), ("adult_no", "no", 944)];
+const ADULT_PILLS_TOP: u32 = 558;
+
+/// The voice page with the 18+ scenes' switch where its last row has no characters: no tab has a free row, and this
+/// place moves nothing of light's.
+fn with_adult_switch(mut svg: String) -> String {
+    let Some(end) = svg.rfind("</svg>").and_then(|end| svg[..end].rfind("</g>")) else {
+        return svg;
+    };
+    let pills: String = ADULT_PILLS
+        .iter()
+        .map(|&(id, art, left)| pill(id, art, left, ADULT_PILLS_TOP))
+        .collect();
+    svg.insert_str(end, &pills);
+    svg
+}
+
+/// A Yes or No pill as the game page's `savecomment` row draws one: option `<id>_opt`, its states and its art.
+fn pill(id: &str, art: &str, left: u32, top: u32) -> String {
+    let glow_left = if art == "yes" { left - 4 } else { left };
+    let width = if art == "yes" { 240 } else { 244 };
+    let button_left = if art == "yes" { left } else { left + 3 };
+    let glow_top = top - 4;
+    let button_top = top + 1;
+    let image = |state: &str, x: u32, y: u32, width: u32, filter: &str| {
+        format!(
+            "<image id='{id}_{state}' x='{x}' y='{y}' width='{width}' height='60' xlink:href='./savecomment_{art}_{state}.png' opacity='1'{filter}/>"
+        )
+    };
+    let states: String = [("check", "c"), ("uncheck", "n")]
+        .iter()
+        .flat_map(|&(name, picture)| {
+            [
+                ("normal", ""),
+                ("over", "ov"),
+                ("focus", "fc"),
+                ("focusover", "ov"),
+            ]
+            .map(|(state, glow)| {
+                let glow = if glow.is_empty() {
+                    String::new()
+                } else {
+                    format!("<use xlink:href='#{id}_{glow}'/>")
+                };
+                format!("<g id='{id}_{name}_{state}'><use xlink:href='#{id}_{picture}'/>{glow}</g>")
+            })
+        })
+        .collect();
+    format!(
+        "<defs>{}{}{}\
+         <g id='{id}_ov'><use xlink:href='#{id}_o'><animate attributeName='opacity' begin='0' dur='0.2' keyTimes='0;1' values='0;1' fill='freeze'/></use></g>\
+         <g id='{id}_fc'><use xlink:href='#{id}_o'><animate attributeName='opacity' begin='0' dur='1' keyTimes='0;0.5;1' values='1;0;1' repeatDur='indefinite'/></use></g></defs>\
+         <g id='{id}'>{states}\
+         <ui:button id='{id}_opt' tabstop='true' x='{button_left}' y='{button_top}' width='238' height='55' \
+         on='#{id}_check_normal' on_focus='#{id}_check_focus' on_over='#{id}_check_over' on_focusover='#{id}_check_focusover' \
+         off='#{id}_uncheck_normal' off_focus='#{id}_uncheck_focus' off_over='#{id}_uncheck_over' off_focusover='#{id}_uncheck_focusover'/></g>",
+        image("n", left, top, width, ""),
+        image("c", left, top, width, ""),
+        image("o", glow_left, glow_top, 244, " filter='url(#Add)'"),
+    )
+}
+
 /// The game page's labels without the Window Mode one.
 fn without_old_label(mut picture: Layer) -> Layer {
     if let Content::Picture(tiles) = picture.content {
@@ -199,18 +312,18 @@ fn without_old_label(mut picture: Layer) -> Layer {
     picture
 }
 
-/// The switch's label at `opacity`.
-fn branch_label(opacity: f32) -> Layer {
+/// A switch's label at `opacity`, in `area` of the page's units.
+fn switch_label(text: &str, area: [f32; 4], opacity: f32) -> Layer {
     // The page's root scales its units by 0.8.
-    let [left, top, right, bottom] = BRANCH_LABEL_BOX.map(|units| units * 0.8);
+    let [left, top, right, bottom] = area.map(|units| units * 0.8);
     let [left, top] = dialog::to_display([left, top]);
     let [right, bottom] = dialog::to_display([right, bottom]);
     crate::text_layer(Content::Labels(vec![Label {
-        text: BRANCH_LABEL.to_owned(),
-        size: BRANCH_LABEL_SIZE,
+        text: text.to_owned(),
+        size: LABEL_SIZE,
         rect: [left, top, right, bottom],
         shift: [0.0; 2],
-        slant: BRANCH_LABEL_SLANT,
+        slant: LABEL_SLANT,
         colour: [1.0; 4],
         opacity,
         centred: false,
@@ -328,8 +441,8 @@ pub enum Command {
         key: &'static str,
         value: &'static str,
     },
-    /// The extra branch's switch takes this value now.
-    Branch(Branch),
+    /// One of our own switches turns on or off now.
+    Switch(Switch, bool),
     /// A voice page item turns over now.
     Toggle {
         key: &'static str,
@@ -378,8 +491,8 @@ pub struct ConfigScreen {
     preview: Option<Box<Layer>>,
     /// When the preview started; none while it does not play.
     preview_start: Option<Micros>,
-    /// The script's [`BRANCH_FLAG`], as the caller last read it.
-    pub branch: Branch,
+    /// Our own switches, as the caller last read the script's flags.
+    pub switches: Switches,
 }
 
 /// A held track steps again this long after the press (`ScrollBar3D`'s timer, `0x66a52a`)...
@@ -420,7 +533,7 @@ impl ConfigScreen {
             knob_over: KnobOver::default(),
             preview: None,
             preview_start: None,
-            branch: Branch::Off,
+            switches: Switches::default(),
         }
     }
 
@@ -512,10 +625,10 @@ impl ConfigScreen {
             return Ok(true);
         }
         let svg = self.page.svg();
-        let loaded = if self.page == Page::Game {
-            Dialog::load_edited(pictures, &svg, with_branch_switch)?
-        } else {
-            Dialog::load(pictures, &svg)?
+        let loaded = match self.page {
+            Page::Game => Dialog::load_edited(pictures, &svg, with_branch_switch)?,
+            Page::Voice => Dialog::load_edited(pictures, &svg, with_adult_switch)?,
+            Page::Text | Page::Sound => Dialog::load(pictures, &svg)?,
         };
         let Some(page) = loaded else {
             return Ok(false);
@@ -534,6 +647,11 @@ impl ConfigScreen {
         self.pad == Pad::Vita && aspect(id)
     }
 
+    /// Whether `id` takes the focus and the pointer: not a greyed option, nor a box that is not drawn.
+    fn takes_input(&self, id: &str) -> bool {
+        !self.greyed(id) && !no_character(id)
+    }
+
     /// The opacity `button`'s picture is drawn at, over its own.
     fn shade(&self, button: Option<&str>) -> f32 {
         if button.is_some_and(|id| self.greyed(id)) {
@@ -547,7 +665,7 @@ impl ConfigScreen {
     fn focus_first(&mut self, time: Micros) {
         let first = self
             .dialog(self.page)
-            .and_then(|page| page.tab_stops().find(|id| !self.greyed(id)));
+            .and_then(|page| page.tab_stops().find(|id| self.takes_input(id)));
         let focus = first.and_then(|id| self.key(id));
         self.buttons.set(time, focus, self.buttons.over());
     }
@@ -579,7 +697,7 @@ impl ConfigScreen {
             .flat_map(Dialog::tab_stops);
         frame
             .filter(|id| *id != CLOSE)
-            .chain(page.filter(|id| !self.greyed(id)))
+            .chain(page.filter(|id| self.takes_input(id)))
             .chain([CLOSE])
             .filter_map(|id| self.key(id))
             .collect()
@@ -623,8 +741,8 @@ impl ConfigScreen {
         if let Some(key) = chara(id) {
             return config::flag(system, key);
         }
-        if let Some(branch) = Branch::of(id) {
-            return self.branch == branch;
+        if let Some((switch, on)) = Switch::of(id) {
+            return self.switches.on(switch) == on;
         }
         option(id).is_some_and(|(key, value)| config::get(system, key) == value)
     }
@@ -636,7 +754,7 @@ impl ConfigScreen {
         frame
             .hits(ORIGIN, x, y)
             .chain(page.into_iter().flat_map(|page| page.hits(ORIGIN, x, y)))
-            .find(|&id| !inert(id) && !self.greyed(id))
+            .find(|&id| !inert(id) && self.takes_input(id))
             .map(str::to_owned)
     }
 
@@ -890,7 +1008,9 @@ impl ConfigScreen {
                             picture,
                         ));
                         if labels {
-                            layers.push(branch_label(opacity));
+                            layers.push(switch_label(BRANCH_LABEL, BRANCH_LABEL_BOX, opacity));
+                        } else if href == VOICE_HEADING {
+                            layers.push(switch_label(ADULT_LABEL, ADULT_LABEL_BOX, opacity));
                         }
                     }
                     Ok(None) => loading = true,
@@ -1059,8 +1179,8 @@ impl ConfigScreen {
             // The handler flips the character's flag, then plays sound 6, `check` (`0x57d42e`-`0x57d538`).
             return (Some(SystemSe::Check), Some(Command::Toggle { key }));
         }
-        if let Some(branch) = Branch::of(id) {
-            return (Some(SystemSe::Check), Some(Command::Branch(branch)));
+        if let Some((switch, on)) = Switch::of(id) {
+            return (Some(SystemSe::Check), Some(Command::Switch(switch, on)));
         }
         let Some((key, value)) = option(id) else {
             return (None, None);
@@ -1106,6 +1226,10 @@ mod tests {
                     <ui:scrollbar id='autospeed_vol' tabstop='true' x='100' y='349' width='493' height='36' min='0' max='100' page='10' bar='29' slider-normal='knob'/>
                     <use id='knob' xlink:href='#a'/>
                     <ui:button id='chara02_chk' x='50' y='171' width='121' height='151' off='#a'/>"
+                }
+                "screen/config/voice.svg" => {
+                    "<ui:button id='chara22_chk' tabstop='true' x='447' y='495' width='121' height='151' off='#a'/>
+                    <ui:button id='chara24_chk' tabstop='true' x='711' y='495' width='121' height='151' off='#a'/>"
                 }
                 _ => return Err(format!("no screen {path}")),
             };
@@ -1562,5 +1686,47 @@ mod tests {
                  <ui:button id='branch_no_opt' on='#screen_full_check_normal'/>"
             )
         );
+    }
+
+    /// The voice page's switch stands over boxes with no character: its pills take the touch and the pad there, on by
+    /// default, and the boxes under them take neither.
+    #[test]
+    fn the_voice_page_holds_the_18_plus_switch_where_it_has_no_characters() {
+        let system = System::default();
+        let mut screen = ConfigScreen::new(Page::Voice, Pad::Vita);
+        assert!(screen.load(&mut Svg(false)).unwrap());
+        assert!(screen.checked(&system, "adult_yes_opt"));
+        assert!(!screen.checked(&system, "adult_no_opt"));
+
+        let off = (
+            Some(SystemSe::Check),
+            Some(Command::Switch(Switch::AdultScenes, false)),
+        );
+        assert_eq!(
+            screen.input(1, centre(947.0, 559.0, 238.0, 55.0), &system),
+            off
+        );
+        let on = (
+            Some(SystemSe::Check),
+            Some(Command::Switch(Switch::AdultScenes, true)),
+        );
+        assert_eq!(
+            screen.input(2, centre(711.0, 559.0, 121.0, 55.0), &system),
+            on,
+            "a touch over box 24"
+        );
+        assert_eq!(
+            screen.input(3, centre(711.0, 497.0, 121.0, 20.0), &system),
+            (None, None),
+            "box 24 beside the pills"
+        );
+
+        screen.focus_first(4);
+        for _ in 0..2 {
+            screen.input(5, Input::Forward, &system);
+        }
+        assert_eq!(screen.input(6, Input::Confirm, &system), off, "by the pad");
+        screen.switches.adult_scenes = false;
+        assert!(screen.checked(&system, "adult_no_opt"));
     }
 }

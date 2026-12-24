@@ -103,6 +103,8 @@ pub struct FileScreen {
     pub page: u32,
     /// The page's six slots as the store holds them.
     pub slots: Vec<State>,
+    /// Which of `slots` show black for their thumbnail: with the 18+ scenes off, a save made where they play.
+    pub covered: Vec<bool>,
     /// The newest save, which wears the `new` badge.
     pub newest: Option<Slot>,
     /// The focused slot and the target under the pointer, each from the time it entered its state: the pulse and
@@ -154,6 +156,7 @@ impl FileScreen {
             can_save: true,
             page: 0,
             slots: Vec::new(),
+            covered: Vec::new(),
             newest: None,
             buttons: Buttons::new(Self::targets(), Some(Target::Slot(0)), opened),
             focused: (0, opened),
@@ -721,12 +724,16 @@ impl FileScreen {
         self.resident.iter().map(|(_, layer)| layer)
     }
 
+    fn covers(&self, index: u32) -> bool {
+        self.covered.get(index as usize) == Some(&true)
+    }
+
     fn upload_thumbnails(&mut self, pictures: &mut impl Pictures, failed: &mut Vec<String>) {
         for (index, state) in (0..PER_PAGE).zip(&self.slots) {
             let State::Filled { head, .. } = state else {
                 continue;
             };
-            if self.thumbnails.iter().any(|(each, _)| *each == index) {
+            if self.covers(index) || self.thumbnails.iter().any(|(each, _)| *each == index) {
                 continue;
             }
             match pictures.upload(
@@ -801,6 +808,11 @@ impl FileScreen {
             if let Some((_, texture)) = self.thumbnails.iter().find(|(each, _)| *each == index) {
                 let [left, top, right, bottom] = place(template("item_thumbnl"), offset);
                 layers.push(thumbnail(*texture, [left, top, right, bottom]));
+            } else if self.covers(index) {
+                let [left, top, right, bottom] = place(template("item_thumbnl"), offset);
+                let [left, top] = to_display([left, top]);
+                let [right, bottom] = to_display([right, bottom]);
+                layers.push(fill([left, top, right, bottom], [0, 0, 0, 255], 1.0));
             }
             let newest = self.newest == Some(self.slot(index));
             if filled
@@ -1346,6 +1358,29 @@ mod tests {
         assert_eq!(pictures.uploads, 1, "a thumbnail uploads once a page");
         file.show(time, 1, Vec::new(), &mut pictures);
         assert_eq!(pictures.freed, [TextureId(101)]);
+    }
+
+    /// A covered slot shows black in its thumbnail's place and uploads nothing; its slot's own bytes stay.
+    #[test]
+    fn a_covered_slot_shows_black_for_its_thumbnail() {
+        let mut file = screen(Mode::Load);
+        let filled = file
+            .slots
+            .iter()
+            .position(|slot| matches!(slot, State::Filled { .. }))
+            .unwrap();
+        let slots = file.slots.clone();
+        file.covered = (0..slots.len()).map(|at| at == filled).collect();
+        let mut pictures = Svg::default();
+        let layers = file.draw(0, 172_000, &mut pictures, &mut Vec::new());
+        assert_eq!(pictures.uploads, 0);
+        let [x, y] = to_display([(143.0 + 522.0) * 0.8, 190.0 * 0.8]);
+        assert!(layers.iter().any(|layer| matches!(
+            layer.content,
+            Content::Fill { colour: [0, 0, 0, 255], rect: [left, top, ..] }
+                if (left - x).abs() < 1e-3 && (top - y).abs() < 1e-3
+        )));
+        assert_eq!(file.slots, slots);
     }
 
     /// Next hides the focus cursor through the page's 500 ms slide and shows it at the slide's end with its pulse gone

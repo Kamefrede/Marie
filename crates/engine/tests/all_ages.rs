@@ -1,0 +1,221 @@
+//! Read marks with the 18+ scenes on and off: a page of one way never marks a page of the other read, and the pages
+//! both ways show count for both. The labels and message numbers are the splice's own.
+
+use engine::config_screen::Switch;
+use engine::{Engine, Input, MaskError, Mode, Pictures};
+use format::exec::{Exec, Function, Label, Variable};
+use format::splice::ALL_AGES;
+use gfx::TextureId;
+use scene::Layer;
+use trace::{Event, Sink};
+
+struct None_;
+
+impl Pictures for None_ {
+    fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
+        Err(format!("no picture {name}"))
+    }
+
+    fn mask(&mut self, name: &str) -> Result<Option<scene::Mask>, MaskError> {
+        Err(MaskError::Failed(format!("no mask {name}")))
+    }
+
+    fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
+        Err(format!("no screen {path}"))
+    }
+
+    fn screen_picture(&mut self, path: &str) -> Result<Option<Layer>, String> {
+        Err(format!("no screen picture {path}"))
+    }
+}
+
+struct Ignore;
+
+impl Sink for Ignore {
+    fn event(&mut self, _: &Event<'_>) {}
+}
+
+/// A label the splice cuts, with a page before the cut, two inside each way of it, and two after.
+const LABEL: &str = "ka_7_kk_7m";
+const BEFORE: u32 = 10_049;
+const ADULT: [u32; 2] = [10_050, 10_051];
+const AFTER: [u32; 2] = [10_300, 10_301];
+const MESSAGES: u32 = 11_000;
+const ALL_AGES_PAGES: [u32; 2] = [MESSAGES - 2, MESSAGES - 1];
+
+fn say(code: &mut Vec<u8>, messages: &[u32]) {
+    let mut call = |args: &[u32]| {
+        for arg in args.iter().rev() {
+            code.push(0x0D);
+            code.extend(arg.to_le_bytes());
+        }
+        code.extend([0x04, 0, u8::try_from(args.len()).unwrap(), 0x0E]);
+    };
+    for &message in messages {
+        call(&[0, 224, 0, message]);
+        call(&[0, 221]);
+    }
+}
+
+fn jump(code: &mut Vec<u8>, opcode: u8) -> usize {
+    code.push(opcode);
+    code.extend([0; 4]);
+    code.len() - 4
+}
+
+fn land(code: &mut [u8], operand: usize, at: usize) {
+    code[operand..operand + 4].copy_from_slice(&u32::try_from(at).unwrap().to_le_bytes());
+}
+
+fn exec() -> Exec {
+    let mut code = Vec::new();
+    say(&mut code, &[BEFORE]);
+    // Pushes the switch's address, 0, and loads it.
+    code.extend([0x0D, 0, 0, 0, 0, 0x06]);
+    let to_copy = jump(&mut code, 0x01);
+    say(&mut code, &ADULT);
+    let after = code.len();
+    say(&mut code, &AFTER);
+    code.push(0x05);
+    let copy = code.len();
+    land(&mut code, to_copy, copy);
+    say(&mut code, &ALL_AGES_PAGES);
+    let back = jump(&mut code, 0x00);
+    land(&mut code, back, after);
+    let label = |name: &str, offset: usize| Label {
+        name: name.to_owned(),
+        offset: u32::try_from(offset).unwrap(),
+    };
+    Exec {
+        variables: vec![Variable {
+            name: ALL_AGES.to_owned(),
+            class: 3,
+            address: 0,
+            size: 4,
+            convention: 1,
+        }],
+        memory_size: 16,
+        functions: vec![Function {
+            name: "FrameLayer_SendMessage".into(),
+            id: 0,
+            offset: 0,
+        }],
+        labels: vec![label("main", 0), label(LABEL, 0), label(LABEL, copy)],
+        data: Vec::new(),
+        code,
+        message_index: vec![0..0; MESSAGES as usize],
+        messages: Vec::new(),
+    }
+}
+
+fn steps(engine: &mut Engine<'_>, frames: usize) {
+    for _ in 0..frames {
+        engine.step(&mut Ignore, &mut None_).unwrap();
+    }
+}
+
+fn boot<'a>(
+    exec: &'a Exec,
+    store: &mut saves::slot::Memory,
+    adult_scenes: bool,
+    high: bool,
+) -> Engine<'a> {
+    let mut engine = Engine::new(exec, Vec::new(), TextureId(0)).unwrap();
+    engine.run.mode = Mode::Play;
+    engine.load_system(store).unwrap();
+    engine.turn_switch(Switch::AdultScenes, adult_scenes);
+    engine.set_config(
+        "SkipSpeedHigh",
+        if high { "TRUE" } else { "FALSE" }.to_owned(),
+    );
+    steps(&mut engine, 10);
+    engine
+}
+
+/// Reads the first `pages` pages of the switch's way and leaves the system file.
+fn read(exec: &Exec, store: &mut saves::slot::Memory, adult_scenes: bool, pages: usize) {
+    let mut engine = boot(exec, store, adult_scenes, false);
+    for _ in 0..pages {
+        engine.input(Input::Confirm, &mut Ignore).unwrap();
+        steps(&mut engine, 3);
+    }
+    engine.store_system(store).unwrap();
+}
+
+/// The page a skip through read text stops on.
+fn skipped_to(exec: &Exec, store: &mut saves::slot::Memory, adult: bool, high: bool) -> u32 {
+    let mut engine = boot(exec, store, adult, high);
+    engine.skip.held = true;
+    steps(&mut engine, 60);
+    *engine.page.last().unwrap()
+}
+
+#[test]
+fn a_page_of_one_way_never_counts_as_read_in_the_other() {
+    let exec = exec();
+    for high in [false, true] {
+        for (first, own, other) in [
+            (false, ALL_AGES_PAGES, ADULT),
+            (true, ADULT, ALL_AGES_PAGES),
+        ] {
+            let mut store = saves::slot::Memory::default();
+            // Every page but the last one after the cut.
+            read(&exec, &mut store, first, 4);
+            assert_eq!(skipped_to(&exec, &mut store, first, high), AFTER[1]);
+            assert_eq!(
+                skipped_to(&exec, &mut store, !first, high),
+                other[0],
+                "the page before the cut is read, {own:?} read is not {other:?} read"
+            );
+        }
+    }
+}
+
+#[test]
+fn pages_after_a_cut_count_for_both_ways() {
+    let exec = exec();
+    let mut store = saves::slot::Memory::default();
+    read(&exec, &mut store, false, 4);
+    read(&exec, &mut store, true, 3);
+    for adult_scenes in [false, true] {
+        assert_eq!(
+            skipped_to(&exec, &mut store, adult_scenes, false),
+            AFTER[1],
+            "the first page after the cut was read the other way"
+        );
+    }
+}
+
+/// Extra's scene tab opens a tile by its label's own mark, which only an 18+ page raises.
+#[test]
+fn an_all_ages_read_opens_no_scene_tile() {
+    let exec = exec();
+    let mut store = saves::slot::Memory::default();
+    read(&exec, &mut store, false, 4);
+    let open = |store: &mut saves::slot::Memory| {
+        let saves::system::Found::Read(system) = saves::system::load(store).unwrap() else {
+            panic!("no system file");
+        };
+        engine::extra::scene_open(&system, LABEL)
+    };
+    assert!(!open(&mut store));
+    read(&exec, &mut store, true, 2);
+    assert!(open(&mut store));
+}
+
+/// A system file from before the switch has one mark a label: it still counts for its shared and 18+ pages.
+#[test]
+fn an_older_system_file_keeps_its_marks() {
+    let exec = exec();
+    let mut store = saves::slot::Memory::default();
+    let system = saves::system::System {
+        read: vec![(LABEL.to_owned(), AFTER[0])],
+        ..Default::default()
+    };
+    saves::system::store(&mut store, &system).unwrap();
+    assert_eq!(skipped_to(&exec, &mut store, true, false), AFTER[1]);
+    assert_eq!(
+        skipped_to(&exec, &mut store, false, false),
+        ALL_AGES_PAGES[0]
+    );
+}
