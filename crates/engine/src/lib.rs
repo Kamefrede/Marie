@@ -1304,14 +1304,8 @@ pub struct Engine<'a> {
     pub camera: Camera,
     /// The running `<ef>`, if any.
     effect: Option<Effect>,
-    /// How many of the scene's first layers [`Engine::stage_layers`] composed: the rest are the window and dialogs.
-    staged: usize,
-    /// How many layers after the staged ones the title's start: the logo's come first.
-    titled: usize,
-    /// Where the menu's layers start in the scene's layers, and how many the last step drew.
-    menu_layers: (usize, usize),
-    /// Where the file screen's layers sit in the frame's scene and how many: [`Engine::scene_at`] moves them to a time.
-    file_layers: (usize, usize),
+    /// Where the last frame's parts sit among the scene's layers.
+    parts: Parts,
     /// The title's open after a scenario's end: the wipe to black, then the title without `showLogo`.
     back_to_title: Option<BackToTitle>,
     /// Auto mode, from the menu's Auto, and the page wait it times.
@@ -1990,6 +1984,19 @@ impl SystemSe {
     }
 }
 
+/// Where a frame's parts sit among the scene's layers.
+#[derive(Default)]
+struct Parts {
+    /// How many of the scene's first layers [`Engine::stage_layers`] composed: the rest are the window and dialogs.
+    staged: usize,
+    /// How many layers after the staged ones the title's start: the logo's come first.
+    titled: usize,
+    /// Where the menu's layers start, and how many the last step drew.
+    menu: (usize, usize),
+    /// Where the file screen's layers start and how many: [`Engine::scene_at`] moves them to a time.
+    file: (usize, usize),
+}
+
 /// The script's VM at `main`.
 fn started(exec: &Exec) -> Result<Vm<'_>, String> {
     let mut vm = Vm::new(exec);
@@ -2094,10 +2101,7 @@ impl<'a> Engine<'a> {
             shake: None,
             camera: Camera::default(),
             effect: None,
-            staged: 0,
-            titled: 0,
-            menu_layers: (0, 0),
-            file_layers: (0, 0),
+            parts: Parts::default(),
             back_to_title: None,
             auto: Auto::default(),
             skip: Skip::default(),
@@ -3374,7 +3378,7 @@ impl<'a> Engine<'a> {
         } else {
             self.stage_layers(time)
         };
-        self.staged = self.scene.layers.len();
+        self.parts.staged = self.scene.layers.len();
         self.times.stage_us = micros(drawing.elapsed());
         self.scene.layers.push(text_layer(Content::Window));
         let (prev, prevprev) = passes_before(time);
@@ -4547,7 +4551,7 @@ impl<'a> Engine<'a> {
             let shown = logo.draw(self.frame, time, pictures, &mut self.run.missing);
             self.scene.layers.extend_from_slice(shown);
         }
-        self.titled = self.scene.layers.len() - self.staged;
+        self.parts.titled = self.scene.layers.len() - self.parts.staged;
         self.draw_title(time, pictures);
         self.play_extra_music(time, sink);
         // PC main-15 `fade`: the options draw under the menu's bar, its yes/no boxes and the quick load's black.
@@ -4584,7 +4588,7 @@ impl<'a> Engine<'a> {
         }
         if let Some(menu) = &mut self.menu {
             let (shown, opens) = menu.draw(self.frame, time, pictures, &mut self.run.missing);
-            self.menu_layers = (self.scene.layers.len(), shown.len());
+            self.parts.menu = (self.scene.layers.len(), shown.len());
             self.scene.layers.extend(shown);
             if opens {
                 self.play(Audio::System(SystemSe::Focus), sink);
@@ -4592,7 +4596,7 @@ impl<'a> Engine<'a> {
         }
         if let Some((file, _)) = &mut self.file {
             let shown = file.draw(self.frame, time, pictures, &mut self.run.missing);
-            self.file_layers = (self.scene.layers.len(), shown.len());
+            self.parts.file = (self.scene.layers.len(), shown.len());
             self.scene.layers.extend(shown);
         }
         if let Some(screen) = &mut self.config {
@@ -5908,25 +5912,27 @@ impl<'a> Engine<'a> {
         let mut scene = self.scene.clone();
         scene.window = self.message_window.faded_at(prev, prevprev).collect();
         if let Some(title) = &self.title {
-            let from = self.staged + self.titled;
+            let from = self.parts.staged + self.parts.titled;
             scene
                 .layers
                 .splice(from..from + title.layers.len(), title.layers_at(time));
         }
         if let Some(menu) = &self.menu {
-            let (from, count) = self.menu_layers;
+            let (from, count) = self.parts.menu;
             scene
                 .layers
                 .splice(from..from + count, menu.layers_at(time));
         }
         if let Some((file, _)) = &self.file {
-            let (from, count) = self.file_layers;
+            let (from, count) = self.parts.file;
             scene
                 .layers
                 .splice(from..from + count, file.layers_at(time));
         }
         if !self.story_covered() {
-            scene.layers.splice(..self.staged, self.stage_layers(time));
+            scene
+                .layers
+                .splice(..self.parts.staged, self.stage_layers(time));
         }
         scene.effect = self.effect_at(time, prevprev);
         scene
