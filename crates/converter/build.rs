@@ -2,10 +2,11 @@
 //!
 //! - `MARIE_ENCODER`: the folder `tools/build-encoder.sh` writes, with a folder per target;
 //! - `MARIE_VPK`: the VPK `tools/vita-package.sh --release` writes;
-//! - `MARIE_NOTICES`: the licences `tools/vita-notices.sh` writes for the converter.
+//! - `MARIE_NOTICES`: the licences `tools/notices.sh` writes for the converter.
 //!
 //! A developer's build names none, and the program says what it lacks.
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 fn main() -> Result<(), String> {
@@ -22,18 +23,20 @@ fn main() -> Result<(), String> {
             None => "None".to_owned(),
             Some(path) => include(&path)?,
         };
-        embedded += &format!("pub const {name}: Option<&[u8]> = {value};\n");
+        writeln!(embedded, "pub const {name}: Option<&[u8]> = {value};")
+            .map_err(|error| error.to_string())?;
     }
     let out = PathBuf::from(variable("OUT_DIR")).join("embedded.rs");
     std::fs::write(&out, embedded).map_err(|error| format!("{}: {error}", out.display()))
 }
 
 fn include(path: &Path) -> Result<String, String> {
-    if !path.is_absolute() || !path.is_file() {
-        return Err(format!("{} is not a file's full path", path.display()));
-    }
-    println!("cargo::rerun-if-changed={}", path.display());
-    Ok(format!("Some(include_bytes!({path:?}))"))
+    let text = path
+        .to_str()
+        .filter(|_| path.is_absolute() && path.is_file())
+        .ok_or_else(|| format!("{} is not a file's full path", path.display()))?;
+    println!("cargo::rerun-if-changed={text}");
+    Ok(format!("Some(include_bytes!({text:?}))"))
 }
 
 /// The path a build's own variable gives, if it is set.

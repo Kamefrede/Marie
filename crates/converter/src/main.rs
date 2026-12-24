@@ -124,13 +124,10 @@ struct Choices {
 fn run(args: &[String]) -> Result<String, String> {
     let options = Options::parse(args)?;
     let unpacked = own_encoder()?;
-    let found;
-    let encoder = if let Some(unpacked) = &unpacked {
-        &unpacked.encoder
-    } else {
-        found = found_encoder();
-        &found
-    };
+    let found = found_encoder();
+    let encoder = unpacked
+        .as_ref()
+        .map_or(&found, |unpacked| &unpacked.encoder);
     if !encoder.works() {
         return Err(NO_FFMPEG.to_owned());
     }

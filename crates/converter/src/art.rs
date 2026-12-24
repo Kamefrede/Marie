@@ -196,7 +196,9 @@ impl Picture {
                     .map(|from| lanczos((from as f32 + 0.5 - centre) / stretch))
                     .collect();
                 let sum: f32 = weights.iter().sum();
-                weights.iter_mut().for_each(|weight| *weight /= sum);
+                for weight in &mut weights {
+                    *weight /= sum;
+                }
                 (first, weights)
             })
             .collect();
@@ -231,9 +233,9 @@ impl Picture {
                 let index = nearest(&palette, wanted);
                 for channel in 0..3 {
                     let error = (wanted[channel] - palette[index][channel]) / 16.0;
-                    here[x + 2][channel] += error * 7.0;
-                    below[x][channel] += error * 3.0;
-                    below[x + 1][channel] += error * 5.0;
+                    here[x + 2][channel] = error.mul_add(7.0, here[x + 2][channel]);
+                    below[x][channel] = error.mul_add(3.0, below[x][channel]);
+                    below[x + 1][channel] = error.mul_add(5.0, below[x + 1][channel]);
                     below[x + 2][channel] += error;
                 }
                 indices.push(u8::try_from(index).map_err(|_| "over 256 colours")?);
@@ -257,15 +259,19 @@ impl Picture {
     /// 256 colours at most: the box of colours that spreads widest is cut at its middle texel until there are enough,
     /// and each box gives its mean.
     fn palette(&self) -> Vec<[f32; 3]> {
-        let colours = self.texels.iter().map(|&[r, g, b, _]| [r, g, b]).collect();
+        let colours = self
+            .texels
+            .iter()
+            .map(|texel| std::array::from_fn(|channel| texel[channel]))
+            .collect();
         let mut boxes = vec![ColourBox::new(colours)];
         while boxes.len() < 256 {
             let widest = (0..boxes.len())
                 .max_by(|&a, &b| boxes[a].spread.total_cmp(&boxes[b].spread))
                 .filter(|&widest| boxes[widest].spread > 0.0);
             let Some(widest) = widest else { break };
-            let (low, high) = boxes.swap_remove(widest).cut();
-            boxes.extend([low, high]);
+            let halves = boxes.swap_remove(widest).cut();
+            boxes.extend(halves);
         }
         boxes
             .iter()
@@ -296,7 +302,11 @@ impl ColourBox {
             let distance = |colour: &[f32; 3]| (colour[channel] - mean[channel]).powi(2);
             colours.iter().map(distance).sum()
         });
-        let same = colours.iter().all(|colour| *colour == colours[0]);
+        // A mean's rounding leaves a flat box a little spread.
+        let same = colours.iter().all(|colour| {
+            let first = colours[0].map(f32::to_bits);
+            colour.map(f32::to_bits) == first
+        });
         let channel = (0..3)
             .max_by(|&a, &b| spreads[a].total_cmp(&spreads[b]))
             .unwrap_or(0);
@@ -308,13 +318,13 @@ impl ColourBox {
         }
     }
 
-    fn cut(mut self) -> (Self, Self) {
+    fn cut(mut self) -> [Self; 2] {
         let channel = self.channel;
         let middle = self.colours.len() / 2;
         self.colours
             .select_nth_unstable_by(middle, |a, b| a[channel].total_cmp(&b[channel]));
         let high = self.colours.split_off(middle);
-        (Self::new(self.colours), Self::new(high))
+        [Self::new(self.colours), Self::new(high)]
     }
 }
 
