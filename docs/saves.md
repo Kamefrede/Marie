@@ -9,6 +9,7 @@ A player's saves live in `ux0:data/marie/dies-irae/saves` (Vita) and survive a r
 - **The system file**, `saves::system`: its own `VERSION`, the CRC-32 of every byte after it, and the sections it writes.
   The `picked` section holds each choice option ever picked: its label, its choice's bytes past the label's start and its place in the
   choice. A file without the section loads as no picks, and a build that does not know a section writes it back as read.
+  A mark or a pick under a name that is no story label is dropped at the load: builds before 2026-12-24 filed all of them so.
   Each write keeps the file it replaces as `system-previous.msy`, by the same renames a slot's write takes. When `system.msy` is
   damaged or gone, the previous one loads, `log.txt` gets a line, and no box opens. The damaged bytes stay as
   `system-damaged-<n>.msy`. When neither reads, the game starts as new and one box (`engine::UNREAD_SYSTEM`) says so. Slot saves are

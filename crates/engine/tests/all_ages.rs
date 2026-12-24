@@ -342,10 +342,8 @@ fn a_page_past_a_compilers_label_counts_under_the_storys_label() {
     let saves::system::Found::Read(system) = saves::system::load(&mut store).unwrap() else {
         panic!("no system file");
     };
-    assert!(!system.read.is_empty());
-    for (name, _) in &system.read {
-        assert_eq!(name.split('#').next(), Some(LABEL));
-    }
+    let marked: Vec<&str> = system.read.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(marked, [&format!("{LABEL}#shared"), LABEL]);
 }
 
 /// Builds before 2026-12-24 filed every page and pick under a function or a compiler's label. A load drops those and

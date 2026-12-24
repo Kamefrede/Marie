@@ -9,6 +9,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
+use engine::Engine;
 use format::exec::Exec;
 use saves::slot::{Memory, Slot, THUMB_HEIGHT, THUMB_WIDTH, Thumbnail};
 use saves::system::Found;
@@ -20,8 +21,15 @@ use crate::engine_sweep::{Measure, start};
 const CAP_FRAMES: u64 = 60_000;
 /// The labels before the story's first are the system scenario's, which play nothing alone.
 const FIRST_STORY_LABEL: &str = "r_0_1_pro";
-/// A label read whole and one before it left unread, on two routes: one label crosses the `$L` labels a choice makes.
-const SKIPS: [(&str, &str); 2] = [("r_4_4_a", "r_1_1_c"), ("ma_11_11_d", "r_2_2_e")];
+/// A label read whole and one left unread, before it in the script but for the first, which opens with a film the skip ends
+/// only in read text.
+const SKIPS: [(&str, &str); 3] = [
+    ("r_0_1_pro", "r_1_1_c"),
+    ("r_4_4_a", "r_1_1_c"),
+    ("ma_11_11_d", "r_2_2_e"),
+];
+/// Frames a load gets to stand at its page.
+const LOAD_FRAMES: u64 = 600;
 const LABEL_RUNS: usize = 64;
 
 /// The script's own word on where it is: each label it enters with the messages it shows there, in order.
@@ -63,9 +71,12 @@ struct Tally {
     marks: usize,
     picks: usize,
     slots: usize,
+    loads: usize,
     /// Labels whose messages do not show in the order of their indices.
     unordered: BTreeSet<String>,
     faults: BTreeSet<String>,
+    /// Each choice, by its label and the message shown before it, with the places picks in it were filed at.
+    places: BTreeMap<(String, Option<u32>), BTreeSet<u32>>,
 }
 
 impl Tally {
@@ -75,8 +86,10 @@ impl Tally {
         self.marks += other.marks;
         self.picks += other.picks;
         self.slots += other.slots;
+        self.loads += other.loads;
         self.unordered.extend(other.unordered);
         self.faults.extend(other.faults);
+        self.places.extend(other.places);
     }
 }
 
@@ -88,61 +101,48 @@ fn store() -> Memory {
     }
 }
 
-/// One run of `label`: what it told, and each choice it met past `picks` with its enabled options.
-fn walk(
+/// Loads the slot `walk` saved last and saves it again: both name one label.
+fn check_load(
     exec: &Exec,
-    archives: &Archives,
+    engine: &mut Engine<'_>,
+    store: &mut Memory,
+    pictures: &mut Measure<'_>,
     label: &str,
-    picks: &[u32],
     tally: &mut Tally,
-) -> Result<Vec<Vec<u32>>, String> {
-    let mut engine = start(exec, archives, label, true)?;
-    let mut pictures = Measure::new(archives);
-    let mut store = store();
-    let mut told = Told::default();
-    let mut choices = Vec::new();
-    let mut picked_in = BTreeSet::new();
-    let mut saved = false;
-    while engine.frame < CAP_FRAMES && engine.end.is_none() && !told.crossed(label) {
-        let entered = told.entered(label);
-        let here = told.visits.last().map(|(name, _)| name.clone());
-        let choice = engine.choice().map(<[u32]>::to_vec);
-        if entered
-            && (!saved || choice.is_some())
-            && let Ok(save) = engine.save()
-            && !save.page.is_empty()
-        {
-            saved = true;
-            tally.slots += 1;
-            engine.save_slot(&mut store, Slot::save(1), String::new())?;
-            let (head, _) = saves::slot::load(&store, Slot::save(1))?;
-            let name = exec
-                .labels
-                .get(head.label as usize)
-                .map(|label| label.name.clone());
-            if name != here {
-                tally.faults.insert(format!(
-                    "{label}: a slot names {name:?}, the script {here:?}"
-                ));
-            }
+) -> Result<(), String> {
+    let (first, _) = saves::slot::load(store, Slot::save(1))?;
+    engine.skip.held = false;
+    engine.load_slot(store, Slot::save(1), pictures)?;
+    let from = engine.frame;
+    while engine.save().is_err() {
+        if engine.frame > from + LOAD_FRAMES {
+            return Err("a load never reached its page".into());
         }
-        if let Some(enabled) = choice {
-            let first = enabled.first().copied().unwrap_or(0);
-            let pick = picks.get(choices.len()).copied().unwrap_or(first);
-            choices.push(enabled);
-            picked_in.extend(here);
-            engine.answer(pick, &mut told)?;
-        }
-        engine.skip.held = saved;
-        if entered && !saved && engine.frame.is_multiple_of(4) {
-            engine.input(engine::Input::Confirm, &mut told)?;
-        }
-        engine.step(&mut told, &mut pictures)?;
-        engine.file_io(&mut store, &mut pictures);
-        engine.audio.clear();
-        engine.pages.clear();
+        engine.step(&mut Told::default(), pictures)?;
     }
-    tally.runs += 1;
+    engine.save_slot(store, Slot::save(2), String::new())?;
+    let (again, _) = saves::slot::load(store, Slot::save(2))?;
+    tally.loads += 1;
+    if again.label != first.label {
+        let name = |at: u32| exec.labels.get(at as usize).map(|label| &label.name);
+        tally.faults.insert(format!(
+            "{label}: a slot of {:?} names {:?} after its load",
+            name(first.label),
+            name(again.label)
+        ));
+    }
+    Ok(())
+}
+
+/// The system file after a run of `label`: every mark on a page shown under its name, every pick under its choice's label.
+fn check_system(
+    engine: &mut Engine<'_>,
+    store: &mut Memory,
+    told: &Told,
+    picked_at: Vec<(String, Option<u32>)>,
+    label: &str,
+    tally: &mut Tally,
+) -> Result<(), String> {
     let mut shown: BTreeMap<&str, BTreeSet<u32>> = BTreeMap::new();
     for (name, messages) in &told.visits {
         tally.messages += messages.len();
@@ -154,8 +154,8 @@ fn walk(
         }
         shown.entry(name).or_default().extend(messages);
     }
-    engine.store_system(&mut store)?;
-    let Found::Read(system) = saves::system::load(&mut store)? else {
+    engine.store_system(store)?;
+    let Found::Read(system) = saves::system::load(store)? else {
         return Err("no system file".into());
     };
     for (name, mark) in &system.read {
@@ -184,13 +184,85 @@ fn walk(
             .faults
             .insert(format!("{label}: shown to {last:?}, marked to {marked:?}"));
     }
-    for (name, _, _) in &system.picked {
+    if system.picked.len() != picked_at.len() {
+        tally.faults.insert(format!(
+            "{label}: {} picks kept of {}",
+            system.picked.len(),
+            picked_at.len()
+        ));
+    }
+    for ((name, offset, _), place) in system.picked.iter().zip(picked_at) {
         tally.picks += 1;
-        if !picked_in.contains(name) {
+        if *name != place.0 {
             tally.faults.insert(format!(
-                "{label}: a pick under {name}, chosen in {picked_in:?}"
+                "{label}: a pick under {name}, chosen in {}",
+                place.0
             ));
         }
+        tally.places.entry(place).or_default().insert(*offset);
+    }
+    Ok(())
+}
+
+/// One run of `label`: what it told, and each choice it met past `picks` with its enabled options.
+fn walk(
+    exec: &Exec,
+    archives: &Archives,
+    label: &str,
+    picks: &[u32],
+    tally: &mut Tally,
+) -> Result<Vec<Vec<u32>>, String> {
+    let mut engine = start(exec, archives, label, true)?;
+    let mut pictures = Measure::new(archives);
+    let mut store = store();
+    let mut told = Told::default();
+    let mut choices = Vec::new();
+    let mut picked_at = Vec::new();
+    let mut saved = false;
+    while engine.frame < CAP_FRAMES && engine.end.is_none() && !told.crossed(label) {
+        let entered = told.entered(label);
+        let here = told.visits.last().map(|(name, _)| name.clone());
+        let choice = engine.choice().map(<[u32]>::to_vec);
+        if entered
+            && (!saved || choice.is_some())
+            && let Ok(save) = engine.save()
+            && !save.page.is_empty()
+        {
+            saved = true;
+            tally.slots += 1;
+            engine.save_slot(&mut store, Slot::save(1), String::new())?;
+            let (head, _) = saves::slot::load(&store, Slot::save(1))?;
+            let name = exec
+                .labels
+                .get(head.label as usize)
+                .map(|label| label.name.clone());
+            if name != here {
+                tally.faults.insert(format!(
+                    "{label}: a slot names {name:?}, the script {here:?}"
+                ));
+            }
+        }
+        if let Some(enabled) = choice {
+            let first = enabled.first().copied().unwrap_or(0);
+            let pick = picks.get(choices.len()).copied().unwrap_or(first);
+            choices.push(enabled);
+            let last = told.visits.iter().rev().find_map(|(_, shown)| shown.last());
+            picked_at.push((here.unwrap_or_default(), last.copied()));
+            engine.answer(pick, &mut told)?;
+        }
+        engine.skip.held = saved;
+        if entered && !saved && engine.frame.is_multiple_of(4) {
+            engine.input(engine::Input::Confirm, &mut told)?;
+        }
+        engine.step(&mut told, &mut pictures)?;
+        engine.file_io(&mut store, &mut pictures);
+        engine.audio.clear();
+        engine.pages.clear();
+    }
+    tally.runs += 1;
+    check_system(&mut engine, &mut store, &told, picked_at, label, tally)?;
+    if saved {
+        check_load(exec, &mut engine, &mut store, &mut pictures, label, tally)?;
     }
     Ok(choices)
 }
@@ -337,14 +409,23 @@ pub fn run(data_dir: &Path, only: &[String], all_ages: bool) -> Result<(), Strin
             check_skip(&exec, &archives, read, unread, &mut all)?;
         }
     }
+    for ((label, message), places) in &all.places {
+        if places.len() > 1 {
+            all.faults.insert(format!(
+                "{label}: the choice after message {message:?} files its picks at {} places",
+                places.len()
+            ));
+        }
+    }
     println!(
-        "{} labels, {} runs, {} messages, {} marks, {} picks, {} slots; {} labels show messages out of order, {} faults",
+        "{} labels, {} runs, {} messages, {} marks, {} picks, {} slots, {} loads; {} labels show messages out of order, {} faults",
         labels.len(),
         all.runs,
         all.messages,
         all.marks,
         all.picks,
         all.slots,
+        all.loads,
         all.unordered.len(),
         all.faults.len()
     );

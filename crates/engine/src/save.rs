@@ -393,12 +393,12 @@ impl Engine<'_> {
         comment: String,
         save: &Save,
     ) -> Result<(), String> {
-        let story = self.label_at(self.story_ip(save.vm.call_ips()));
+        let place = self.label_at(self.story_ip(save.vm.call_ips()));
         let label = self
             .exec
             .labels
             .iter()
-            .position(|label| story.is_some_and(|story| std::ptr::eq(story, label)))
+            .position(|label| place.is_some_and(|place| std::ptr::eq(place, label)))
             .map_or(0, |index| u32::try_from(index).unwrap_or(u32::MAX));
         let head = Head {
             comment,
