@@ -363,13 +363,11 @@ pub enum Decoded<'a> {
 /// ends mid-page waits for the next one instead of failing.
 ///
 /// A Vorbis decoder holds about 1.6 MB of Huffman and VQ tables built from the file's setup header (symphonia 0.6.1
-/// `CodebookBuilder` tables, 4-8 bits per lookup). [`Self::restart`] keeps them for the next file, which reuses them
-/// when its setup header is byte-equal, as it is for files from one encoder setting.
+/// `CodebookBuilder` tables, 4-8 bits per lookup). [`Self::restart`] leaves them in [`SPARES`] for the next file of any
+/// stream, which reuses them when its setup header is byte-equal, as it is for files from one encoder setting.
 pub struct VorbisStream {
     feed: Arc<Mutex<Feed>>,
     decoder: Option<Decoder>,
-    /// The last file's Vorbis decoder and the setup header it was built from, kept by [`Self::restart`].
-    spare: Option<Spare>,
     converter: Converter,
     /// The file's format before rate conversion, from its first packet.
     source: Option<Pcm>,
@@ -379,9 +377,36 @@ pub struct VorbisStream {
     yielded: bool,
 }
 
+/// The Vorbis decoder of a file that ended and the setup header it was built from.
 struct Spare {
     setup: Box<[u8]>,
     vorbis: Box<dyn AudioDecoder>,
+}
+
+/// The decoders no stream is using, oldest first, shared by every stream: seven silent channels that each kept their own
+/// held 11 MiB of the Vita's heap.
+static SPARES: Mutex<Vec<Spare>> = Mutex::new(Vec::new());
+
+/// One for the music, one for the effects and one for the voices, whose files differ in encoder setting.
+const MOST_SPARES: usize = 3;
+
+fn spares() -> std::sync::MutexGuard<'static, Vec<Spare>> {
+    SPARES.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn keep_spare(spare: Spare) {
+    let mut spares = spares();
+    if spares.len() == MOST_SPARES {
+        spares.remove(0);
+    }
+    spares.push(spare);
+}
+
+/// The last decoder left that was built from `setup`.
+fn take_spare(setup: &[u8]) -> Option<Box<dyn AudioDecoder>> {
+    let mut spares = spares();
+    let found = spares.iter().rposition(|spare| *spare.setup == *setup)?;
+    Some(spares.remove(found).vorbis)
 }
 
 struct Decoder {
@@ -531,7 +556,6 @@ impl VorbisStream {
         Self {
             feed: Arc::default(),
             decoder: None,
-            spare: None,
             converter: Converter::new(output),
             source: None,
             flushed: false,
@@ -539,7 +563,7 @@ impl VorbisStream {
         }
     }
 
-    /// Readies the stream for a new file, keeping the decoder's tables for it.
+    /// Readies the stream for a new file, leaving the decoder's tables for whichever stream opens one next.
     pub fn restart(&mut self) {
         *self.lock() = Feed::default();
         self.source = None;
@@ -547,7 +571,7 @@ impl VorbisStream {
         self.yielded = false;
         self.converter.resampler.reset();
         if let Some(decoder) = self.decoder.take() {
-            self.spare = Some(Spare {
+            keep_spare(Spare {
                 setup: decoder.setup,
                 vorbis: decoder.vorbis,
             });
@@ -678,7 +702,7 @@ impl VorbisStream {
         Decoded::Packet(format, tail)
     }
 
-    fn open(&mut self) -> Result<Decoder, Error> {
+    fn open(&self) -> Result<Decoder, Error> {
         let source = MediaSourceStream::new(
             Box::new(FeedSource(Arc::clone(&self.feed))),
             MediaSourceStreamOptions::default(),
@@ -691,14 +715,12 @@ impl VorbisStream {
         )?;
         let (params, track_id) = vorbis_params(format.as_ref())?;
         let setup: Box<[u8]> = params.extra_data.clone().unwrap_or_default();
-        let vorbis = match self.spare.take() {
-            Some(mut spare) if spare.setup == setup => {
-                spare.vorbis.reset();
-                spare.vorbis
-            }
-            // A spare with another setup is dropped before the new tables are built, so two never coexist.
-            _ => symphonia::default::get_codecs()
-                .make_audio_decoder(params, &AudioDecoderOptions::default())?,
+        let vorbis = if let Some(mut spare) = take_spare(&setup) {
+            spare.reset();
+            spare
+        } else {
+            symphonia::default::get_codecs()
+                .make_audio_decoder(params, &AudioDecoderOptions::default())?
         };
         Ok(Decoder {
             format,
@@ -764,5 +786,37 @@ fn expand_to_rgba(rgba: &mut [u8], width: usize, height: usize, channels: usize,
         };
         let target = pixel / width * stride + pixel % width * 4;
         rgba[target..target + 4].copy_from_slice(&expanded);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn streams_that_ended_leave_their_decoders_to_the_next_ones() {
+        let file = include_bytes!("../tests/fixtures/tone.ogg");
+        let play = |stream: &mut VorbisStream| {
+            stream.push(file);
+            stream.finish();
+            let mut samples = Vec::new();
+            assert!(
+                stream
+                    .decode(|packet| samples.extend_from_slice(packet))
+                    .unwrap()
+            );
+            samples
+        };
+        let mut streams: Vec<_> = (0..5).map(|_| VorbisStream::new(44_100)).collect();
+        let first: Vec<_> = streams.iter_mut().map(play).collect();
+        for stream in &mut streams {
+            stream.restart();
+        }
+        assert_eq!(spares().len(), MOST_SPARES);
+
+        let again = play(&mut streams[0]);
+
+        assert_eq!(spares().len(), MOST_SPARES - 1);
+        assert!(first.iter().all(|samples| *samples == again));
     }
 }

@@ -22,7 +22,7 @@ mod thread;
 use core::ffi::c_int;
 use core::fmt;
 
-pub use alloc::{LoggingAlloc, heap_split, site};
+pub use alloc::{LoggingAlloc, heap_split, least_free_block, site};
 pub use audio_out::AudioOut;
 pub use audiodec::{AudioCodec, AudioDecoder};
 pub use clib::{decode_png, decode_webp, decode_webp_into};

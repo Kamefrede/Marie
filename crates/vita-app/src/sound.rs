@@ -257,7 +257,7 @@ fn log_grain(out: &mut impl Write, frame: u32, grain: &[i16]) -> io::Result<()> 
 }
 
 /// A file being read in chunks and decoded into its channel's ring a packet at a time. A channel's
-/// stream outlives its file: the next file on the channel restarts it and reuses its decoder's tables.
+/// stream outlives its file: the next file on the channel restarts it.
 struct Stream {
     /// The file's path.
     path: String,
@@ -303,7 +303,7 @@ struct Decoder {
     preview: Option<Arc<[u8]>>,
     feeder: Feeder,
     /// At most one per channel: a new file on a channel replaces the one playing there. The two music streams
-    /// trade channels when a track is set aside, so its fade decodes on and the new track reuses the other's tables.
+    /// trade channels when a track is set aside, so its fade decodes on.
     streams: Vec<Stream>,
     /// Grains the mixer has output, so the log can say which grain a file opened at.
     grains_out: Arc<AtomicU32>,
@@ -595,7 +595,7 @@ impl Decoder {
     }
 
     /// Follows the mixer's swap of `current` with its fading lane: the streams trade channels, so the set-aside
-    /// file decodes on under the fade and the new file reuses the other stream's tables.
+    /// file decodes on under the fade.
     fn swap_streams(&mut self, current: Channel) {
         let fading = match current {
             Channel::Bgm => Channel::FadingBgm,
@@ -628,6 +628,9 @@ impl Decoder {
         } else {
             self.feeder.fade_out(channel, frames);
             stream.playing = !self.feeder.closed(channel);
+        }
+        if !stream.playing {
+            stream.track.close();
         }
     }
 }

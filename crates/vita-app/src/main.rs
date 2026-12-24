@@ -138,6 +138,8 @@ mod vita {
     /// The DZI grid's cell pitch in texels.
     const DZI_PITCH: u32 = 256;
     const CHUNK: u32 = 256 * 1024;
+    /// The chunks the I/O thread reads ahead of the decode worker, which may be waiting for texture memory.
+    const CHUNKS_AHEAD: usize = 2;
     /// Hardware showed a movie's first frame 486-613 ms after the open (art-bench session 3).
     const FIRST_FRAME_US: u64 = 2_000_000;
     /// Bytes of a movie read first for its box headers. A faststart MP4 puts `moov` first; a longer one is read on to
@@ -1927,30 +1929,28 @@ mod vita {
         fn receive(&self, path: &str, size: u32, tag: u32) -> Result<Inflated, String> {
             let size = usize::try_from(size).map_err(|error| error.to_string())?;
             let mut load = PackLoad::new(size);
-            let mut file = Vec::with_capacity(size);
-            let mut memory = None;
+            let mut head = Vec::new();
+            let mut memory: Option<TextureMemory> = None;
             loop {
                 let chunk = next_chunk(&self.chunks, tag)
                     .map_err(|_| "the I/O thread stopped".to_owned())?;
-                let bytes = chunk.bytes.map_err(|error| format!("{path}: {error}"))?;
-                file.extend_from_slice(&bytes);
-                if memory.is_none()
-                    && let Ok(header) = format::pack::Pack::parse(&file, size)
-                {
-                    let bytes: usize = header
-                        .tiles
-                        .iter()
-                        .map(|tile| tile.texture_len().next_multiple_of(16))
-                        .sum();
-                    memory = Some(
-                        self.memory(bytes.max(16))
-                            .map_err(|error| error.to_string())?,
-                    );
+                let mut bytes = chunk.bytes.map_err(|error| format!("{path}: {error}"))?;
+                if memory.is_none() {
+                    head.append(&mut bytes);
+                    if let Ok(header) = format::pack::Pack::parse(&head, size) {
+                        let texels: usize = header
+                            .tiles
+                            .iter()
+                            .map(|tile| tile.texture_len().next_multiple_of(16))
+                            .sum();
+                        let room = self.memory(texels.max(16));
+                        memory = Some(room.map_err(|error| error.to_string())?);
+                        bytes = std::mem::take(&mut head);
+                    }
                 }
                 if let Some(memory) = memory.as_mut() {
-                    load.push(&file, memory.bytes())
+                    load.push(&bytes, memory.bytes())
                         .map_err(|error| format!("{path}: {error}"))?;
-                    file.clear();
                 }
                 if chunk.last {
                     break;
@@ -2621,7 +2621,7 @@ mod vita {
             .map_err(|error| error.to_string())?;
         let queue = Arc::new(Queue::new(CHUNK));
         let packs = Packs(Arc::new(Mutex::new(Vec::new())));
-        let (chunk_sender, chunks) = mpsc::channel();
+        let (chunk_sender, chunks) = mpsc::sync_channel(CHUNKS_AHEAD);
         {
             let queue = Arc::clone(&queue);
             let packs = Plain(packs.clone());
@@ -2772,7 +2772,7 @@ mod vita {
 
     /// Frames between two rows of `memory.csv`.
     const MEMORY_EVERY: u64 = 100;
-    const MEMORY_HEADER: &str = "frame,user,cdram,phycont,heap_arena,heap_used,rust_small,rust_large,large_count,slots,text_slots,text_bytes,loading,small_1k,small_16k,small_64k,small_256k,tex_main,tex_cdram,tex_blocks,tex_main_peak,tex_cdram_peak,tex_blocks_peak,tex_main_refused,tex_waits,tex_failed";
+    const MEMORY_HEADER: &str = "frame,user,cdram,phycont,heap_arena,heap_used,rust_small,rust_large,large_count,slots,text_slots,text_bytes,loading,small_1k,small_16k,small_64k,small_256k,tex_main,tex_cdram,tex_blocks,tex_main_peak,tex_cdram_peak,tex_blocks_peak,tex_main_refused,tex_waits,tex_failed,heap_free_block_low";
 
     fn write_memory(
         out: &mut impl std::io::Write,
@@ -2785,7 +2785,7 @@ mod vita {
         let (slots, text_slots, text_bytes, loading) =
             loader.map_or((0, 0, 0, 0), Loader::slot_stats);
         let row = format!(
-            "{frame},{},{},{},{},{},{},{large},{large_count},{slots},{text_slots},{text_bytes},{loading},{},{},{},{},{},{},{},{},{},{}",
+            "{frame},{},{},{},{},{},{},{large},{large_count},{slots},{text_slots},{text_bytes},{loading},{},{},{},{},{},{},{},{},{},{},{}",
             free.user,
             free.cdram,
             free.phycont,
@@ -2802,6 +2802,7 @@ mod vita {
             textures.main_refused,
             textures.waits,
             textures.failed,
+            platform_vita::least_free_block(),
         );
         log(&format!("marie: memory {row}"));
         // Flushed per row: a run stopped from outside still leaves every row written so far.

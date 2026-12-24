@@ -24,7 +24,11 @@ pub struct Placed {
 
 /// A pack being read: feed it the file's bytes in order with [`PackLoad::push`].
 pub struct PackLoad {
-    file: Vec<u8>,
+    /// The bytes that have arrived and that no tile has used yet: a whole pack is up to 2.2 MiB, and the Vita's heap is
+    /// small.
+    waiting: Vec<u8>,
+    /// Where in the file `waiting` starts.
+    waiting_from: usize,
     len: usize,
     pack: Option<Pack>,
     placed: Vec<Placed>,
@@ -36,9 +40,10 @@ pub struct PackLoad {
 impl PackLoad {
     /// A load of a pack file `len` bytes long.
     #[must_use]
-    pub fn new(len: usize) -> Self {
+    pub const fn new(len: usize) -> Self {
         Self {
-            file: Vec::with_capacity(len),
+            waiting: Vec::new(),
+            waiting_from: 0,
             len,
             pack: None,
             placed: Vec::new(),
@@ -67,14 +72,15 @@ impl PackLoad {
     }
 
     fn inflate(&mut self, chunk: &[u8], memory: &mut [u8], staged: bool) -> Result<usize, String> {
-        if self.file.len() + chunk.len() > self.len {
+        let arrived = self.waiting_from + self.waiting.len() + chunk.len();
+        if arrived > self.len {
             return Err("pack bytes past the file's length".to_owned());
         }
-        self.file.extend_from_slice(chunk);
+        self.waiting.extend_from_slice(chunk);
         if self.pack.is_none() {
-            match Pack::parse(&self.file, self.len) {
+            match Pack::parse(&self.waiting, self.len) {
                 Ok(pack) => self.pack = Some(pack),
-                Err(format::pack::Error::Truncated) if self.file.len() < self.len => return Ok(0),
+                Err(format::pack::Error::Truncated) if arrived < self.len => return Ok(0),
                 Err(error) => return Err(error.to_string()),
             }
         }
@@ -83,8 +89,13 @@ impl PackLoad {
         };
         let before = self.placed.len();
         for &tile in &pack.tiles[before..] {
-            let start = tile.offset as usize;
-            let Some(block) = self.file.get(start..start + tile.compressed_len as usize) else {
+            let start = (tile.offset as usize)
+                .checked_sub(self.waiting_from)
+                .ok_or("the pack's tiles are out of order")?;
+            let Some(block) = self
+                .waiting
+                .get(start..start + tile.compressed_len as usize)
+            else {
                 break;
             };
             let offset = self.memory_used.next_multiple_of(TEXTURE_ALIGN);
@@ -114,6 +125,13 @@ impl PackLoad {
             self.memory_used = offset + inflated;
             self.placed.push(Placed { offset, tile });
         }
+        let used = pack
+            .tiles
+            .get(self.placed.len())
+            .map_or(arrived, |next| next.offset as usize)
+            .clamp(self.waiting_from, arrived);
+        self.waiting.drain(..used - self.waiting_from);
+        self.waiting_from = used;
         Ok(self.placed.len() - before)
     }
 
@@ -216,6 +234,20 @@ mod tests {
             assert_eq!(&memory[16..64], textures[1].as_slice());
             assert_eq!(load.pack().unwrap().grid, [0, 1, EMPTY, 0]);
         }
+    }
+
+    #[test]
+    fn a_load_keeps_only_the_bytes_no_tile_has_used() {
+        let (file, _) = sample();
+        let second = Pack::header_len(2, 2, 2)
+            + lz4_flex::block::compress(&(1..=16).collect::<Vec<u8>>()).len();
+        let mut memory = vec![0; 256];
+        let mut load = PackLoad::new(file.len());
+        load.push(&file[..=second], &mut memory).unwrap();
+        assert_eq!(load.waiting, file[second..=second]);
+        load.push(&file[second + 1..], &mut memory).unwrap();
+        assert!(load.done());
+        assert_eq!(load.waiting, []);
     }
 
     #[test]

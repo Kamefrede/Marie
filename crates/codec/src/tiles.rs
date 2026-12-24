@@ -268,6 +268,8 @@ impl ExactCut {
         mut cell: impl FnMut(usize) -> Result<Option<Level>, String>,
         mut put: impl FnMut(usize, &[u8]) -> Result<(), String>,
     ) -> Result<(), String> {
+        // One buffer for every tile: a new one each, on three threads at once, left the Vita's heap in pieces.
+        let mut tile = Vec::new();
         while let Some((origin, at)) = next(&self.left)? {
             let mut cells = vec![None; self.cells.len()];
             for n in needs(origin, self.size, self.cols) {
@@ -282,7 +284,7 @@ impl ExactCut {
                 }
                 cells[n].clone_from(&held.level);
             }
-            let tile = cut_exact(&cells, self.cols, self.size, origin);
+            cut_exact(&cells, self.cols, self.size, origin, &mut tile);
             drop(cells);
             put(at, &tile)?;
             for n in needs(origin, self.size, self.cols) {
@@ -345,13 +347,14 @@ fn needs(origin: (u32, u32), size: [u32; 2], cols: u32) -> impl Iterator<Item = 
     })
 }
 
-/// The tile at `origin` cut from `cells`: both levels as swizzled A8B8G8R8.
+/// Cuts the tile at `origin` from `cells` into `tile`, replacing its contents: both levels as swizzled A8B8G8R8.
 fn cut_exact(
     cells: &[Option<Arc<Level>>],
     cols: u32,
     picture: [u32; 2],
     (x, y): (u32, u32),
-) -> Vec<u8> {
+    tile: &mut Vec<u8>,
+) {
     let texel = |x: i64, y: i64| source_texel(cells, cols, picture, x, y);
     let boxed = picture.map(|side| i64::from((side / 2).max(1)));
     let box_texel = |x: i64, y: i64| -> [u8; 4] {
@@ -373,16 +376,12 @@ fn cut_exact(
     let size = level0_size((x, y), picture);
     let origin = [x, y].map(|at| i64::from(at) - i64::from(BORDER));
     let half = size.map(|side| side / 2);
-    let level0 = sampled(size, origin, texel);
-    let level1 = sampled(half, origin.map(|at| at / 2), box_texel);
-    let mut tile = swizzle_blocks(&level0, 4, size[0] as usize, size[1] as usize);
-    tile.extend(swizzle_blocks(
-        &level1,
-        4,
-        half[0] as usize,
-        half[1] as usize,
-    ));
-    tile
+    let level0_bytes = size[0] as usize * size[1] as usize * 4;
+    tile.clear();
+    tile.resize(level0_bytes + level0_bytes / 4, 0);
+    let (level0, level1) = tile.split_at_mut(level0_bytes);
+    sample_swizzled(level0, size, origin, texel);
+    sample_swizzled(level1, half, origin.map(|at| at / 2), box_texel);
 }
 
 /// Picture texel (`x`, `y`) from its decoded source `cells`, each coordinate clamped into the `size` picture.
@@ -411,18 +410,20 @@ fn source_texel(
     ]
 }
 
-/// The `size` texels `sample` gives from `origin`, rows packed.
-fn sampled(size: [u32; 2], origin: [i64; 2], sample: impl Fn(i64, i64) -> [u8; 4]) -> Vec<u8> {
-    let mut rgba = Vec::with_capacity(size[0] as usize * size[1] as usize * 4);
-    for row in 0..size[1] {
-        for column in 0..size[0] {
-            rgba.extend(sample(
-                origin[0] + i64::from(column),
-                origin[1] + i64::from(row),
-            ));
+/// Writes the `size` texels `sample` gives from `origin` into `level`, swizzled. Both sides are powers of two.
+fn sample_swizzled(
+    level: &mut [u8],
+    size: [u32; 2],
+    origin: [i64; 2],
+    sample: impl Fn(i64, i64) -> [u8; 4],
+) {
+    let texels = level.as_chunks_mut::<4>().0;
+    let [columns, rows] = size.map(|side| side as usize);
+    for (row, y) in (0..rows).zip(origin[1]..) {
+        for (column, x) in (0..columns).zip(origin[0]..) {
+            texels[swizzled_index(column, row, columns, rows)] = sample(x, y);
         }
     }
-    rgba
 }
 
 /// Lays out `columns` x `rows` blocks (or RGBA8 texels) of `block_bytes`, rows packed, swizzled as GXM reads them.

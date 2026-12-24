@@ -9,6 +9,8 @@ use std::sync::atomic::{AtomicI32, AtomicPtr, AtomicUsize, Ordering};
 
 use vitasdk_sys::{sceClibPrintf, sceKernelGetThreadId};
 
+use crate::memory::largest_free_block;
+
 pub struct LoggingAlloc;
 
 /// Allocations of at least this many bytes count as large: decoded pictures, rings, whole files. newlib's `mallinfo`
@@ -24,6 +26,13 @@ const CLASSES: [usize; 3] = [1 << 10, 16 << 10, 64 << 10];
 static SMALL_BYTES: [AtomicUsize; 4] = [const { AtomicUsize::new(0) }; 4];
 static LARGE_BYTES: AtomicUsize = AtomicUsize::new(0);
 static LARGE_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+/// The least [`largest_free_block`] was after an allocation of [`LARGE`] bytes or more.
+static LEAST_FREE_BLOCK: AtomicUsize = AtomicUsize::new(usize::MAX);
+
+pub fn least_free_block() -> usize {
+    LEAST_FREE_BLOCK.load(Ordering::Relaxed)
+}
 
 /// Live bytes in small allocations by class ([`CLASSES`]), in large ones, and the number of large ones.
 pub fn heap_split() -> ([usize; 4], usize, usize) {
@@ -103,6 +112,9 @@ fn report(ptr: *mut u8, layout: Layout) -> *mut u8 {
         }
     } else {
         count(layout.size(), true);
+        if layout.size() >= LARGE {
+            LEAST_FREE_BLOCK.fetch_min(largest_free_block(), Ordering::Relaxed);
+        }
         if layout.size() >= LOGGED {
             let (_, large, large_count) = heap_split();
             let site = current_site();

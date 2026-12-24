@@ -7,7 +7,8 @@ use codec::{Decoded, VorbisStream};
 
 use crate::{Channel, Feeder};
 
-/// A file decoded into its channel's ring, its bytes handed to the decoder a chunk at a time.
+/// A file decoded into its channel's ring, its bytes handed to the decoder a chunk at a time. At its end the decoder's
+/// tables go to whichever file opens next.
 pub struct Streamed {
     pub channel: Channel,
     /// Back to the first packet at the end: music always, an effect when the script asks.
@@ -45,12 +46,17 @@ impl Streamed {
         }
     }
 
-    /// Plays a `size`-byte file from its start, the decoder's setup kept for reuse.
+    /// Plays a `size`-byte file from its start.
     pub fn restart(&mut self, size: u64, looping: bool) {
         self.stream.restart();
         self.size = size;
         self.read = 0;
         self.looping = looping;
+    }
+
+    /// Leaves the decoder's tables to the next file any channel opens. The file plays no further.
+    pub fn close(&mut self) {
+        self.stream.restart();
     }
 
     /// Decodes until `target` frames are queued, the ring has no room for a packet, or the file ends. Whenever the
@@ -81,6 +87,7 @@ impl Streamed {
                         .push(self.channel, format, samples)
                         .map_err(|error| error.to_string())?;
                     if feeder.closed(self.channel) {
+                        self.close();
                         return Ok(Fed::Ended);
                     }
                 }
@@ -92,6 +99,7 @@ impl Streamed {
                         continue;
                     }
                     feeder.end(self.channel);
+                    self.close();
                     return Ok(if self.looping {
                         Fed::Hollow
                     } else {

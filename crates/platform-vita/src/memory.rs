@@ -21,6 +21,58 @@ unsafe extern "C" {
     pub fn memalign(alignment: usize, size: usize) -> *mut c_void;
     pub fn free(pointer: *mut c_void);
     fn mallinfo() -> Mallinfo;
+    /// What [`mallinfo`] fills. malloc itself keeps `arena` up to date in it.
+    static __malloc_current_mallinfo: Mallinfo;
+    fn __malloc_lock(reent: *mut c_void);
+    fn __malloc_unlock(reent: *mut c_void);
+    /// newlib's malloc bins (`mallocr.c`): two words, then a list head of two links for each bin. Bin 0's first link is
+    /// the top chunk, which grows into the rest of the heap block.
+    #[link_name = "__malloc_av_"]
+    static mut MALLOC_BINS: [*mut Chunk; 2 + 2 * BINS];
+}
+
+/// newlib's `struct malloc_chunk`.
+#[repr(C)]
+struct Chunk {
+    _previous_size: usize,
+    size: usize,
+    next: *mut Self,
+    _previous: *mut Self,
+}
+
+const BINS: usize = 128;
+
+impl Chunk {
+    /// The size's two low bits are flags.
+    const SIZE: usize = !3;
+}
+
+/// The largest block malloc can give now: its largest free chunk, or its top chunk with the part of the heap block it has
+/// not taken yet.
+pub fn largest_free_block() -> usize {
+    // SAFETY: the bins are read under malloc's own lock, a recursive mutex that ignores its argument. A list head is
+    // laid out so that a chunk two words before it has the head's links as its own.
+    unsafe {
+        __malloc_lock(core::ptr::null_mut());
+        let bins = (&raw mut MALLOC_BINS).cast::<*mut Chunk>();
+        let rest = HEAP_BYTES.saturating_sub(__malloc_current_mallinfo.arena);
+        let top = ((**bins.add(2)).size & Chunk::SIZE) + rest;
+        // The bins ascend by size, but for bin 1, the last split's remainder.
+        let largest = |bin: usize| {
+            let head = bins.add(2 * bin).cast::<Chunk>();
+            let mut chunk = (*head).next;
+            let mut largest = 0;
+            while chunk != head {
+                largest = largest.max((*chunk).size & Chunk::SIZE);
+                chunk = (*chunk).next;
+            }
+            largest
+        };
+        let free = (2..BINS).rev().map(largest).find(|&size| size > 0);
+        let block = top.max(largest(1)).max(free.unwrap_or(0));
+        __malloc_unlock(core::ptr::null_mut());
+        block
+    }
 }
 
 /// newlib's `struct mallinfo` (`malloc.h`).
@@ -58,7 +110,9 @@ pub struct Free {
 /// [`free_memory`], which every app calls, so the linker keeps it.
 #[unsafe(no_mangle)]
 #[used]
-static _newlib_heap_size_user: u32 = 80 << 20;
+static _newlib_heap_size_user: usize = HEAP_BYTES;
+
+const HEAP_BYTES: usize = 80 << 20;
 
 /// The free memory of every pool, from `sceKernelGetFreeMemorySize` and newlib's `mallinfo`.
 ///

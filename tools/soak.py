@@ -41,6 +41,7 @@ HANG_S = 30
 STILL_S = 150  # The longest films last under this.
 MOST_BYTES = 2_700_000_000
 LEAST_FREE = 3_000_000_000
+MOST_HEAP = 70 << 20  # Of the 80 MiB block newlib's heap has (`_newlib_heap_size_user`).
 LOCK = threading.Lock()
 # The menu bar's buttons at 960x544.
 MENU = {"load": (212, 36), "qsave": (281, 36), "qload": (358, 36), "backlog": (634, 36), "config": (727, 36)}
@@ -309,6 +310,9 @@ def measure(root, bench):
     found["worst"] = f"{worst[0] // 1000}ms@{worst[1]}:{worst[2]}" if worst[0] else "-"
     mib = lambda count: f"{count / 2**20:.1f}"
     found["heap"] = mib(peak("heap_arena"))
+    # The largest block the heap could still give, at its least; a package from before heap-1 has no such column.
+    free_blocks = [int(row["heap_free_block_low"]) for row in memory if "heap_free_block_low" in row]
+    found["free_block"] = mib(min(free_blocks)) if free_blocks else "-"
     found["textures"] = mib(peak("tex_main_peak") + peak("tex_cdram_peak"))
     # A texture the GPU could still read: the renderer waits it out, but our count of finished frames was wrong.
     if "freed while drawn" in whole:
@@ -321,6 +325,8 @@ def measure(root, bench):
         faults.append("inexact")
     if peak("tex_failed"):
         faults.append("refused")
+    if peak("heap_arena") > MOST_HEAP:
+        faults.append("heap")
     return found, faults, lines
 
 

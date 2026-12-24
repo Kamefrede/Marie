@@ -20,9 +20,35 @@ pub fn blur(rgba: &mut [u8], width: usize, n: f32) {
         rgba.len()
     );
     let weights = weights(n);
-    let mut scratch = vec![0; rgba.len()];
-    pass(rgba, &mut scratch, width, &weights, 4);
-    pass(&scratch, rgba, width, &weights, width * 4);
+    let half = weights.len() / 2;
+    let row_bytes = width * 4;
+    let rows = rgba.len() / row_bytes;
+    // A picture takes up to 8 MiB, too much of the Vita's heap to hold twice: of the horizontal pass only the rows the
+    // vertical one still reads are kept, row `y` in slot `y % kept`. The vertical pass writes a row once the
+    // horizontal one has read it.
+    let kept = weights.len().min(rows);
+    let mut across = vec![0; kept * row_bytes];
+    let mut passed = 0;
+    for y in 0..rows {
+        while passed < rows.min(y + half + 1) {
+            let row = rgba[passed * row_bytes..][..row_bytes].as_chunks::<4>().0;
+            let slot = &mut across[passed % kept * row_bytes..][..row_bytes];
+            for (x, out) in slot.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                *out = average(&weights, x, width, |x| row[x]).unwrap_or_default();
+            }
+            passed += 1;
+        }
+        let row = &mut rgba[y * row_bytes..][..row_bytes];
+        for (x, out) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let texel = |y: usize| {
+                let at = y % kept * row_bytes + x * 4;
+                [across[at], across[at + 1], across[at + 2], across[at + 3]]
+            };
+            if let Some(blurred) = average(&weights, y, rows, texel) {
+                *out = blurred;
+            }
+        }
+    }
 }
 
 fn weights(n: f32) -> Vec<u32> {
@@ -48,51 +74,36 @@ fn weights(n: f32) -> Vec<u32> {
         .collect()
 }
 
-/// One pass over `source` into `target`, the taps `step` bytes apart: 4 along a row, a row's bytes down a column.
-fn pass(source: &[u8], target: &mut [u8], width: usize, weights: &[u32], step: usize) {
+/// The `weights` average of the texels around `at` on a line of `len`; `None` when no texel in the window has alpha.
+fn average(
+    weights: &[u32],
+    at: usize,
+    len: usize,
+    texel: impl Fn(usize) -> [u8; 4],
+) -> Option<[u8; 4]> {
     let half = weights.len() / 2;
-    let row_bytes = width * 4;
-    for (texel, out) in target.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-        let at = texel * 4;
-        let (line_start, line_end) = if step == 4 {
-            let row = at / row_bytes * row_bytes;
-            (row, row + row_bytes)
-        } else {
-            (0, source.len())
-        };
-        let mut alpha = 0;
-        let mut alpha_weights = 0;
-        let mut colour = [0; 3];
-        let mut colour_weights = 0;
-        for (tap, &weight) in weights.iter().enumerate() {
-            let Some(from) = (at + tap * step).checked_sub(half * step) else {
-                continue;
-            };
-            if from < line_start || from >= line_end {
-                continue;
+    let mut alpha = 0;
+    let mut alpha_weights = 0;
+    let mut colour = [0; 3];
+    let mut colour_weights = 0;
+    for from in at.saturating_sub(half)..len.min(at + half + 1) {
+        let weight = weights[from + half - at];
+        let [red, green, blue, tap_alpha] = texel(from).map(u32::from);
+        alpha += weight * tap_alpha;
+        alpha_weights += weight;
+        if tap_alpha > 0 {
+            for (sum, value) in colour.iter_mut().zip([red, green, blue]) {
+                *sum += weight * value;
             }
-            let [red, green, blue, tap_alpha] =
-                [0, 1, 2, 3].map(|byte| u32::from(source[from + byte]));
-            alpha += weight * tap_alpha;
-            alpha_weights += weight;
-            if tap_alpha > 0 {
-                for (sum, value) in colour.iter_mut().zip([red, green, blue]) {
-                    *sum += weight * value;
-                }
-                colour_weights += weight;
-            }
+            colour_weights += weight;
         }
-        if colour_weights == 0 {
-            continue;
-        }
-        let byte = |sum: u32, weights: u32| u8::try_from(sum / weights).unwrap_or(u8::MAX);
-        out.copy_from_slice(&[
-            byte(colour[0], colour_weights),
-            byte(colour[1], colour_weights),
-            byte(colour[2], colour_weights),
-            byte(alpha, alpha_weights),
-        ]);
     }
+    if colour_weights == 0 {
+        return None;
+    }
+    let byte = |sum: u32, weights: u32| u8::try_from(sum / weights).unwrap_or(u8::MAX);
+    let [red, green, blue] = colour.map(|sum| byte(sum, colour_weights));
+    Some([red, green, blue, byte(alpha, alpha_weights)])
 }
 
 #[cfg(test)]
@@ -224,5 +235,46 @@ mod tests {
         let mut rgba = vec![9, 8, 7, 0, 9, 8, 7, 0];
         blur(&mut rgba, 2, 1.0);
         assert_eq!(rgba, [9, 8, 7, 0, 9, 8, 7, 0]);
+    }
+
+    /// The same two passes, each over a whole picture.
+    fn blur_whole(rgba: &mut [u8], width: usize, n: f32) {
+        let weights = weights(n);
+        let rows = rgba.len() / width / 4;
+        let texel = |picture: &[u8], x: usize, y: usize| {
+            let at = (y * width + x) * 4;
+            [0, 1, 2, 3].map(|byte| picture[at + byte])
+        };
+        let places = || (0..rows).flat_map(|y| (0..width).map(move |x| (x, y)));
+        let across: Vec<u8> = places()
+            .flat_map(|(x, y)| {
+                average(&weights, x, width, |x| texel(rgba, x, y)).unwrap_or_default()
+            })
+            .collect();
+        for ((x, y), out) in places().zip(rgba.as_chunks_mut::<4>().0) {
+            *out = average(&weights, y, rows, |y| texel(&across, x, y)).unwrap_or(*out);
+        }
+    }
+
+    #[test]
+    fn a_picture_taller_than_the_window_blurs_as_two_whole_passes_do() {
+        // Rows 20 to 39 have no alpha, so texels deep inside keep their bytes.
+        let picture: Vec<u8> = (0..60_u32 * 9)
+            .flat_map(|n| {
+                let alpha = if (20..40).contains(&(n / 9)) {
+                    0
+                } else {
+                    n * 53 % 256
+                };
+                [n * 41 % 256, n * 59 % 256, n * 97 % 256, alpha]
+            })
+            .map(|byte| u8::try_from(byte).unwrap_or(u8::MAX))
+            .collect();
+        for n in [0.0, 1.0, 3.0, 8.0] {
+            let (mut found, mut expected) = (picture.clone(), picture.clone());
+            blur(&mut found, 9, n);
+            blur_whole(&mut expected, 9, n);
+            assert!(found == expected, "blur {n}");
+        }
     }
 }
