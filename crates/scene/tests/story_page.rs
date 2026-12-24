@@ -248,14 +248,17 @@ fn a_page_shown_unprepared_still_shows_whole() {
 fn the_backlog_stacks_its_entries_by_their_lines() {
     let exec = exec(&["one", "two"]);
     let mut text = story();
-    let entry = |message, name: Option<&str>| Logged {
-        messages: vec![message],
-        name: name.map(str::to_owned),
+    let entry = |message, name| Logged {
+        messages: message,
+        name,
         flags: 0,
     };
     let laid = text
         .0
-        .open_log(&exec, [entry(0, Some(NAME)), entry(1, None)].into_iter())
+        .open_log(
+            &exec,
+            [entry(&[0], Some(NAME)), entry(&[1], None)].into_iter(),
+        )
         .unwrap();
     assert_eq!(laid.heights.len(), 2);
 

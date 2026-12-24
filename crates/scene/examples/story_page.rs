@@ -155,11 +155,11 @@ impl Studio<'_> {
         letters: std::ops::Range<usize>,
     ) -> Result<(), String> {
         let shown = Shown {
-            messages: vec![message],
+            messages: message,
             column,
             style: Style::new(None),
             align: Align::TOP,
-            name: name.map(str::to_owned),
+            name,
         };
         self.story.show(&self.exec, &shown, letters)?;
         self.draw(file, Text::Page)
@@ -236,11 +236,12 @@ fn main() -> Result<(), String> {
     studio.page("open-face-off", 0, SHORT, None, all)?;
     studio.story.open_face = true;
 
-    let entries = [(4, Some("Anna")), (5, Some("Old Marten"))].map(|(message, name)| Logged {
-        messages: vec![message],
-        name: name.map(str::to_owned),
-        flags: 0,
-    });
+    let entries =
+        [(&[4], Some("Anna")), (&[5], Some("Old Marten"))].map(|(message, name)| Logged {
+            messages: vec![message],
+            name: name.map(str::to_owned),
+            flags: 0,
+        });
     studio.story.open_log(&studio.exec, entries.into_iter())?;
     studio.draw(
         "backlog",

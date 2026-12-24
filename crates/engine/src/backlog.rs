@@ -7,10 +7,10 @@ pub use saves::{LOG_CAP as CAP, LogEntry as Entry};
 
 /// `entry` as [`scene::page::Story`] lays it out.
 #[must_use]
-pub fn logged(entry: &Entry) -> scene::page::Logged {
+pub fn logged(entry: &Entry) -> scene::page::Logged<'_> {
     scene::page::Logged {
-        messages: entry.messages.clone(),
-        name: entry.speaker.clone(),
+        messages: &entry.messages,
+        name: entry.speaker.as_deref(),
         flags: entry.flags,
     }
 }
@@ -24,7 +24,7 @@ pub struct Backlog {
 
 impl Backlog {
     /// The entries, oldest first.
-    pub fn entries(&self) -> impl ExactSizeIterator<Item = &Entry> {
+    pub fn entries(&self) -> impl ExactSizeIterator<Item = &Entry> + Clone {
         self.entries.iter()
     }
 

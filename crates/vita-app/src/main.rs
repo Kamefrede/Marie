@@ -77,7 +77,9 @@ mod vita {
     use res::pack::{PackLoad, Plain};
     use res::picture::{self, Kind};
     use res::{Chunk, Queue, Source as _, Storage, Vfs, next_chunk};
-    use scene::text::{Backlog, BacklogText, FONT, GLYPHS_AHEAD, Labels, Picture, Window};
+    use scene::page::{BAKES_AHEAD, Story};
+    use scene::story::Fonts;
+    use scene::text::{FONT, Labels};
     use scene::{Content, Layer, Tile, Tween};
     use trace::Writer;
 
@@ -2986,18 +2988,19 @@ mod vita {
         Ok(player.script.is_empty() || play)
     }
 
-    /// The message window and the open choice's option texts.
+    /// The story text and the screens' labels.
     struct Text {
-        window: Window,
+        story: Story,
         labels: Labels,
-        font: Arc<[u8]>,
-        pictures: Arc<[Option<Picture>]>,
-        /// Made when the backlog first opens and kept: 1 MiB the renderer has no call to free.
-        backlog: Option<Backlog>,
     }
 
     impl Text {
-        fn new(vfs: &Vfs<Archives>, renderer: &mut Renderer) -> Result<Self, String> {
+        /// Gives `engine` the fonts it splits pages with.
+        fn new(
+            vfs: &Vfs<Archives>,
+            engine: &mut Engine<'_>,
+            renderer: &mut Renderer,
+        ) -> Result<Self, String> {
             let font: Arc<[u8]> = read(vfs, FONT)?.into();
             // The pictures message text draws inline, loaded once as the PC loads them at start.
             let pictures = scene::text::pictures(|path| {
@@ -3006,81 +3009,58 @@ mod vita {
                 let image = codec::decode_png(&file, &mut rgba).ok()?;
                 Some(scene::text::picture(image.width, image.height, &rgba))
             });
-            let mut window = Window::new(Arc::clone(&font), [0.0, scene::AREA_TOP], renderer)?;
-            window.set_pictures(Arc::clone(&pictures));
+            engine.run.fonts = Some(
+                Fonts::new(Arc::clone(&font), Arc::clone(&pictures))
+                    .map_err(|error| format!("{FONT}: {error}"))?,
+            );
             Ok(Self {
-                window,
-                labels: Labels::new(Arc::clone(&font), renderer)?,
-                font,
-                pictures,
-                backlog: None,
+                story: Story::new(Arc::clone(&font), pictures, renderer)?,
+                labels: Labels::new(font, renderer)?,
             })
         }
 
         /// Lays the backlog's entries out when the engine opens it, and hands their heights back before the step.
-        fn open_backlog(
-            &mut self,
-            exec: &Exec,
-            engine: &mut Engine<'_>,
-            renderer: &mut Renderer,
-        ) -> Result<(), String> {
+        fn open_backlog(&mut self, exec: &Exec, engine: &mut Engine<'_>) -> Result<(), String> {
             let Some(entries) = engine.backlog_wanted() else {
                 return Ok(());
             };
-            let texts = entries
-                .map(|entry| {
-                    BacklogText::page(exec, &entry.messages, entry.speaker.as_deref(), entry.flags)
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            let backlog = match &mut self.backlog {
-                Some(backlog) => backlog,
-                empty => {
-                    let mut backlog = Backlog::new(Arc::clone(&self.font), renderer)?;
-                    backlog.set_pictures(Arc::clone(&self.pictures));
-                    empty.insert(backlog)
-                }
-            };
-            let heights = backlog.lay_out(&texts, renderer)?.to_vec();
-            engine.show_backlog(&heights, backlog.lines(), backlog.items());
+            let laid = self
+                .story
+                .open_log(exec, entries.map(engine::backlog::logged))?;
+            engine.show_backlog(&laid.heights, &laid.lines, &laid.items);
             Ok(())
         }
 
-        /// Lays out the shown page and rasterises glyphs of the pages ahead.
-        fn typeset(&mut self, exec: &Exec, engine: &Engine<'_>) -> Result<(), String> {
-            self.window.set_font_size(engine.font_size);
-            self.window.typeset(
+        /// Lays out the shown page and bakes a few glyphs of the pages ahead and of the backlog.
+        fn typeset(
+            &mut self,
+            exec: &Exec,
+            engine: &Engine<'_>,
+            renderer: &mut Renderer,
+        ) -> Result<(), String> {
+            self.story.show(
                 exec,
-                &engine.page,
-                engine.align,
-                engine.text_boxes(),
-                engine.name(),
+                &engine.shown(),
+                engine.screen().unwrap_or(0..usize::MAX),
             )?;
-            let ahead: Vec<u32> = engine
-                .ahead
-                .iter()
-                .flat_map(|page| page.messages.iter().copied())
-                .collect();
-            self.window.prepare(exec, &ahead, GLYPHS_AHEAD)
+            let log = engine.run.backlog.entries().map(engine::backlog::logged);
+            self.story
+                .prepare(exec, &engine.ahead, log, BAKES_AHEAD, renderer)
         }
 
-        /// Adds the page and the option texts to the frame.
+        /// Adds the page and the screens' texts to the frame.
         fn show(
             &mut self,
             engine: &Engine<'_>,
             list: &mut gfx::DrawList,
             renderer: &mut Renderer,
         ) -> Result<(), String> {
-            self.window.upload(renderer)?;
-            self.window.colour = engine.text_colour();
-            self.window.open_face = engine.open_face();
-            scene::text::place(
-                list,
-                &engine.marks,
-                (&self.window, engine.reveal(), engine.text_alpha()),
-                (&mut self.labels, self.backlog.as_ref()),
-                renderer,
-            )
-            .map(drop)
+            self.story.colour = engine.text_colour();
+            self.story.open_face = engine.open_face();
+            let shown = (engine.reveal(), engine.text_alpha());
+            self.story
+                .draw(list, &engine.marks, shown, &mut self.labels, renderer)
+                .map(drop)
         }
     }
 
@@ -3288,12 +3268,12 @@ mod vita {
         let exec = load_exec(vfs)?;
         site(c"trace and text");
         let (mut writer, mut times) = (trace_writer(spool, &exec)?, frames_csv(spool)?);
-        let mut text = Text::new(vfs, &mut loader.renderer)?;
         let mut changes = spooled(spool, &format!("{OUT}/changes.txt"))?;
         let (mut underruns, mut movies) = (underruns_csv(spool)?, movies_csv(spool)?);
         site(c"engine and load");
         let mut player = Player::start()?;
         let mut engine = start_engine(&exec, white, &player, loader)?;
+        let mut text = Text::new(vfs, &mut engine, &mut loader.renderer)?;
         let boot_ms = ready_boot(loader)?;
         let (mut save_at, mut shots, skips) = (save_at()?, shots()?, skips()?);
         let mut copy_dump = CopyDump::asked();
@@ -3323,7 +3303,7 @@ mod vita {
             }
             engine.skip.held = player.skip_held();
             capture_and_file_io(&mut engine, &mut store, loader)?;
-            text.open_backlog(&exec, &mut engine, &mut loader.renderer)?;
+            text.open_backlog(&exec, &mut engine)?;
             loader.load_us = 0;
             let started = process_time_us();
             let mut list = engine.step(&mut writer, loader)?;
@@ -3339,7 +3319,7 @@ mod vita {
             let stepped = process_time_us();
             worked = stepped - started;
             hand_sound(sound.as_ref(), &mut engine, frame)?;
-            text.typeset(&exec, &engine)?;
+            text.typeset(&exec, &engine, &mut loader.renderer)?;
             let typeset = process_time_us();
             if draw {
                 text.show(&engine, &mut list, &mut loader.renderer)?;
@@ -3378,7 +3358,11 @@ mod vita {
         write_defects(&mut changes, &engine)?;
         close_memory(memory, engine.frame)?;
         flush([&mut times, &mut underruns, &mut movies, &mut changes])?;
-        Ok(summary(&engine, &end, boot_ms))
+        Ok(format!(
+            "{}; {:?}",
+            summary(&engine, &end, boot_ms),
+            text.story.bakes
+        ))
     }
 
     /// Bakes the next copy the lookahead asked for, draws `frame`, and lists a picture drawn without its copy as missing.

@@ -61,10 +61,10 @@ impl Shown {
 }
 
 /// A backlog entry as the engine files it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Logged {
-    pub messages: Vec<u32>,
-    pub name: Option<String>,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Logged<'a> {
+    pub messages: &'a [u32],
+    pub name: Option<&'a str>,
     pub flags: u8,
 }
 
@@ -242,7 +242,9 @@ fn white(bitmap: &Bitmap) -> Vec<u8> {
 
 /// A backlog entry laid out from its own top.
 struct Entry {
-    logged: Logged,
+    messages: Vec<u32>,
+    name: Option<String>,
+    flags: u8,
     glyphs: Vec<Glyph>,
     /// Its lines' bars in display pixels, left, top, right, bottom.
     bars: Vec<[i32; 4]>,
@@ -442,11 +444,11 @@ impl Story {
     ///
     /// # Errors
     /// When a message is not in the table, a glyph fails to draw, or `renderer` to write it.
-    pub fn prepare<R: gfx::Renderer>(
+    pub fn prepare<'a, R: gfx::Renderer>(
         &mut self,
         exec: &Exec,
         coming: &[Shown],
-        log: impl ExactSizeIterator<Item = Logged>,
+        log: impl ExactSizeIterator<Item = Logged<'a>> + Clone,
         budget: usize,
         renderer: &mut R,
     ) -> Result<(), String>
@@ -522,20 +524,20 @@ impl Story {
     }
 
     /// Lays out up to `most` entries of `log` not laid out yet, and drops those it no longer holds.
-    fn file(
+    fn file<'a>(
         &mut self,
         exec: &Exec,
-        log: impl ExactSizeIterator<Item = Logged>,
+        log: impl ExactSizeIterator<Item = Logged<'a>> + Clone,
         most: usize,
     ) -> Result<(), String> {
-        let log: Vec<Logged> = log.collect();
-        if self.log.iter().map(|entry| &entry.logged).eq(&log) {
+        let mut both = self.log.iter().zip(log.clone());
+        if self.log.len() == log.len() && both.all(|(entry, logged)| entry.logged() == logged) {
             return Ok(());
         }
         let mut held = core::mem::take(&mut self.log);
         let mut left = most;
         for logged in log {
-            if let Some(at) = held.iter().position(|entry| entry.logged == logged) {
+            if let Some(at) = held.iter().position(|entry| entry.logged() == logged) {
                 self.log.push(held.swap_remove(at));
             } else if left > 0 {
                 left -= 1;
@@ -550,10 +552,10 @@ impl Story {
     ///
     /// # Errors
     /// When a message is not in the table.
-    pub fn open_log(
+    pub fn open_log<'a>(
         &mut self,
         exec: &Exec,
-        log: impl ExactSizeIterator<Item = Logged>,
+        log: impl ExactSizeIterator<Item = Logged<'a>> + Clone,
     ) -> Result<Entries, String> {
         self.file(exec, log, usize::MAX)?;
         let mut out = Entries::default();
@@ -769,18 +771,26 @@ fn plate(fonts: &mut Fonts, name: Option<&str>) -> Vec<Placed> {
 }
 
 impl Entry {
+    fn logged(&self) -> Logged<'_> {
+        Logged {
+            messages: &self.messages,
+            name: self.name.as_deref(),
+            flags: self.flags,
+        }
+    }
+
     fn height(&self, last: bool) -> i32 {
         let lines = i32::try_from(self.bars.len().max(1)).unwrap_or(i32::MAX);
         lines * PITCH.cast_signed() + if last { PAST_LAST } else { PAST_LINES }
     }
 }
 
-fn lay_out(fonts: &mut Fonts, exec: &Exec, logged: Logged) -> Result<Entry, String> {
-    let text = BacklogText::page(exec, &logged.messages, logged.name.as_deref(), logged.flags)?;
+fn lay_out(fonts: &mut Fonts, exec: &Exec, logged: Logged<'_>) -> Result<Entry, String> {
+    let text = BacklogText::page(exec, logged.messages, logged.name, logged.flags)?;
     Ok(entry(fonts, &text, logged))
 }
 
-fn entry(fonts: &mut Fonts, text: &BacklogText, logged: Logged) -> Entry {
+fn entry(fonts: &mut Fonts, text: &BacklogText, logged: Logged<'_>) -> Entry {
     let page = Page::new(&text.items);
     let placed = fonts.place(&page, 0..page.len(), BACKLOG, Style::new(None), text.align);
     let right = BACKLOG.left + BACKLOG.width;
@@ -816,7 +826,9 @@ fn entry(fonts: &mut Fonts, text: &BacklogText, logged: Logged) -> Entry {
         one
     });
     Entry {
-        logged,
+        messages: logged.messages.to_vec(),
+        name: logged.name.map(str::to_owned),
+        flags: logged.flags,
         glyphs: glyphs(placed.into_iter().chain(name).collect()),
         bars,
         items,
