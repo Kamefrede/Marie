@@ -286,8 +286,6 @@ pub struct Story {
     /// The pages whose glyphs are all baked or queued, and the glyphs still to bake.
     laid: Vec<Shown>,
     queue: Vec<Key>,
-    /// The characters every page draws, still to bake while nothing nearer is.
-    stock: Vec<Key>,
     log: Vec<Entry>,
     /// The letters' fill, red, green and blue 0 to 1.
     pub colour: [f32; 3],
@@ -297,8 +295,10 @@ pub struct Story {
 }
 
 impl Story {
+    /// The drawer with the characters every page draws baked: about 400 glyphs, for the boot's own wait.
+    ///
     /// # Errors
-    /// When FreeType rejects a font, or `renderer` cannot hold the sheet.
+    /// When FreeType rejects a font, a glyph fails to draw, or `renderer` cannot hold the sheet.
     pub fn new<R: gfx::Renderer>(
         symbols: Arc<[u8]>,
         pictures: Arc<[Option<Picture>]>,
@@ -308,10 +308,13 @@ impl Story {
         R::Error: core::fmt::Debug,
     {
         let mut fonts = Fonts::new(symbols, pictures).map_err(|error| error.to_string())?;
-        let stock = fonts.stock();
+        let mut sheet = Sheet::new(renderer)?;
+        for key in fonts.stock() {
+            sheet.bake(&mut fonts, key, renderer)?;
+        }
         Ok(Self {
             fonts,
-            sheet: Sheet::new(renderer)?,
+            sheet,
             shown: None,
             letters: 0..0,
             page: Vec::new(),
@@ -319,7 +322,6 @@ impl Story {
             name: Vec::new(),
             laid: Vec::new(),
             queue: Vec::new(),
-            stock,
             log: Vec::new(),
             colour: [1.0; 3],
             open_face: true,
@@ -479,7 +481,7 @@ impl Story {
             }
         }
         for _ in 0..budget {
-            let Some(key) = self.queue.pop().or_else(|| self.stock.pop()) else {
+            let Some(key) = self.queue.pop() else {
                 break;
             };
             if self.sheet.cells.contains_key(&key) {
@@ -488,7 +490,6 @@ impl Story {
             if !self.sheet.bake(&mut self.fonts, key, renderer)? {
                 // Full: the next page that lacks a glyph starts the sheet over.
                 self.queue.clear();
-                self.stock.clear();
                 break;
             }
             self.bakes.ahead += 1;

@@ -555,10 +555,9 @@ impl Fonts {
         glyph::story::bake(face, key.index, key.quarter)
     }
 
-    /// The upright letters, figures and marks of plain English at the text's size, at each place across a pixel, the
-    /// commonest last.
+    /// The upright letters, figures and marks of plain English at the text's size, at each place across a pixel.
     pub(crate) fn stock(&mut self) -> Vec<Key> {
-        let marks = "QZXJ#$%&*+/<=>@[]^_`{|}~\\0123456789()KVUqzjxNLRFDGPOCEYBMSHAWIT:;!?\"-\u{2014}\u{2018}\u{2026}\u{201d}\u{201c}\u{2019}'kvbpgywcfmuldhrsinoat,.e";
+        let marks = "QZXJ#$%&*+/<=>@[]^_`{|}~\\0123456789()KVUqzjxNLRFDGPOCEYBMSHAWIT:;!?\"-\u{2014}\u{2018}\u{2026}\u{201d}\u{201c}\u{2019}'kvbpgywcfmuldhrsinoat,.e ";
         let page = Page::line(marks);
         let metrics = self.pens(&page.letters, PPEM).0;
         metrics

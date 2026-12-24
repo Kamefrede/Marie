@@ -6,7 +6,7 @@ use format::exec::Exec;
 use gfx::{DrawList, Pass, Quad, Target, TextureId};
 use scene::page::{BAKES_AHEAD, Logged, Shown, Story};
 use scene::story::{SHORT, Style};
-use scene::text::{Align, Labels, Reveal};
+use scene::text::{Align, FONT_SIZE, Labels, Reveal};
 use scene::{Mark, Text};
 
 const PAGE: u32 = 0;
@@ -76,6 +76,14 @@ fn shown(name: Option<&str>) -> Shown {
         style: Style::new(None),
         align: Align::TOP,
         name: name.map(str::to_owned),
+    }
+}
+
+/// A page at a size the drawer's stock of glyphs does not hold.
+fn shown_large(name: Option<&str>) -> Shown {
+    Shown {
+        style: Style::new(Some(FONT_SIZE + 5)),
+        ..shown(name)
     }
 }
 
@@ -209,7 +217,7 @@ fn the_reveal_fades_the_page_and_not_the_name() {
 #[test]
 fn a_page_prepared_ahead_bakes_nothing_on_the_frame_that_shows_it() {
     let exec = exec(&["The quick brown fox jumps over the lazy dog."]);
-    let page = shown(Some(NAME));
+    let page = shown_large(Some(NAME));
     let mut text = story();
     let mut renderer = Writes::default();
     for _ in 0..60 {
@@ -230,6 +238,22 @@ fn a_page_prepared_ahead_bakes_nothing_on_the_frame_that_shows_it() {
     let glyphs = "Thequickbrownfoxjumpsoverthelazydog.".len() + NAME.len();
     assert_eq!(draw(&mut text, Text::Page, WHOLE).len(), 2 * glyphs);
 
+    assert!(text.0.bakes.ahead > 0);
+    assert_eq!(text.0.bakes.late, 0);
+}
+
+#[test]
+fn a_plain_page_on_the_first_frame_bakes_nothing() {
+    let exec = exec(&[
+        "\u{201c}Is it 7 o\u{2019}clock?\u{201d} \u{2014} The quick brown fox jumps, over the lazy dog\u{2026}",
+    ]);
+    let mut text = story();
+    text.0
+        .show(&exec, &shown(Some(NAME)), 0..usize::MAX)
+        .unwrap();
+
+    assert!(!draw(&mut text, Text::Page, WHOLE).is_empty());
+
     assert_eq!(text.0.bakes.late, 0);
 }
 
@@ -237,7 +261,7 @@ fn a_page_prepared_ahead_bakes_nothing_on_the_frame_that_shows_it() {
 fn a_page_shown_unprepared_still_shows_whole() {
     let exec = exec(&["one two"]);
     let mut text = story();
-    text.0.show(&exec, &shown(None), 0..7).unwrap();
+    text.0.show(&exec, &shown_large(None), 0..7).unwrap();
 
     assert_eq!(draw(&mut text, Text::Page, WHOLE).len(), 12);
 
