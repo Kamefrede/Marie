@@ -182,7 +182,8 @@ fn round_trip(nth: usize, at_choice: bool) {
         )
         .unwrap();
     assert_eq!(loaded.frame, save.frame);
-    // A choice clears the page, and a load there has no page to look ahead from.
+    // At a choice the unbroken run still holds what it ran past from the page before; what a load there asks for is
+    // `choice.rs`'s to test.
     if !at_choice {
         assert_eq!(loaded.ahead, ahead, "the lookahead runs again on a load");
     }

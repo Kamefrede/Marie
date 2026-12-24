@@ -720,3 +720,61 @@ fn a_skip_or_auto_at_a_choice_marks_nothing() {
         assert_eq!(option_colours(&next), [[1.0; 3]; 2], "auto {auto}");
     }
 }
+
+/// The pictures the lookahead asks for, none of them there.
+#[derive(Default)]
+struct Asked {
+    ahead: bool,
+    names: std::collections::BTreeSet<String>,
+}
+
+impl Pictures for Asked {
+    fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
+        if self.ahead {
+            self.names.insert(name.to_owned());
+        }
+        Err(format!("no picture {name}"))
+    }
+
+    fn mask(&mut self, name: &str) -> Result<Option<scene::Mask>, MaskError> {
+        Err(MaskError::Failed(format!("no mask {name}")))
+    }
+
+    fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
+        None_.screen(path)
+    }
+
+    fn look_ahead(&mut self, on: bool) {
+        self.ahead = on;
+    }
+}
+
+/// A load at an open choice asks for the first picture and page of every option, as the page before the choice did.
+#[test]
+fn a_load_at_a_choice_looks_ahead_down_every_option() {
+    let mut script = Script::new();
+    script.page(0);
+    script.choice(&[("a", true), ("b", true), ("c", true)]);
+    for (option, picture) in (0..).zip(["pa", "pb", "pc"]) {
+        script.picked(option, |arm| {
+            arm.tag(&format!("<cg src='{picture}' time='0'>"));
+            arm.page(option + 1);
+        });
+    }
+    let exec = script.build();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    let mut before = Asked::default();
+    while engine.choice().is_none() {
+        engine.step(&mut Log::default(), &mut before).unwrap();
+        assert!(engine.frame < 60, "the choice opens");
+    }
+    let save = engine.save().unwrap();
+
+    let mut loaded = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    let mut after = Asked::default();
+    loaded.load(save, &mut after).unwrap();
+    assert!(after.names.iter().eq(["pa", "pb", "pc"]));
+    assert_eq!(after.names, before.names);
+    assert!(!loaded.ahead.is_empty());
+    assert!(engine.ahead.ends_with(&loaded.ahead));
+}

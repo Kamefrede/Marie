@@ -6227,7 +6227,10 @@ impl<'a> Engine<'a> {
     /// path returns to the title.
     fn ahead_commands(&self) -> (Vec<Vec<Command>>, bool) {
         let mut commands = Vec::new();
-        let first = self.run_ahead(Vec::new(), &mut commands);
+        let first = self.choice().map_or_else(
+            || self.run_ahead(Vec::new(), &mut commands),
+            |open| Ahead::Choice(open.to_vec()),
+        );
         let mut runs = vec![commands];
         let mut title = matches!(first, Ahead::Title);
         if let Ahead::Choice(options) = first {
@@ -6387,11 +6390,19 @@ impl<'a> Engine<'a> {
         tiles.chain(mask).chain(old)
     }
 
-    /// Runs a copy of the script [`LOOKAHEAD_MESSAGES`] message waits ahead with choices answered from `picks`, adding the scene
-    /// commands it issues. Returns where it stopped.
-    fn run_ahead(&self, picks: Vec<u32>, commands: &mut Vec<Command>) -> Ahead {
+    /// Runs a copy of the script [`LOOKAHEAD_MESSAGES`] message waits ahead with choices answered from `picks`, the open
+    /// one first, adding the scene commands it issues. Returns where it stopped.
+    fn run_ahead(&self, mut picks: Vec<u32>, commands: &mut Vec<Command>) -> Ahead {
         let mut vm = self.vm.clone();
+        let open = self.choice().and_then(|_| picks.pop());
         let mut natives = self.natives.speculative(picks);
+        if let Some(pick) = open {
+            natives.unanswered = self.natives.unanswered.clone();
+            let answered = natives.answer(pick, &mut Silent);
+            if answered.is_ok_and(|value| vm.set_result(value).is_err()) {
+                return Ahead::Other;
+            }
+        }
         natives.standing = self.standing();
         let mut messages = 0;
         loop {

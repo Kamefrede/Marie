@@ -138,10 +138,12 @@ fn exec() -> Exec {
     script.build()
 }
 
-/// Each picture texture the list draws, in draw order.
+/// Each picture texture the list draws on the display, in draw order: a `<cg>`'s first frame draws the old one too, into
+/// its capture.
 fn drawn(list: &DrawList) -> Vec<TextureId> {
     list.passes
         .iter()
+        .filter(|pass| pass.target == gfx::Target::Display)
         .flat_map(|pass| &pass.quads)
         .filter_map(|quad| match quad.source {
             Source::Texture(texture) if texture != WHITE => Some(texture),
@@ -172,15 +174,7 @@ fn a_blur_ramp_cuts_on_the_shown_picture_and_a_cg_under_it_is_blurred() {
     shown.dedup();
     assert_eq!(
         shown,
-        [
-            vec![P],
-            vec![P2],
-            vec![P1],
-            vec![P2],
-            vec![P2, Q2],
-            vec![Q2],
-            vec![Q]
-        ],
+        [[P], [P2], [P1], [P2], [Q2], [Q]].map(|want| want.to_vec()),
         "the ramp cuts straight to its last amount, a set and a clear cut at once, the next <cg> shows blurred"
     );
     assert!(
@@ -247,15 +241,7 @@ fn a_blurred_picture_the_platform_lacks_is_drawn_sharp_and_reported_once() {
     frames.dedup();
     assert_eq!(
         frames,
-        [
-            vec![P],
-            vec![P2],
-            vec![P],
-            vec![P2],
-            vec![P2, Q2],
-            vec![Q2],
-            vec![Q]
-        ]
+        [[P], [P2], [P], [P2], [Q2], [Q]].map(|want| want.to_vec())
     );
     let missing: Vec<&str> = engine
         .run
