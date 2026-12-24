@@ -21,8 +21,11 @@ pub struct Streamed {
 /// Why [`Streamed::feed`] stopped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fed {
-    /// The target is queued or the ring has no room for a packet.
+    /// The target is queued.
     Queued,
+    /// The ring has no room for a packet and less than the target is queued: files replaced since the last mix still
+    /// hold it. A channel started now would run dry.
+    Full,
     /// The file ended and the channel with it, or the channel closed.
     Ended,
     /// A looping file holds no samples: the channel ended.
@@ -111,6 +114,10 @@ impl Streamed {
                 Decoded::Starved => return Err("the file ends mid-packet".to_owned()),
             }
         }
-        Ok(Fed::Queued)
+        Ok(if feeder.queued(self.channel) < target {
+            Fed::Full
+        } else {
+            Fed::Queued
+        })
     }
 }

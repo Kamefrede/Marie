@@ -578,9 +578,9 @@ fn feed(
     match fed {
         Fed::Queued => feeder.play(sound.track.channel),
         Fed::Hollow => println!("{} holds no samples, ending it", sound.path),
-        Fed::Ended => {}
+        Fed::Full | Fed::Ended => {}
     }
-    Ok(fed == Fed::Queued)
+    Ok(matches!(fed, Fed::Queued | Fed::Full))
 }
 
 /// A voice `v_xx1234` lives in `data/voice/xx/`.

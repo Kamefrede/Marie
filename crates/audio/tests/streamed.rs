@@ -77,6 +77,40 @@ fn a_looping_file_plays_its_start_right_after_its_end() {
     plays_across_its_end(tone, 64 * 1024, 44_100);
 }
 
+/// The soak's run-0015: a skip started 13 effects within three grains, and the last one's channel opened with nothing in it.
+#[test]
+fn an_effect_started_after_many_in_one_grain_waits_for_room_and_never_runs_dry() {
+    let tone = include_bytes!("../../codec/tests/fixtures/tone.ogg");
+    let (mut feeder, mut mixer) = audio::mixer(RATE, Vec::new(), Volumes::FULL);
+    let mut streamed = Streamed::new(Channel::Se, tone.len() as u64, true, RATE);
+    let feed = |feeder: &mut audio::Feeder, streamed: &mut Streamed| {
+        let fed = streamed
+            .feed(feeder, 44_100, |offset| {
+                Ok(Cow::Borrowed(&tone[usize::try_from(offset).unwrap()..]))
+            })
+            .unwrap();
+        if fed == Fed::Queued {
+            feeder.play(Channel::Se);
+        }
+        fed
+    };
+    let mut last = Fed::Queued;
+    for _ in 0..3 {
+        streamed.restart(tone.len() as u64, true);
+        feeder.stop(Channel::Se);
+        feeder.start(Channel::Se);
+        last = feed(&mut feeder, &mut streamed);
+    }
+    assert_eq!(last, Fed::Full);
+    let mut grain = vec![0; GRAIN * 2];
+    mixer.mix(&mut grain);
+    assert_eq!(feeder.underruns(), 0);
+    assert_eq!(feed(&mut feeder, &mut streamed), Fed::Queued);
+    mixer.mix(&mut grain);
+    assert_eq!(grain[..], whole(tone)[..grain.len()], "from its start");
+    assert_eq!(feeder.underruns(), 0);
+}
+
 #[test]
 #[ignore = "needs an extracted data/bgm/14.ogg in CODEC_SAMPLES"]
 fn track_14_plays_its_start_right_after_its_end() {

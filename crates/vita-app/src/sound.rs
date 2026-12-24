@@ -670,6 +670,7 @@ fn feed(
             stream.fill = Fill::Open;
             Ok(true)
         }
+        Fed::Full => Ok(true),
         Fed::Hollow => Err("a looping file holds no samples".to_owned()),
         Fed::Ended => {
             stream.fill = Fill::Open;
