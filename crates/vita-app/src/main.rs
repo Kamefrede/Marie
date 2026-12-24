@@ -201,6 +201,17 @@ mod vita {
         report_once(key, &format!("load {key}: {error}"));
     }
 
+    /// [`report_load`], silent on a mask no archive holds: the script names seven such, and the PC, too, changes plainly
+    /// there.
+    fn report_picture(vfs: &Vfs<Archives>, key: &str, error: &str) {
+        let absent = key
+            .strip_prefix("mask:")
+            .is_some_and(|name| vfs.lookup(&mask_path(name)).is_none());
+        if !absent {
+            report_load(key, error);
+        }
+    }
+
     /// Reports `line` unless the run has a line about `about` already.
     fn report_once(about: &str, line: &str) {
         let first = REPORTED_ONCE
@@ -681,7 +692,7 @@ mod vita {
                 let slot = match decoded.and_then(|decoded| self.upload(&key, decoded)) {
                     Ok(slot) => slot,
                     Err(error) => {
-                        report_load(&key, &error);
+                        report_picture(&self.vfs, &key, &error);
                         self.residency.failed(&key);
                         Slot::Failed(error)
                     }
@@ -984,7 +995,7 @@ mod vita {
                         slot
                     })
                     .unwrap_or_else(|error| {
-                        report_load(&key, &error);
+                        report_picture(&self.vfs, &key, &error);
                         self.residency.failed(&key);
                         Slot::Failed(error)
                     });
@@ -1164,7 +1175,7 @@ mod vita {
             let (bytes, textures) = match made {
                 Ok(made) => made,
                 Err(error) => {
-                    report_load(&key, &error);
+                    report_picture(&self.vfs, &key, &error);
                     self.exact_sources.remove(&key);
                     self.residency.exact_failed(&key);
                     return Ok(());
