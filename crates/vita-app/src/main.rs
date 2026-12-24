@@ -639,8 +639,9 @@ mod vita {
         /// The resident movie by the texture it draws into; `SceAvPlayer` plays one at a time.
         movies: HashMap<TextureId, Playing>,
         one_player: OnePlayer,
-        /// The keys of the closed movies still resident.
-        closed_movies: Vec<String>,
+        /// The keys of the resident movies that started or were closed: once the engine leaves one, it goes with its
+        /// player and the player's memory, and the script's next show of it opens it anew.
+        played_movies: Vec<String>,
         /// The resident short movies by the texture that shows their frames in turn ([`Loader::make`]).
         frames: HashMap<TextureId, format::frames::Frames>,
         /// Movies waiting for their first frame, by key, with the time they opened: the frame thread polls them so
@@ -711,8 +712,8 @@ mod vita {
         fn close_movies(&mut self) {
             for playing in self.movies.values_mut() {
                 playing.movie.close();
-                if !self.closed_movies.contains(&playing.key) {
-                    self.closed_movies.push(playing.key.clone());
+                if !self.played_movies.contains(&playing.key) {
+                    self.played_movies.push(playing.key.clone());
                 }
             }
             for (key, _) in self.opening.drain() {
@@ -799,9 +800,8 @@ mod vita {
                 evicted.extend(self.residency.make_room(wanted));
             }
             self.forget_evicted(evicted);
-            // A closed movie the engine left opens anew when the script shows it again.
             let (slots, residency) = (&mut self.slots, &mut self.residency);
-            self.closed_movies.retain(|key| {
+            self.played_movies.retain(|key| {
                 let shown = slots.contains_key(key) && !residency.forget(key);
                 if !shown {
                     slots.remove(key);
@@ -935,6 +935,9 @@ mod vita {
                     }
                     playing.movie.resume().map_err(|error| error.to_string())?;
                     playing.started = true;
+                    if !self.played_movies.contains(&playing.key) {
+                        self.played_movies.push(playing.key.clone());
+                    }
                 }
                 playing.keep_time(clock, once)?;
                 if let Some(error) = playing.movie.take_read_error() {
@@ -2700,7 +2703,7 @@ mod vita {
             drawn: None,
             movies: HashMap::new(),
             one_player: OnePlayer::default(),
-            closed_movies: Vec::new(),
+            played_movies: Vec::new(),
             frames: HashMap::new(),
             opening: HashMap::new(),
             freed: Vec::new(),
