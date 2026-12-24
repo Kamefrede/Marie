@@ -100,7 +100,7 @@ fn a_shown_copy_outlives_undrawn_pictures_and_copies_and_goes_only_for_the_scrip
 
     residency.ask("b");
     residency.request("b", 4 * BC);
-    assert!(residency.end_frame(3, [bc("a")]).is_empty());
+    assert_eq!(residency.end_frame(3, [bc("a")]), [] as [String; 0]);
     assert!(residency.is_exact("a") && !residency.is_exact("next"));
 
     residency.ask("b");
@@ -110,7 +110,7 @@ fn a_shown_copy_outlives_undrawn_pictures_and_copies_and_goes_only_for_the_scrip
 
     residency.ask("b");
     residency.request("b", 11 * BC);
-    assert!(residency.end_frame(5, [bc("a")]).is_empty());
+    assert_eq!(residency.end_frame(5, [bc("a")]), [] as [String; 0]);
     assert!(!residency.is_exact("a"), "no other room is left");
     assert!(residency.is_resident("a"));
     assert_eq!(residency.take_exact_dropped(), ["next", "a"]);
@@ -132,19 +132,19 @@ fn a_lookahead_s_load_at_a_full_budget_never_takes_a_shown_copy() {
     );
     assert!(residency.admit_ahead("next", 2 * BC));
     residency.request("next", 2 * BC);
-    assert!(residency.end_frame(1, [bc("a")]).is_empty());
+    assert_eq!(residency.end_frame(1, [bc("a")]), [] as [String; 0]);
 
     // It takes more than it was expected to, and then the platform refuses another its memory.
     residency.insert("next", 3 * BC, vec![bc("next")], 2);
     assert_eq!(residency.end_frame(2, [bc("a")]), ["next"]);
     residency.request("later", BC);
-    assert!(residency.end_frame(3, [bc("a")]).is_empty());
-    assert!(residency.make_room(BC).is_empty());
+    assert_eq!(residency.end_frame(3, [bc("a")]), [] as [String; 0]);
+    assert_eq!(residency.make_room(BC), [] as [String; 0]);
     assert!(residency.is_exact("a"));
 
     residency.ask("later");
-    assert!(residency.end_frame(4, [bc("a")]).is_empty());
-    assert!(residency.make_room(BC).is_empty());
+    assert_eq!(residency.end_frame(4, [bc("a")]), [] as [String; 0]);
+    assert_eq!(residency.make_room(BC), [] as [String; 0]);
     assert!(!residency.is_exact("a"), "the script needs it now");
 }
 
@@ -177,7 +177,7 @@ fn a_shown_picture_s_copy_takes_the_room_of_the_lookahead_s_copy() {
     residency.end_frame(0, []);
     make_exact(&mut residency, "next");
     residency.end_frame(1, [bc("a")]);
-    assert!(residency.make_exact_room("a", EXACT).is_empty());
+    assert_eq!(residency.make_exact_room("a", EXACT), [] as [String; 0]);
     make_exact(&mut residency, "a");
     assert!(residency.is_resident("next"));
 }
