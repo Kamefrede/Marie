@@ -562,7 +562,7 @@ impl<'a> Splicer<'a> {
         if !behind_lock || at != site.at {
             return Err(format!("no lock of {} leads to {:#x}", site.label, site.at));
         }
-        while (at - site.at) < JMP_LEN as u32 {
+        while ((at - site.at) as usize) < JMP_LEN {
             at += Op::decode(&self.out.code, at as usize)
                 .ok_or_else(|| format!("{} is cut", site.label))?
                 .len;
@@ -577,9 +577,11 @@ impl<'a> Splicer<'a> {
             stub.push(LOAD);
             push_op(&mut stub, PUSH_32, value);
             stub.push(EQ);
-            let next = stub_at + len_u32(&stub)? + 2 * JMP_LEN as u32;
+            let mut taken = Vec::new();
+            push_op(&mut taken, JMP, label(&self.out, target)?);
+            let next = stub_at + len_u32(&stub)? + 5 + len_u32(&taken)?;
             push_op(&mut stub, JZ, next);
-            push_op(&mut stub, JMP, label(&self.out, target)?);
+            stub.extend(taken);
         }
         stub.extend_from_slice(&self.out.code[slot.start as usize..slot.end as usize]);
         push_op(&mut stub, JMP, slot.end);

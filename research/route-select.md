@@ -126,3 +126,10 @@ So the route tree is: `r_6_6_q` leads to the `ka`/`ke` split at `ka_7_kk_7k`, an
 | `ma_7_ma_7n` / `o` | 3 / 11 | 4 / 10 | 2 / 8 |
 
 **`ma_7_h07` sits on both paths.** In `data4`, both the `ma` and the `re` path play `ma_7_h07` before the split. A test at `ma_7_7_b`'s end, where `data3` splits, would skip it.
+
+## What our engine does (aa-4)
+
+- **Tests:** the old port's six, behind the 18+ script's own locks (`format::splice`, `ROUTE_SITES`).
+- **PC dialog (`dcsRoute`, static read):** opens under `center1` over 0.5 s (`0x4f0b9a`), keeps the title's track (`0x4f0bd6`), focuses New Game (`0x4f0bc6`). A press writes `route`, sets `f` to 1 and plays `maliescenario` (`0x4f065c`-`0x4f0685`).
+- **Ours differs:** a locked route is grey and takes no input; New Game opens no dialog while every route is locked.
+- **Assumed:** the close runs under `center2`; the arrows step in the file's order. Close is no tab stop, so the pad closes with Cancel.
