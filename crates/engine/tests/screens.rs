@@ -295,7 +295,7 @@ fn skip_passes_the_screens_of_a_read_page() {
     }
 }
 
-/// A frame that ends a skip on a page of two screens shows its last.
+/// A frame that ends a skip on a page of two screens shows its first, whole.
 #[test]
 fn a_page_of_two_screens_costs_a_skip_what_a_short_one_does() {
     const PAGES: usize = 40;
@@ -304,13 +304,14 @@ fn a_page_of_two_screens_costs_a_skip_what_a_short_one_does() {
         let mut engine = boot(&exec);
         engine.set_config("SkipMode", "all".to_owned());
         engine.set_config("SkipSpeedHigh", high.to_owned());
+        let first = screen(&engine);
         engine.skip.on = true;
         let mut pages = Vec::new();
         for _ in 0..PAGES {
             steps(&mut engine, 1);
             if engine.page != [0] && engine.screen().is_some() {
                 assert_eq!(engine.reveal().progress.to_bits(), 1.0_f32.to_bits());
-                assert_eq!(screen(&engine).1, text.chars().count(), "its last screen");
+                assert_eq!(screen(&engine), first, "its first screen");
             }
             pages.push(engine.page.clone());
         }

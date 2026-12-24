@@ -511,10 +511,8 @@ fn skip_mode_auto_asks_on_read_text_and_yes_jumps_to_the_choice() {
     assert!(!engine.skip.on);
 }
 
-/// The jump passes both screens of each split page on its way, and files each page once.
-#[test]
-fn the_jump_to_the_next_choice_passes_the_screens_of_split_pages() {
-    let mut exec = exec_out(true);
+/// `exec` with every message a text of two screens, and that text.
+fn exec_split(mut exec: Exec) -> (Exec, String) {
     let page = "The jolly fjord keeps going by. ".repeat(12);
     exec.messages = page
         .encode_utf16()
@@ -522,14 +520,60 @@ fn the_jump_to_the_next_choice_passes_the_screens_of_split_pages() {
         .flat_map(u16::to_le_bytes)
         .collect();
     exec.message_index = vec![0..u32::try_from(exec.messages.len()).unwrap(); 10];
-    let fonts = || {
-        let literata = include_bytes!("../../glyph/fonts/Literata-24.ttf").as_slice();
-        scene::story::Fonts::new(literata, Arc::new([])).unwrap()
-    };
+    (exec, page)
+}
 
+fn split_fonts() -> scene::story::Fonts {
+    let literata = include_bytes!("../../glyph/fonts/Literata-24.ttf").as_slice();
+    scene::story::Fonts::new(literata, Arc::new([])).unwrap()
+}
+
+/// A skip let go stands on the page's first screen, shown whole, and the reader goes on from there. The page counts as
+/// read once its last screen is passed.
+#[test]
+fn a_skip_let_go_stops_on_a_split_pages_first_screen() {
+    let (exec, page) = exec_split(exec_pages(9, false));
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.run.mode = Mode::Play;
+    engine.run.fonts = Some(split_fonts());
+    engine.set_config("SkipMode", "all".to_owned());
+    steps(&mut engine, 10);
+    let first = engine.screen().expect("the page has screens");
+    let filed = engine.run.backlog.entries().count();
+    engine.skip.held = true;
+    while engine.run.backlog.entries().count() == filed {
+        assert!(engine.frame < 200, "the skip turns no page");
+        steps(&mut engine, 1);
+    }
+    engine.skip.on = false;
+    engine.skip.held = false;
+    steps(&mut engine, 5);
+    let filed = engine.run.backlog.entries().count();
+    assert_eq!(engine.screen(), Some(first.clone()), "the first screen");
+    let marked = engine.read_mark();
+
+    turn(&mut engine);
+    steps(&mut engine, 300);
+    let second = engine.screen().expect("the page has screens");
+    assert_eq!(
+        second,
+        first.end..page.len(),
+        "one press, shown whole before"
+    );
+    assert_eq!(engine.run.backlog.entries().count(), filed, "the same page");
+    assert_eq!(engine.read_mark(), marked, "not read yet");
+    turn(&mut engine);
+    steps(&mut engine, 1);
+    assert_ne!(engine.read_mark(), marked, "read");
+}
+
+/// The jump passes both screens of each split page on its way, and files each page once.
+#[test]
+fn the_jump_to_the_next_choice_passes_the_screens_of_split_pages() {
+    let (exec, page) = exec_split(exec_out(true));
     let mut reading = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
     reading.run.mode = Mode::Play;
-    reading.run.fonts = Some(fonts());
+    reading.run.fonts = Some(split_fonts());
     steps(&mut reading, 10);
     let first = reading.screen().expect("the page has screens");
     assert!(first.end < page.len(), "the page takes a second screen");
@@ -538,7 +582,7 @@ fn the_jump_to_the_next_choice_passes_the_screens_of_split_pages() {
     let mut store = read_pages(&exec, 2 * 2, "auto");
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
     engine.run.mode = Mode::Play;
-    engine.run.fonts = Some(fonts());
+    engine.run.fonts = Some(split_fonts());
     engine.load_system(&mut store).unwrap();
     answer(&mut engine, Input::Confirm);
     steps(&mut engine, 20);

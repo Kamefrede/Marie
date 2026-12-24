@@ -4089,7 +4089,7 @@ impl<'a> Engine<'a> {
             };
             self.skip.due = from + SKIP_NORMAL_PAGE_US + std::mem::take(&mut self.skip.owed);
         }
-        // A skip begun on an earlier screen of the page passes those after it too.
+        // The skip passes the page's later screens with it.
         if self.cut_by_screen() {
             self.reveal_cut = Some(self.reveal_end());
             self.reveal_to = self.segment_to;
@@ -5414,14 +5414,14 @@ impl<'a> Engine<'a> {
 
     /// Reveals the segment from record `from` at `shown`, up to its end or its screen's.
     fn start_reveal(&mut self, from: usize, shown: Micros, sink: &mut impl Sink) {
-        // A segment skip passes shows whole as its reveal starts, on its last screen, so the frame that reaches its page
-        // wait can turn it: a page costs one step, as on the PC, however many screens it takes here.
+        // A segment skip passes shows its first screen whole as its reveal starts, where a skip let go leaves the reader.
+        // The frame that reaches its page wait can turn it with the screens after it: a page costs one step, as on the
+        // PC, however many screens it takes here.
         let skipped = self.skip.on && self.may_pass_segment();
         self.reveal_from = from;
         self.reveal_to = self
             .screens
             .end_after(from)
-            .filter(|_| !skipped)
             .map_or(self.segment_to, |end| end.min(self.segment_to));
         self.reveal_start = shown;
         // A held hide hides the window at this `_ms_out` with `check`, and the reveal runs on hidden (reader-4
