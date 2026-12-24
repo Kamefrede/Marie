@@ -471,9 +471,11 @@ fn io_error(path: &Path, error: &std::io::Error) -> String {
 /// The script's path in the archives.
 pub const EXEC: &str = "data/system/exec.dat";
 
-/// The script the game plays: the 18+ `data4`'s with the Amantes amentes scenes of the `data3` copy under it spliced
-/// in ([`format::splice`]). The installer writes it into [`game::GAME`]; the desktop, which reads the player's own
-/// archives, makes it as it opens them. With no copy under the winning one, it is that one.
+/// The script the game plays: the 18+ `data4`'s, the Amantes amentes scenes of `data3`'s spliced in.
+///
+/// [`format::splice`] joins them. The installer writes the result into [`game::GAME`]; the desktop, which reads the
+/// player's own archives, makes it as it opens them. With no other copy under the winning one, as in
+/// [`game::GAME`], it is that one.
 ///
 /// # Errors
 /// When a script cannot be read or parsed, or the two do not splice.

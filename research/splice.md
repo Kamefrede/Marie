@@ -150,3 +150,10 @@ The comparison hashes each message string (SHA-1 of its UTF-16LE bytes). Strings
 - **Labels with text only in `data4`:** 22. They are the 18+ scenes (`*_h*`) and their sub-labels, plus `r_3_3_a`, `r_3v2_3_x`, `ka_8_ka_08_01` and `re_8_8_j`.
 
 The extras' text is in `data3` alone, so nothing collides. But the extras were written against the Amantes amentes edition of the main text, which differs from `data4`'s in about 1 string in 15.
+
+## As built
+
+`crates/format/src/splice.rs`, called by `install::script`. Two facts came up in the building.
+
+- **Which label a page belongs to:** the engine takes the last label before the instruction pointer, for read marks and a save's title. Code appended without a label of its own therefore counts as the block copied before it. The `re_13_13_e2` tail carries a second row of that name for this reason.
+- **Left out:** 14 of the 79 `data3`-only labels, which only `data3`'s own shared scenes lead to: `a0_honpen`, six route ends (`*end`), `r_6_n1`, `re_10_z2`-`re_10_z4`, `re_13_z2`, `re_13_z4` and `re_13_13_z`.

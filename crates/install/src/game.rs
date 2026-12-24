@@ -110,7 +110,7 @@ impl Layout {
         index: impl IntoIterator<Item = (&'a str, Entry)>,
         script: &Exec,
     ) -> Result<Self, String> {
-        let mut script = Some(script.to_bytes()?);
+        let mut script = script.to_bytes()?;
         let mut source = Sha256::new();
         let mut files = Vec::new();
         for (path, entry) in index {
@@ -118,26 +118,19 @@ impl Layout {
                 "{path}\0{}\0{}\0{}\n",
                 entry.archive, entry.offset, entry.size
             ));
-            if path == crate::EXEC
-                && let Some(script) = script.take()
-            {
-                source.update(Sha256::digest(&script));
-                files.push(Placed {
-                    path: path.to_owned(),
-                    size: u32::try_from(script.len()).map_err(|_| "script too large")?,
-                    from: From::Script(script),
-                    offset: 0,
-                });
-                continue;
-            }
-            let size = match kept(path) {
-                Kept::Whole => entry.size,
-                Kept::Name => 0,
+            let (size, from) = match kept(path) {
+                Kept::Whole if path == crate::EXEC => {
+                    source.update(Sha256::digest(&script));
+                    let size = u32::try_from(script.len()).map_err(|_| "script too large")?;
+                    (size, From::Script(std::mem::take(&mut script)))
+                }
+                Kept::Whole => (entry.size, From::Archives(entry)),
+                Kept::Name => (0, From::Archives(entry)),
                 Kept::Dropped => continue,
             };
             files.push(Placed {
                 path: path.to_owned(),
-                from: From::Archives(entry),
+                from,
                 size,
                 offset: 0,
             });

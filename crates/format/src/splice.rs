@@ -1,8 +1,8 @@
-//! The Amantes amentes scenes the 18+ script lacks, spliced into it (`research/splice.md`): the five extra stories, the
-//! `re_13_2` branch behind the flag `g_hint`, the tail of `re_13_13_e2`, and the stores of the flags that unlock them.
+//! The Amantes amentes scenes the 18+ script lacks, spliced into it (`research/splice.md`).
 //!
-//! It lives here because it turns one [`Exec`] into another and reads no file; `install` calls it for the Vita's
-//! `game.dat` and for the desktop.
+//! They are the five extra stories, the `re_13_2` branch behind the flag `g_hint`, the tail of `re_13_13_e2`, and the
+//! stores of the flags that unlock them. It lives here because it turns one [`Exec`] into another and reads no file;
+//! `install` calls it for the Vita's `game.dat` and for the desktop.
 //!
 //! Everything new follows the end of its section, so no offset, index or address of the 18+ script moves. The only
 //! edits in place are jumps out to a stub. With no flag set, an 18+ label therefore plays as before, the closing
@@ -47,8 +47,11 @@ const TAIL_LEN: u32 = 0x1417;
 const TAIL_HOOK: u32 = 0x0023_2363;
 const TAIL_HOOK_PUSH: u32 = 3000;
 
-/// Flags the Amantes amentes script stores 1 in at the head of a label, some only while another flag is set.
-const FLAG_STORES: [(&str, &[(&str, Option<&str>)]); 6] = [
+/// A flag to store 1 in, and the flag that must be set for it, if any.
+type FlagStore = (&'static str, Option<&'static str>);
+
+/// The flags the Amantes amentes script stores at the head of a label.
+const FLAG_STORES: [(&str, &[FlagStore]); 6] = [
     ("r_1_1_j", &[("g_wolf", None)]),
     ("r_6_6_r", &[("g_morgen", None)]),
     ("r_6_6_t", &[("g_morgen", None)]),
@@ -409,6 +412,14 @@ impl<'a> Splicer<'a> {
         if !held || !(label(&self.out, TAIL_OF)?..resume).contains(&TAIL_HOOK) {
             return Err(format!("{TAIL_OF} does not close at {TAIL_HOOK:#x}"));
         }
+        // The engine names a page's label, for its read mark and a save's title, by the last label before it. So the tail
+        // needs a row of its own, or it would mark the extra copied before it read. The row stands on a byte no run
+        // reaches, as the VM reports a label each time a run steps on one.
+        self.out.labels.push(Label {
+            name: TAIL_OF.to_owned(),
+            offset: len_u32(&self.out.code)?,
+        });
+        self.out.code.push(POP);
         let copy = self.copy(start..end)?;
         push_op(&mut self.out.code, JMP, resume);
         let mut stub = Vec::new();
@@ -437,7 +448,7 @@ impl<'a> Splicer<'a> {
     }
 
     /// Detours the `out_debug` print at the head of label `name` through the stores of `stores`, then the print.
-    fn store_flags(&mut self, name: &str, stores: &[(&str, Option<&str>)]) -> Result<(), String> {
+    fn store_flags(&mut self, name: &str, stores: &[FlagStore]) -> Result<(), String> {
         let mut head = Vec::new();
         let mut at = label(&self.out, name)? as usize;
         while head.len() < 6 {
@@ -475,5 +486,330 @@ impl<'a> Splicer<'a> {
         stub.extend_from_slice(&self.out.code[slot.start as usize..slot.end as usize]);
         push_op(&mut stub, JMP, slot.end);
         self.detour(slot, &stub)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::exec::Function;
+
+    const FUNCTIONS: [&str; 6] = [
+        "_ms_message",
+        "MALIE_LABLE",
+        "MALIE_WAIT",
+        "MALIE_END",
+        "sestop",
+        "out_debug",
+    ];
+
+    /// A made-up script, assembled label by label; its function ids start at `ids`, so the two scripts' differ.
+    struct Script {
+        exec: Exec,
+        ids: u32,
+    }
+
+    impl Script {
+        fn new(ids: u32, variables: &[&str]) -> Self {
+            let functions = FUNCTIONS
+                .iter()
+                .zip(ids..)
+                .map(|(name, id)| Function {
+                    name: (*name).to_owned(),
+                    id,
+                    offset: u32::from(*name != "out_debug"),
+                })
+                .collect();
+            let variables: Vec<Variable> = variables
+                .iter()
+                .zip((0..).step_by(4))
+                .map(|(name, address)| Variable {
+                    name: (*name).to_owned(),
+                    class: 3,
+                    address,
+                    size: 4,
+                    convention: 1,
+                })
+                .collect();
+            let exec = Exec {
+                memory_size: u32::try_from(variables.len() * 4).unwrap(),
+                variables,
+                functions,
+                labels: Vec::new(),
+                data: Vec::new(),
+                code: Vec::new(),
+                message_index: Vec::new(),
+                messages: Vec::new(),
+            };
+            Self { exec, ids }
+        }
+
+        fn at(&self) -> u32 {
+            u32::try_from(self.exec.code.len()).unwrap()
+        }
+
+        fn call(&mut self, name: &str) {
+            let n = FUNCTIONS.iter().position(|known| *known == name).unwrap();
+            let id = self.ids + u32::try_from(n).unwrap();
+            if name == "out_debug" {
+                self.exec
+                    .code
+                    .extend([CALL_ID_8, u8::try_from(id).unwrap(), 1]);
+            } else {
+                push_op(&mut self.exec.code, CALL, id);
+            }
+            self.exec.code.push(POP);
+        }
+
+        /// A label as the compiler opens one: its name, then its name's print.
+        fn label(&mut self, name: &str) {
+            let offset = self.at();
+            self.exec.labels.push(Label {
+                name: name.to_owned(),
+                offset,
+            });
+            for call in ["MALIE_LABLE", "out_debug"] {
+                let data = u16::try_from(self.exec.data.len()).unwrap();
+                let units = name.encode_utf16().chain([0]);
+                self.exec.data.extend(units.flat_map(u16::to_le_bytes));
+                self.exec.code.push(DATA_16);
+                self.exec.code.extend(data.to_le_bytes());
+                self.call(call);
+            }
+        }
+
+        fn say(&mut self, text: &str) {
+            let start = u32::try_from(self.exec.messages.len()).unwrap();
+            let units = text.encode_utf16();
+            self.exec.messages.extend(units.flat_map(u16::to_le_bytes));
+            let end = u32::try_from(self.exec.messages.len()).unwrap();
+            self.exec.messages.extend([0, 0]);
+            let index = u8::try_from(self.exec.message_index.len()).unwrap();
+            self.exec.message_index.push(start..end);
+            self.exec.code.extend([PUSH_8, index]);
+            self.call("_ms_message");
+        }
+
+        fn wait(&mut self, ms: u32, call: &str) {
+            push_op(&mut self.exec.code, PUSH_32, ms);
+            self.call(call);
+        }
+
+        fn load(&mut self, name: &str) {
+            let address = self.exec.variable(name).unwrap().address;
+            self.exec
+                .code
+                .extend([PUSH_8, u8::try_from(address).unwrap(), LOAD]);
+        }
+    }
+
+    fn fabula() -> Script {
+        let mut script = Script::new(10, &["malie", "g_hint"]);
+        for name in [
+            "r_1_1_j",
+            "r_6_6_r",
+            "r_6_6_t",
+            "ke_13_ke_13u",
+            "ma_13_13_ed",
+            "re_13_13_ed",
+        ] {
+            script.label(name);
+            script.call("MALIE_END");
+        }
+        script.label("re_13_13_q");
+        script.wait(BRANCH_WAIT_MS, "MALIE_WAIT");
+        script.label("re_13_13_d");
+        script.call("MALIE_END");
+        script.label("re_13_13_e2");
+        script.say("the 18+ end");
+        push_op(&mut script.exec.code, JMP, TAIL_HOOK);
+        script.exec.code.resize(TAIL_HOOK as usize, POP);
+        script.wait(TAIL_HOOK_PUSH, "sestop");
+        script.label("re_13_13_f");
+        script.call("MALIE_END");
+        script
+    }
+
+    fn amantes() -> Script {
+        let flags = [
+            "malie",
+            "makina",
+            "g_wolf",
+            "g_morgen",
+            "g_segen",
+            "g_amor",
+            "g_amanti",
+            "g_ru",
+            "g_re_13_2",
+        ];
+        let mut script = Script::new(40, &flags);
+        script.label("r_we");
+        script.load("malie");
+        script.exec.code.push(POP);
+        script.say("the extra");
+        let jump = script.at() + 5 + 1;
+        push_op(&mut script.exec.code, JMP, jump);
+        script.exec.code.push(0x05);
+        script.call("MALIE_END");
+        script.label("r_1");
+        script.label("re_13_13_e2");
+        let tail = script.at();
+        script.say("the tail");
+        let end = tail + TAIL_LEN;
+        push_op(&mut script.exec.code, JMP, end - 1);
+        script.exec.code.resize(end as usize, POP);
+        *script.exec.code.last_mut().unwrap() = 0x0F;
+        script.label("re_13_13_f");
+        script.label("re_13_2");
+        script.say("the branch");
+        script.call("MALIE_END");
+        script.label("system_onInit");
+        script
+    }
+
+    /// What a run from `label` shows, with the flags `set`: each call by name with what it was given, up to the script's
+    /// end; then the flags it left set.
+    fn play(exec: &Exec, name: &str, set: &[&str]) -> (Vec<String>, Vec<String>) {
+        let mut memory: HashMap<u32, u32> = set
+            .iter()
+            .map(|flag| (exec.variable(flag).unwrap().address, 1))
+            .collect();
+        let mut at = label(exec, name).unwrap();
+        let mut stack = Vec::new();
+        let mut shown = Vec::new();
+        loop {
+            let op = Op::decode(&exec.code, at as usize).unwrap();
+            at += op.len;
+            match op.code {
+                JMP => at = op.operand,
+                JZ => {
+                    if stack.pop() == Some(0) {
+                        at = op.operand;
+                    }
+                }
+                PUSH_8 | PUSH_32 | DATA_16 | DATA_32 => stack.push(op.operand),
+                LOAD => {
+                    let address = stack.pop().unwrap();
+                    stack.push(memory.get(&address).copied().unwrap_or(0));
+                }
+                STORE => {
+                    let address = stack.pop().unwrap();
+                    memory.insert(address, *stack.last().unwrap());
+                }
+                POP => {
+                    stack.pop().unwrap();
+                }
+                0x0F => {}
+                CALL | CALL_ID_8 | CALL_ID_32 => {
+                    let known = exec.functions.iter().find(|f| f.id == op.operand).unwrap();
+                    let given = stack.last().copied();
+                    let text =
+                        |units: Option<Vec<u16>>| String::from_utf16(&units.unwrap()).unwrap();
+                    match known.name.as_str() {
+                        "MALIE_END" => break,
+                        "_ms_message" => shown.push(text(exec.message_utf16(given.unwrap()))),
+                        "MALIE_LABLE" => shown.push(text(exec.data_utf16(given.unwrap()))),
+                        name => shown.push(format!(
+                            "{name} {}",
+                            if name == "out_debug" {
+                                text(exec.data_utf16(given.unwrap()))
+                            } else {
+                                given.unwrap().to_string()
+                            }
+                        )),
+                    }
+                }
+                code => panic!("opcode {code:#x} at {:#x}", op.at),
+            }
+        }
+        let left = exec
+            .variables
+            .iter()
+            .filter(|variable| memory.get(&variable.address) == Some(&1))
+            .map(|variable| variable.name.clone())
+            .collect();
+        (shown, left)
+    }
+
+    fn spliced() -> Exec {
+        let out = splice(fabula().exec, &amantes().exec).unwrap();
+        assert_eq!(Exec::parse(&out.to_bytes().unwrap()).unwrap(), out);
+        out
+    }
+
+    #[test]
+    fn an_extra_plays_in_the_18_plus_script() {
+        let (shown, _) = play(&spliced(), "r_we", &[]);
+        assert_eq!(shown, ["r_we", "out_debug r_we", "the extra"]);
+    }
+
+    #[test]
+    fn the_scenes_tail_plays_between_its_18_plus_text_and_the_credits() {
+        let (shown, _) = play(&spliced(), "re_13_13_e2", &[]);
+        assert_eq!(
+            shown[2..],
+            [
+                "the 18+ end",
+                "the tail",
+                "re_13_13_f",
+                "out_debug re_13_13_f"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_tails_pages_belong_to_its_scene_and_the_scene_still_starts_at_its_own_label() {
+        let out = spliced();
+        let fabula = fabula().exec;
+        let extras_end = label(&out, "r_we").unwrap();
+        let after = out
+            .labels
+            .iter()
+            .filter(|label| label.offset > extras_end)
+            .min_by_key(|label| label.offset);
+        assert_eq!(after.unwrap().name, TAIL_OF);
+        assert_eq!(label(&out, TAIL_OF), label(&fabula, TAIL_OF));
+    }
+
+    #[test]
+    fn the_branch_is_entered_only_with_the_hint_flag() {
+        let out = spliced();
+        let (off, _) = play(&out, "re_13_13_q", &[]);
+        assert_eq!(off, play(&fabula().exec, "re_13_13_q", &[]).0);
+        let (on, _) = play(&out, "re_13_13_q", &["g_hint"]);
+        assert_eq!(
+            on[2..],
+            [
+                "MALIE_WAIT 4000",
+                "re_13_2",
+                "out_debug re_13_2",
+                "the branch"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_routes_end_unlocks_its_extra_and_shows_what_it_showed() {
+        let out = spliced();
+        for (label, flags) in [
+            ("r_1_1_j", vec!["g_wolf"]),
+            ("r_6_6_t", vec!["g_morgen"]),
+            ("ke_13_ke_13u", vec!["g_segen"]),
+            ("ma_13_13_ed", vec!["g_amor"]),
+            ("re_13_13_ed", vec!["g_ru"]),
+        ] {
+            let (shown, left) = play(&out, label, &[]);
+            assert_eq!(shown, play(&fabula().exec, label, &[]).0, "{label}");
+            assert_eq!(left, flags, "{label}");
+        }
+        let (_, left) = play(&out, "re_13_13_ed", &["g_re_13_2"]);
+        assert_eq!(left, ["g_amanti", "g_re_13_2", "g_ru"]);
+    }
+
+    #[test]
+    fn a_script_with_another_seam_is_refused() {
+        let mut other = fabula().exec;
+        other.code[TAIL_HOOK as usize + 1] ^= 1;
+        assert!(splice(other, &amantes().exec).is_err());
     }
 }

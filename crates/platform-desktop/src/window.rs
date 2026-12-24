@@ -12,7 +12,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use engine::{Engine, Input, Pace};
-use format::exec::Exec;
 use gfx::{HEIGHT, Renderer as _, WIDTH};
 use render_wgpu::{Grid, Surface, letterbox};
 use winit::application::ApplicationHandler;
@@ -26,8 +25,7 @@ use winit::window::{Window, WindowId};
 use output::Output;
 
 use crate::{
-    Loader, Options, TextLog, archives, capture_and_file_io, load_system, read, sound, start,
-    summarise,
+    Loader, Options, TextLog, archives, capture_and_file_io, load_system, sound, start, summarise,
 };
 
 const TITLE: &str = "marie";
