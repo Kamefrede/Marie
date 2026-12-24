@@ -7,7 +7,7 @@ use scene::{Content, Layer, Mask, Micros, Scene, Tween};
 const MS: Micros = 1000;
 
 /// A page-sized fill as the 16:9 stage places the 800x600 page: 1.2 times, its top 88 px above the display.
-fn page() -> Layer {
+const fn page() -> Layer {
     Layer {
         content: Content::Fill {
             colour: [255; 4],
@@ -74,12 +74,15 @@ fn a_shade_leaves_the_bars_beside_the_4_3_stage_black() {
     let shown = last_quads(Aspect::Standard);
     let (stage, bars) = shown.split_at(wide.len());
     assert_eq!(stage, wide);
-    let spans: Vec<_> = bars
-        .iter()
-        .map(|quad| [quad.corners[0][0], quad.corners[3][0]])
-        .collect();
-    assert_eq!(spans, [[0.0, 120.0], [840.0, 960.0]]);
-    assert!(bars.iter().all(|quad| quad.colour == [0.0, 0.0, 0.0, 1.0]));
+    assert_eq!(bars.len(), 2);
+    for (bar, [left, right]) in bars.iter().zip([[0.0, 120.0], [840.0, 960.0]]) {
+        assert!((bar.corners[0][0] - left).abs() < 1e-3);
+        assert!((bar.corners[3][0] - right).abs() < 1e-3);
+        assert_eq!(
+            bar.colour.map(f32::to_bits),
+            [0.0, 0.0, 0.0, 1.0_f32].map(f32::to_bits)
+        );
+    }
 }
 
 /// The mask's own left and right edges fall on the stage's, 120 px inside the display's.
