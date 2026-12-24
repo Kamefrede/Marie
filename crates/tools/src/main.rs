@@ -102,6 +102,7 @@ mod long_walk;
 mod page_diff;
 mod page_fold;
 mod presses;
+mod read_marks;
 mod replay;
 mod route_walk;
 mod scene_frame;
@@ -214,6 +215,10 @@ fn main() -> ExitCode {
         Some((command, [dir, amantes, names @ ..])) if command == "all-ages-files" => {
             all_ages::files(dir.as_ref(), amantes.as_ref(), names)
         },
+        Some((command, [flag, dir, only @ ..])) if command == "read-marks-check" && flag == "--all-ages" => {
+            read_marks::run(dir.as_ref(), only, true)
+        }
+        Some((command, [dir, only @ ..])) if command == "read-marks-check" => read_marks::run(dir.as_ref(), only, false),
         Some((command, [dir])) if command == "story-check" => story_check::run(dir.as_ref(), false),
         Some((command, [flag, dir])) if command == "story-check" && flag == "--all-ages" => {
             story_check::run(dir.as_ref(), true)
@@ -261,7 +266,7 @@ fn main() -> ExitCode {
         Some((command, rest)) if command == "text-timeline" => text_timeline::main(rest),
         Some((command, rest)) if command == "drawlist-diff" => drawlist_diff::main(rest),
         Some((command, rest)) if command == "page-diff" => page_diff::main(rest),
-        _ => Err("usage: tools bench-prep <out-dir> <picture.dzi | audio.ogg | movie.webm>... | tools extract <game-dir> <path> <out> | tools scene-frame <bench-dir> <picture.dzi> <level> <ext> <out.rgba> | tools global-save [--replace-own] [--g-pro] <path> | tools extra-save <save tree> | tools text-timeline [--frames] [--segments] <a.jsonl> [<b.jsonl>] | tools vm-run <data-dir> <out.jsonl> <frames> <inputs.jsonl> | tools trace-align <marie.jsonl> <reference.jsonl> [<reference-b.jsonl>] | tools vita-install [--every <n>] [--picture <dzi>]... [--pictures <list>] [--check] <steam-data-dir> <data4.dat> <out-dir> | tools replay <data4.dat> <out-dir> <frame>... | tools shade <out-dir> <frame>... | tools frame-compare <a.ppm> <b.ppm> [edges.pgm] | tools chapter-sweep <trace.jsonl> --from <label> --to <label> | tools script-sweep <data-dir> <out.txt> | tools engine-sweep <data-dir> <out.txt> | tools long-walk <data-dir> <pages> [<start-label>] | tools engine-sweep --through <data-dir> <flag,...|-> <label>... | tools engine-sweep --presses <data-dir> <seed> <runs> <out.txt> | tools page-fold <pages.jsonl> <out.jsonl> | tools sound-rates <game-dir> [<name>...] | tools text-codes <data-dir> [<message>...] | tools text-atlas <data-dir> | tools frame-work <data-dir> <pages> <label>... | tools text-fit <data-dir> [--short-box | --ppem <n>] | tools all-ages-check <data-dir> [<label>...] | tools story-check <game-dir> | tools drawlist-diff [--times] [--trace <marie trace.jsonl>] [--offset-ms <ms>] <pc.jsonl> <marie.jsonl> | tools page-diff <pc.jsonl> <ours.jsonl>".to_owned()),
+        _ => Err("usage: tools bench-prep <out-dir> <picture.dzi | audio.ogg | movie.webm>... | tools extract <game-dir> <path> <out> | tools scene-frame <bench-dir> <picture.dzi> <level> <ext> <out.rgba> | tools global-save [--replace-own] [--g-pro] <path> | tools extra-save <save tree> | tools text-timeline [--frames] [--segments] <a.jsonl> [<b.jsonl>] | tools vm-run <data-dir> <out.jsonl> <frames> <inputs.jsonl> | tools trace-align <marie.jsonl> <reference.jsonl> [<reference-b.jsonl>] | tools vita-install [--every <n>] [--picture <dzi>]... [--pictures <list>] [--check] <steam-data-dir> <data4.dat> <out-dir> | tools replay <data4.dat> <out-dir> <frame>... | tools shade <out-dir> <frame>... | tools frame-compare <a.ppm> <b.ppm> [edges.pgm] | tools chapter-sweep <trace.jsonl> --from <label> --to <label> | tools script-sweep <data-dir> <out.txt> | tools engine-sweep <data-dir> <out.txt> | tools long-walk <data-dir> <pages> [<start-label>] | tools engine-sweep --through <data-dir> <flag,...|-> <label>... | tools engine-sweep --presses <data-dir> <seed> <runs> <out.txt> | tools page-fold <pages.jsonl> <out.jsonl> | tools sound-rates <game-dir> [<name>...] | tools text-codes <data-dir> [<message>...] | tools text-atlas <data-dir> | tools frame-work <data-dir> <pages> <label>... | tools text-fit <data-dir> [--short-box | --ppem <n>] | tools all-ages-check <data-dir> [<label>...] | tools read-marks-check [--all-ages] <data-dir> [<label>...] | tools story-check <game-dir> | tools drawlist-diff [--times] [--trace <marie trace.jsonl>] [--offset-ms <ms>] <pc.jsonl> <marie.jsonl> | tools page-diff <pc.jsonl> <ours.jsonl>".to_owned()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

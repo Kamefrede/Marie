@@ -315,3 +315,78 @@ fn a_page_that_waits_in_a_function_counts_under_the_storys_label() {
     let (head, _) = saves::slot::load(&store, slot).unwrap();
     assert_eq!(exec.labels[head.label as usize].name, LABEL);
 }
+
+/// The compiler's own labels (`$L...`) stand inside a story label, after a choice's arms: a page past one still counts
+/// under the story's, and the slot names it.
+#[test]
+fn a_page_past_a_compilers_label_counts_under_the_storys_label() {
+    let mut exec = exec();
+    let mut code = Vec::new();
+    say(&mut code, &[BEFORE]);
+    let inside = u32::try_from(code.len()).unwrap();
+    say(&mut code, &ADULT);
+    code.push(0x05);
+    exec.code = code;
+    exec.labels[2] = Label {
+        name: "$L00000168".to_owned(),
+        offset: inside,
+    };
+
+    let mut store = saves::slot::Memory::default();
+    let mut engine = boot(&exec, &mut store, true, false);
+    for _ in 0..2 {
+        engine.input(Input::Confirm, &mut Ignore).unwrap();
+        steps(&mut engine, 3);
+    }
+    engine.store_system(&mut store).unwrap();
+    let saves::system::Found::Read(system) = saves::system::load(&mut store).unwrap() else {
+        panic!("no system file");
+    };
+    assert!(!system.read.is_empty());
+    for (name, _) in &system.read {
+        assert_eq!(name.split('#').next(), Some(LABEL));
+    }
+}
+
+/// Builds before 2026-12-24 filed every page and pick under a function or a compiler's label. A load drops those and
+/// keeps the story's.
+#[test]
+fn marks_under_no_story_label_are_dropped_at_the_load() {
+    let mut exec = exec();
+    exec.functions.push(Function {
+        name: "_ms_page".into(),
+        id: 1,
+        offset: 0,
+    });
+    exec.labels.push(Label {
+        name: "_ms_page".to_owned(),
+        offset: 0,
+    });
+    exec.labels.push(Label {
+        name: "$L00000168".to_owned(),
+        offset: 0,
+    });
+    let mark = |name: &str| (name.to_owned(), BEFORE);
+    let kept = [
+        mark(LABEL),
+        mark(&format!("{LABEL}#shared")),
+        mark(&format!("{LABEL}#all-ages")),
+    ];
+    let lost = ["_ms_page", "_ms_page#shared", "$L00000168", "no_label"].map(mark);
+    let mut store = saves::slot::Memory::default();
+    let system = saves::system::System {
+        read: [kept.as_slice(), &lost].concat(),
+        picked: vec![(LABEL.to_owned(), 4, 1), ("_ms_page".to_owned(), 4, 1)],
+        ..Default::default()
+    };
+    saves::system::store(&mut store, &system).unwrap();
+
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.load_system(&mut store).unwrap();
+    engine.store_system(&mut store).unwrap();
+    let saves::system::Found::Read(system) = saves::system::load(&mut store).unwrap() else {
+        panic!("no system file");
+    };
+    assert_eq!(system.read, kept);
+    assert_eq!(system.picked, [(LABEL.to_owned(), 4, 1)]);
+}

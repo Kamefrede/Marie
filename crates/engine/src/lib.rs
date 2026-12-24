@@ -31,7 +31,7 @@ pub mod translation;
 pub mod voice_pauses;
 pub mod yes_no;
 
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
@@ -2329,12 +2329,35 @@ impl<'a> Engine<'a> {
                 .map_err(|error| format!("system file global {name}: {error}"))?;
         }
         self.run.system = system;
+        self.drop_unnamed_marks();
         self.audio.push(Audio::Volumes(config::volumes(
             &self.run.system,
             self.run.voice_character,
             self.run.fading_voice_character,
         )));
         Ok(false)
+    }
+
+    /// Drops the read marks and the picks that go under no story label. Builds before 2026-12-24 filed every page under
+    /// `_ms_page`, the function it waits in, so such a mark tells nothing of what was read.
+    fn drop_unnamed_marks(&mut self) {
+        let story: BTreeSet<&str> = self
+            .exec
+            .labels
+            .iter()
+            .map(|label| label.name.as_str())
+            .filter(|name| !name.starts_with('$') && self.exec.function(name).is_none())
+            .collect();
+        let system = &mut self.run.system;
+        system.read.retain(|(name, _)| {
+            let label = [ALL_AGES_MARK, SHARED_MARK]
+                .iter()
+                .find_map(|mark| name.strip_suffix(mark));
+            story.contains(label.unwrap_or(name))
+        });
+        system
+            .picked
+            .retain(|(name, _, _)| story.contains(name.as_str()));
     }
 
     /// The player leaves the app for the home screen or puts the device in standby: a Config change not written yet is
@@ -5506,24 +5529,20 @@ impl<'a> Engine<'a> {
         let mut innermost = None;
         for ip in ips {
             innermost.get_or_insert(ip);
-            let named = self
-                .exec
-                .labels
-                .iter()
-                .filter(|label| label.offset <= ip && !label.name.starts_with('$'));
-            let nearest = named.max_by_key(|label| label.offset);
-            if nearest.is_some_and(|label| self.exec.function(&label.name).is_none()) {
+            let named = self.label_at(ip);
+            if named.is_some_and(|label| self.exec.function(&label.name).is_none()) {
                 return ip;
             }
         }
         innermost.unwrap_or(0)
     }
 
+    /// The last label at or before `ip` that the script names: the compiler's own (`$L...`) stand inside a story label.
     fn label_at(&self, ip: u32) -> Option<&format::exec::Label> {
         self.exec
             .labels
             .iter()
-            .filter(|label| label.offset <= ip)
+            .filter(|label| label.offset <= ip && !label.name.starts_with('$'))
             .max_by_key(|label| label.offset)
     }
 
