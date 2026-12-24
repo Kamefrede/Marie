@@ -232,7 +232,8 @@ def play(root, bench, display):
             now = time.monotonic()
             trace.read()
             memory = bench / "out/memory.csv"
-            size = memory.stat().st_size if memory.exists() else 0
+            # A busy machine can take 30 s over the 100 frames between two memory rows: the trace grows between them.
+            size = sum(each.stat().st_size for each in (memory, bench / "out/trace.jsonl") if each.exists())
             if size != rows:
                 rows, grown = size, now
             if (bench / "out/done.txt").exists():
