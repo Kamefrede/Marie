@@ -219,7 +219,7 @@ fn input(engine: &mut Engine<'_>, input: Input) -> Vec<Audio> {
 fn slots(store: &impl saves::slot::Store) -> usize {
     let list = store.list().unwrap();
     list.iter()
-        .filter(|entry| saves::slot::Slot::from_file_name(&entry.name).is_some())
+        .filter(|name| saves::slot::Slot::from_file_name(name).is_some())
         .count()
 }
 
@@ -416,7 +416,7 @@ fn save_from_the_menu_asks_before_an_overwrite_and_loads_as_the_page_stood() {
     let mut pictures = WithFile::default();
     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join(format!("../../target/menu-saves-{}", std::process::id()));
-    let mut store = saves::dir::Dir::new(path);
+    let mut store = saves::dir::Dir::new(path, || 0);
     engine.set_config("InputComment", "FALSE".to_owned());
 
     input(&mut engine, Input::Menu);
@@ -510,7 +510,7 @@ fn the_comment_box_saves_its_text_and_escape_keeps_the_slots_own() {
     let mut pictures = WithFile::default();
     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join(format!("../../target/menu-comments-{}", std::process::id()));
-    let mut store = saves::dir::Dir::new(path);
+    let mut store = saves::dir::Dir::new(path, || 0);
     assert_eq!(engine.config("InputComment"), "TRUE");
     let thumbnail = |byte| {
         Thumbnail(vec![
@@ -611,7 +611,7 @@ fn the_comment_box_plays_mouseover_as_it_opens_under_the_pointer() {
         "../../target/menu-comment-hover-{}",
         std::process::id()
     ));
-    let mut store = saves::dir::Dir::new(path);
+    let mut store = saves::dir::Dir::new(path, || 0);
     input(&mut engine, Input::Menu);
     engine.wants_thumbnail = false;
     step(&mut engine, &mut store, &mut pictures, 1);
@@ -859,6 +859,84 @@ fn a_page_after_a_voice_cut_by_a_click_waits_the_letters_time() {
     assert!(engine.end.is_some());
 }
 
+/// Opens the menu, taps its quick button at `tap` and runs the menu's close out.
+fn quick(
+    engine: &mut Engine<'_>,
+    store: &mut saves::slot::Memory,
+    pictures: &mut WithFile,
+    tap: Input,
+) {
+    input(engine, Input::Menu);
+    steps(engine, 1);
+    input(engine, tap);
+    for _ in 0..CLOSE_FRAMES {
+        engine.step(&mut Ignore, pictures).unwrap();
+        engine.file_io(store, pictures).unwrap();
+    }
+    assert!(engine.menu.is_none());
+}
+
+/// The newest quick save's file goes bad while the question stands, or before it is asked: either way the page stays
+/// and a box says so.
+#[test]
+fn a_quick_load_of_a_damaged_save_says_so_and_keeps_the_page() {
+    let exec = exec();
+    let mut engine = at_page_wait(&exec);
+    let mut pictures = WithFile::default();
+    let mut store = saves::slot::Memory {
+        frame: Some(saves::slot::Thumbnail(vec![
+            7;
+            usize::from(
+                saves::slot::THUMB_WIDTH
+            ) * usize::from(
+                saves::slot::THUMB_HEIGHT
+            ) * 4
+        ])),
+        ..saves::slot::Memory::default()
+    };
+    let quick_slot = saves::slot::Slot {
+        kind: saves::slot::Kind::Quick,
+        number: 1,
+    };
+    engine
+        .save_slot(&mut store, quick_slot, String::new())
+        .unwrap();
+    let qload = Input::Tap { x: 480.0, y: 30.0 };
+    let whole = store.files.clone();
+    for bad_after_the_question in [true, false] {
+        store.files.clone_from(&whole);
+        let damage = |store: &mut saves::slot::Memory| {
+            for (name, bytes) in &mut store.files {
+                if *name == quick_slot.file_name() {
+                    *bytes.last_mut().unwrap() ^= 1;
+                }
+            }
+        };
+        if !bad_after_the_question {
+            damage(&mut store);
+        }
+        quick(&mut engine, &mut store, &mut pictures, qload);
+        if bad_after_the_question {
+            damage(&mut store);
+            steps(&mut engine, 16);
+            input(&mut engine, Input::Confirm);
+            for _ in 0..32 {
+                steps(&mut engine, 1);
+                engine.file_io(&mut store, &mut pictures).unwrap();
+            }
+        }
+        assert_eq!(
+            engine.yes_no.as_ref().map(engine::yes_no::YesNo::prompt),
+            Some(engine::UNREAD_QUICK)
+        );
+        assert_eq!(engine.page, [7], "the page stays");
+        steps(&mut engine, 16);
+        input(&mut engine, Input::Confirm);
+        steps(&mut engine, 16);
+        assert!(engine.yes_no.is_none());
+    }
+}
+
 /// Quick load with no quick slot does nothing; quick save writes `Quick Save 1` and shows a notice a click closes, or
 /// that closes itself 2.5 s after it opened;
 /// quick load then asks, No keeps the page, and Yes fades to black over 500 ms and gives the page back as it stood at
@@ -881,19 +959,6 @@ fn quick_save_writes_the_quick_slot_with_a_notice_and_quick_load_asks_then_reads
     };
     let qsave = Input::Tap { x: 280.0, y: 30.0 };
     let qload = Input::Tap { x: 480.0, y: 30.0 };
-    let quick = |engine: &mut Engine<'_>,
-                 store: &mut saves::slot::Memory,
-                 pictures: &mut WithFile,
-                 tap: Input| {
-        input(engine, Input::Menu);
-        steps(engine, 1);
-        input(engine, tap);
-        for _ in 0..CLOSE_FRAMES {
-            engine.step(&mut Ignore, pictures).unwrap();
-            engine.file_io(store, pictures).unwrap();
-        }
-        assert!(engine.menu.is_none());
-    };
     quick(&mut engine, &mut store, &mut pictures, qload);
     assert!(engine.yes_no.is_none(), "no quick slot: nothing opens");
     assert_eq!(slots(&store), 0);
@@ -1773,7 +1838,7 @@ fn save_is_readied_before_it_opens_and_uploads_only_a_changed_thumbnail() {
     let mut pictures = WithFile::default();
     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join(format!("../../target/menu-readied-{}", std::process::id()));
-    let mut store = saves::dir::Dir::new(path);
+    let mut store = saves::dir::Dir::new(path, || 0);
     engine.set_config("InputComment", "FALSE".to_owned());
     input(&mut engine, Input::Menu);
     store.frame = Some(Thumbnail(vec![

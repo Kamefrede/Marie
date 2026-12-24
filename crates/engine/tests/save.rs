@@ -1190,7 +1190,7 @@ fn auto_slots(store: &saves::slot::Memory) -> Vec<u32> {
     let mut numbers: Vec<u32> = store
         .files
         .iter()
-        .filter_map(|(entry, _)| saves::slot::Slot::from_file_name(&entry.name))
+        .filter_map(|(name, _)| saves::slot::Slot::from_file_name(name))
         .filter(|slot| slot.kind == saves::slot::Kind::Auto)
         .map(|slot| slot.number)
         .collect();
@@ -1210,7 +1210,7 @@ fn a_shown_choice_takes_one_auto_save_into_the_next_auto_slot() {
     assert_eq!(auto_slots(&store), [1], "one auto save at the choice");
     let (head, _) = saves::slot::load(
         &store,
-        saves::slot::Slot::from_file_name(&store.files[0].0.name).unwrap(),
+        saves::slot::Slot::from_file_name(&store.files[0].0).unwrap(),
     )
     .unwrap();
     assert!(

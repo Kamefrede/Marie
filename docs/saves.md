@@ -11,7 +11,11 @@ A player's saves live in `ux0:data/marie/dies-irae/saves` (Vita) and survive a r
   damaged or gone, the previous one loads, `log.txt` gets a line, and no box opens. The damaged bytes stay as
   `system-damaged-<n>.msy`. When neither reads, the game starts as new and one box (`engine::UNREAD_SYSTEM`) says so. Slot saves are
   files of their own and are not touched.
-- **The slot file names and the head** that `saves::slot` lists a page from.
+- **The slot file**, `saves::slot`: its name, then `MRSH`, `HEAD_VERSION`, the CRC-32 of every byte after it, the time of the
+  save, the head and the story save. The time is the player's local clock, in seconds since 1970. The screens' dates, the `new`
+  badge and Quick Load go by that time, never by the file's own, so saves copied back from a backup keep their order. A file cut
+  short or changed anywhere shows as unreadable. A load of one says so in a box (`engine::UNREAD_SAVE`, `engine::UNREAD_QUICK`)
+  and the game stays where it was. Quick Load never takes an older save in its place.
 - **What the bytes mean**: script memory and `ip`/`sp`/`fp` index the released scenario. An update that changes the compiled scenario
   the VM runs strands every save as surely as a layout change does.
 

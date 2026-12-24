@@ -14,8 +14,6 @@ pub const OVERWRITE: u64 = 0xa554_7ef2_d4a8_67d1;
 pub const QUICK_SAVED: u64 = 0x6e16_9951_29b0_cb28;
 /// The key of the menu's quick load question (row 5): the literal `0x76988c` of its `mb_yesno` box (`0x64ef00`).
 pub const QUICK_LOAD: u64 = 0x3eb4_fadf_0b72_c409;
-/// The key of the notice the menu's quick load shows when its slot's file is missing (row 4): literal `0x7698a8`.
-pub const QUICK_MISSING: u64 = 0x8b5b_0bea_ca80_6ac6;
 /// The key of the save comment box's prompt (row 36): the literal `0x719180` the PC's `0x4ef9a0` hands its
 /// `mb_input` box.
 pub const COMMENT: u64 = 0x0d9a_aa31_153e_c9f1;

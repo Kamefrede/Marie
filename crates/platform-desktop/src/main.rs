@@ -35,6 +35,7 @@
 //! `data1.dat` to `data4.dat`. It writes its saves and nothing else.
 
 mod archives;
+mod clock;
 mod drawlist;
 mod movie;
 mod reveal;
@@ -1139,7 +1140,7 @@ fn run(
     let mut frames = frames_csv(out)?;
     let mut sound = sound::Sound::new(out, Arc::clone(&vfs))?;
     let mut written = 0;
-    let mut store = saves::dir::Dir::new(out.join("saves"));
+    let mut store = saves::dir::Dir::new(out.join("saves"), clock::local_seconds);
     load_system(&mut engine, &mut store, options)?;
     let end = loop {
         if engine.frame >= max_frames {

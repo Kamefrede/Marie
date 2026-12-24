@@ -7,11 +7,12 @@
 use std::fs;
 use std::io::Write as _;
 use std::path::PathBuf;
-use std::time::UNIX_EPOCH;
 
-use crate::slot::{Entry, Store, Thumbnail};
+use crate::slot::{Store, Thumbnail};
 
 pub struct Dir {
+    /// The platform's local clock, as [`Store::now`] gives it.
+    clock: fn() -> u64,
     pub path: PathBuf,
     /// The story's frame as last drawn without a screen over it, set by the renderer's read back.
     pub frame: Option<Thumbnail>,
@@ -20,8 +21,9 @@ pub struct Dir {
 }
 
 impl Dir {
-    pub fn new(path: impl Into<PathBuf>) -> Self {
+    pub fn new(path: impl Into<PathBuf>, clock: fn() -> u64) -> Self {
         Self {
+            clock,
             path: path.into(),
             frame: None,
             frame_due: false,
@@ -109,7 +111,11 @@ fn at(path: &std::path::Path) -> impl Fn(std::io::Error) -> String + '_ {
 }
 
 impl Store for Dir {
-    fn list(&self) -> Result<Vec<Entry>, String> {
+    fn now(&self) -> u64 {
+        (self.clock)()
+    }
+
+    fn list(&self) -> Result<Vec<String>, String> {
         let error = |error| format!("{}: {error}", self.path.display());
         // Asked first: Vita3K's `read_dir` of a missing folder fails with ENOTDIR, not ENOENT (vita-checks-5).
         if !self.path.try_exists().map_err(error)? {
@@ -135,16 +141,7 @@ impl Store for Dir {
             if matches!(split(&name).1, Some("new" | "old")) {
                 continue;
             }
-            let modified = entry
-                .metadata()
-                .and_then(|meta| meta.modified())
-                .map_err(error)?;
-            out.push(Entry {
-                name,
-                time: modified
-                    .duration_since(UNIX_EPOCH)
-                    .map_or(0, |since| since.as_secs()),
-            });
+            out.push(name);
         }
         Ok(out)
     }
@@ -187,17 +184,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_write_replaces_the_slot_whole_and_lists_its_time() {
+    fn a_write_replaces_the_slot_whole() {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join(format!("../../target/slots-dir-{}", std::process::id()));
-        let mut dir = Dir::new(path);
-        assert_eq!(dir.list().unwrap(), []);
+        let mut dir = Dir::new(path, || 0);
+        assert_eq!(dir.list().unwrap(), Vec::<String>::new());
         dir.write("save-01.msv", b"one").unwrap();
         dir.write("save-01.msv", b"second").unwrap();
-        let listed = dir.list().unwrap();
-        assert_eq!(listed.len(), 1);
-        assert_eq!(listed[0].name, "save-01.msv");
-        assert!(listed[0].time > 0);
+        assert_eq!(dir.list().unwrap(), ["save-01.msv"]);
         assert_eq!(dir.read("save-01.msv", 3).unwrap(), b"sec");
         assert_eq!(dir.read("save-01.msv", usize::MAX).unwrap(), b"second");
         fs::remove_dir_all(&dir.path).unwrap();
@@ -208,7 +202,7 @@ mod tests {
     fn a_failed_write_keeps_the_old_save() {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join(format!("../../target/slots-full-{}", std::process::id()));
-        let mut dir = Dir::new(path);
+        let mut dir = Dir::new(path, || 0);
         dir.write("save-02.msv", b"old").unwrap();
         fs::create_dir_all(dir.path.join("save-02.msv.new")).unwrap();
         assert!(dir.write("save-02.msv", b"new").is_err());
@@ -229,10 +223,10 @@ mod tests {
                 "../../target/slots-crash-{}-{index}",
                 std::process::id()
             ));
-            let mut dir = Dir::new(path);
+            let mut dir = Dir::new(path, || 0);
             dir.write("save-03.msv", b"old").unwrap();
             dir.write_steps("save-03.msv", None, b"new", stop).unwrap();
-            let crashed = Dir::new(dir.path.clone());
+            let crashed = Dir::new(dir.path.clone(), || 0);
             let listed = crashed.list().unwrap();
             assert_eq!(listed.len(), 1, "step {index}");
             let kept = crashed.read("save-03.msv", usize::MAX).unwrap();
@@ -257,7 +251,7 @@ mod tests {
 
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join(format!("../../target/slots-held-{}", std::process::id()));
-        let mut dir = Dir::new(path);
+        let mut dir = Dir::new(path, || 0);
         dir.write("save-05.msv", b"old").unwrap();
         let held = fs::OpenOptions::new()
             .read(true)
@@ -278,7 +272,7 @@ mod tests {
     fn a_read_before_a_list_restores_the_set_aside_save() {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join(format!("../../target/slots-read-{}", std::process::id()));
-        let mut dir = Dir::new(path);
+        let mut dir = Dir::new(path, || 0);
         dir.write("save-04.msv", b"old").unwrap();
         dir.write_steps("save-04.msv", None, b"new", Step::OldAside)
             .unwrap();

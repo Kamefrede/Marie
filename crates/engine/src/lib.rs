@@ -1081,6 +1081,13 @@ pub const UNWRITTEN: &str =
 /// The notice a boot opens when neither the system file nor the one before it reads: ours, as the PC says nothing.
 pub const UNREAD_SYSTEM: &str = "Your settings and reading progress could not be read and start over. Your saves are not affected.";
 
+/// The notice a load opens when the picked save's file does not read: ours, as the PC says nothing.
+pub const UNREAD_SAVE: &str =
+    "This save cannot be read: its file is damaged or from another version of the game.";
+
+/// The notice Quick Load opens when the newest quick save does not read: no older one loads in its place.
+pub const UNREAD_QUICK: &str = "The newest quick save cannot be read: its file is damaged or from another version of the game.";
+
 /// A screen readied before it opens.
 enum Prepared {
     File(FileScreen),
@@ -4435,6 +4442,7 @@ impl<'a> Engine<'a> {
             self.tell_unwritten(error);
         }
         if let Some((file, page)) = &mut self.file {
+            file.newest = None;
             *page = Some(file.page);
         }
     }
@@ -4492,9 +4500,17 @@ impl<'a> Engine<'a> {
         self.tell_unwritten(error);
     }
 
+    /// Tells the player a save did not load, by `notice`, and logs why. What stood on the screen stays.
+    fn tell_unread(&mut self, notice: &str, error: &str) {
+        self.run
+            .missing
+            .push((self.frame, format!("save not loaded: {error}")));
+        self.yes_no = Some(YesNo::notice(notice.to_owned()));
+        self.asking = Ask::Notice;
+    }
+
     /// The menu's quick load asks first, as the PC's `0x64ef00` does: with no quick slot nothing opens (screens-2); a
-    /// slot this build cannot read gets the PC's missing-file notice (small choice: our store tells no missing file
-    /// from no save); a readable one gets a yes/no question.
+    /// newest one this build cannot read gets [`UNREAD_QUICK`]; a readable one gets a yes/no question.
     fn ask_quick_load(&mut self, store: &impl saves::slot::Store) {
         let newest = saves::slot::newest(store, saves::slot::Kind::Quick).and_then(|newest| {
             let Some(slot) = newest else {
@@ -4512,15 +4528,8 @@ impl<'a> Engine<'a> {
                 self.yes_no = Some(YesNo::new(prompt));
                 self.asking = Ask::QuickLoad(slot);
             }
-            Ok(Some(_)) => {
-                let prompt = self.prompt(translation::QUICK_MISSING);
-                self.yes_no = Some(YesNo::notice(prompt));
-                self.asking = Ask::Notice;
-            }
-            Err(error) => self
-                .run
-                .missing
-                .push((self.frame, format!("save store: {error}"))),
+            Ok(Some((slot, _))) => self.tell_unread(UNREAD_QUICK, &slot.file_name()),
+            Err(error) => self.tell_unread(UNREAD_QUICK, &error),
         }
     }
 
@@ -4534,9 +4543,7 @@ impl<'a> Engine<'a> {
         match saves::slot::load(store, slot) {
             Ok((_, save)) => self.load(save, pictures),
             Err(error) => {
-                self.run
-                    .missing
-                    .push((self.frame, format!("save store: {error}")));
+                self.tell_unread(UNREAD_QUICK, &error);
                 Ok(())
             }
         }
@@ -4609,11 +4616,40 @@ impl<'a> Engine<'a> {
         }
     }
 
+    /// Shows page `page` of the Save and Load screen as `store` holds it. A store that fails shows an empty page.
+    fn show_page(
+        &mut self,
+        store: &impl saves::slot::Store,
+        page: u32,
+        time: Micros,
+        pictures: &mut impl Pictures,
+    ) {
+        let Some((file, _)) = &mut self.file else {
+            return;
+        };
+        let (kind, slots) = FileScreen::page_slots(page);
+        // Finding the newest opens every file of the kind: once a kind, not at each page turn.
+        let known = file.newest.filter(|slot| slot.kind == kind);
+        let read = saves::slot::page(store, kind, slots.clone()).and_then(|states| {
+            let newest =
+                known.map_or_else(|| saves::slot::newest(store, kind), |slot| Ok(Some(slot)));
+            Ok((states, newest?))
+        });
+        let (states, newest) = read.unwrap_or_else(|error| {
+            self.run
+                .missing
+                .push((self.frame, format!("save store: {error}")));
+            (slots.map(|_| saves::slot::State::Empty).collect(), None)
+        });
+        file.newest = newest;
+        file.show(time, page, states, pictures);
+    }
+
     /// Reads what the Save and Load screen waits for from `store`: the page it turned to, a save to a slot, or, once its
     /// black is whole, the slot it loads. A pick of a filled slot in Save mode asks yes or no first. Back gives back
     /// what stood under the screen once the mask has closed: the title with Load focused, or the story's page. The
-    /// platform calls it after each input and step. A store that fails shows an empty page and joins `missing`, and
-    /// the screen still closes: a slot that cannot be read gives back what stood under it as Back does.
+    /// platform calls it after each input and step. A store that fails shows an empty page and joins `missing`. A
+    /// picked slot that cannot be read opens [`UNREAD_SAVE`] over the screen, which stays and reads its page again.
     ///
     /// # Errors
     /// When the read slot cannot be applied.
@@ -4673,26 +4709,32 @@ impl<'a> Engine<'a> {
             }
             _ => {}
         }
-        let Some((file, page)) = &mut self.file else {
+        let Some((_, page)) = &mut self.file else {
             return Ok(());
         };
         if let Some(page) = page.take() {
-            let (kind, slots) = FileScreen::page_slots(page);
-            let read = saves::slot::page(store, kind, slots.clone())
-                .and_then(|states| Ok((states, saves::slot::newest(store, kind)?)));
-            let (states, newest) = read.unwrap_or_else(|error| {
-                self.run
-                    .missing
-                    .push((self.frame, format!("save store: {error}")));
-                (slots.map(|_| saves::slot::State::Empty).collect(), None)
-            });
-            file.newest = newest;
-            file.show(time, page, states, pictures);
+            self.show_page(store, page, time, pictures);
         }
+        let Some((file, page)) = &mut self.file else {
+            return Ok(());
+        };
         if !file.done(time) {
             return Ok(());
         }
         let picked = file.picked.map(|(command, _)| command);
+        let loaded = match picked {
+            Some(file_screen::Command::Load(slot)) => match saves::slot::load(store, slot) {
+                Ok((_, save)) => Some(save),
+                Err(error) => {
+                    file.picked = None;
+                    file.leave(time);
+                    *page = Some(file.page);
+                    self.tell_unread(UNREAD_SAVE, &error);
+                    return Ok(());
+                }
+            },
+            _ => None,
+        };
         file.free(pictures);
         self.file_page = file.page;
         self.file = None;
@@ -4703,14 +4745,8 @@ impl<'a> Engine<'a> {
                 at: None,
             });
         }
-        if let Some(file_screen::Command::Load(slot)) = picked {
-            match saves::slot::load(store, slot) {
-                Ok((_, save)) => return self.load(save, pictures),
-                Err(error) => self
-                    .run
-                    .missing
-                    .push((self.frame, format!("save store: {error}"))),
-            }
+        if let Some(save) = loaded {
+            return self.load(save, pictures);
         }
         if let Some(title) = &mut self.title {
             title.focus_on(time, title::Button::Load);

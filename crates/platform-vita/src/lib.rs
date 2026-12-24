@@ -5,6 +5,7 @@ mod alloc;
 mod audio_out;
 mod audiodec;
 mod clib;
+mod clock;
 mod gxm;
 mod ime;
 mod input;
@@ -25,6 +26,7 @@ pub use alloc::{LoggingAlloc, heap_split, site};
 pub use audio_out::AudioOut;
 pub use audiodec::{AudioCodec, AudioDecoder};
 pub use clib::{decode_png, decode_webp, decode_webp_into};
+pub use clock::local_seconds;
 pub use gxm::{
     DrawProbe, Filter, ProgramsId, QuadId, Renderer, TexelFormat, TextureId, TextureMemory,
     flipped_at,

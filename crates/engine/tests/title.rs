@@ -793,7 +793,10 @@ fn a_boot_that_lost_both_system_files_says_so_and_goes_on() {
 fn a_failing_store_logs_and_back_still_closes_the_screen() {
     struct Broken;
     impl saves::slot::Store for Broken {
-        fn list(&self) -> Result<Vec<saves::slot::Entry>, String> {
+        fn now(&self) -> u64 {
+            0
+        }
+        fn list(&self) -> Result<Vec<String>, String> {
             Err("locked".into())
         }
         fn read(&self, _: &str, _: usize) -> Result<Vec<u8>, String> {
@@ -918,6 +921,67 @@ fn a_slot_saved_in_the_story_loads_from_the_titles_load() {
     assert!(engine.title.is_none());
     assert_eq!(engine.page, page);
     assert_eq!(engine.natives.state().track, track);
+}
+
+/// A slot that went bad after its page was read: the load says so in a box, the Load screen stays and shows the slot as
+/// unreadable, and Back still leaves it.
+#[test]
+fn a_load_of_a_damaged_save_says_so_and_stays_on_the_load_screen() {
+    use saves::slot::{Memory, Slot, State, THUMB_HEIGHT, THUMB_WIDTH, Thumbnail};
+
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.load_global(&PROLOGUE_SEEN).unwrap();
+    let mut pictures = WithFile::default();
+    until_ready(&mut engine, &mut pictures);
+    let mut store = Memory {
+        frame: Some(Thumbnail(vec![
+            7;
+            usize::from(THUMB_WIDTH)
+                * usize::from(THUMB_HEIGHT)
+                * 4
+        ])),
+        ..Memory::default()
+    };
+    let mut saving = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    saving.load_global(&PROLOGUE_SEEN).unwrap();
+    until_ready(&mut saving, &mut Title);
+    saving.input(Input::Confirm, &mut Ignore).unwrap();
+    while saving
+        .save_slot(&mut store, Slot::save(1), String::new())
+        .is_err()
+    {
+        assert!(saving.frame < 8 * SCENARIO_FRAME, "no key wait to save at");
+        saving.step(&mut Ignore, &mut Title).unwrap();
+    }
+
+    tap_load(&mut engine);
+    through_open_sweep(&mut engine);
+    engine.file_io(&mut store, &mut pictures).unwrap();
+    engine.step(&mut Ignore, &mut pictures).unwrap();
+    *store.files[0].1.last_mut().unwrap() ^= 1;
+    engine.input(Input::Confirm, &mut Ignore).unwrap();
+    for _ in 0..=LOAD_BLACK_FRAMES {
+        engine.step(&mut Ignore, &mut pictures).unwrap();
+        engine.file_io(&mut store, &mut pictures).unwrap();
+    }
+    assert_eq!(
+        engine.yes_no.as_ref().map(engine::yes_no::YesNo::prompt),
+        Some(engine::UNREAD_SAVE)
+    );
+    let (file, _) = engine.file.as_ref().expect("the Load screen stays");
+    assert_eq!(file.slots[0], State::Unreadable);
+    assert!(engine.title.is_some());
+
+    for input in [Input::Confirm, Input::Cancel] {
+        engine.input(input, &mut Ignore).unwrap();
+        for _ in 0..MASK_FRAMES + 2 {
+            engine.step(&mut Ignore, &mut pictures).unwrap();
+            engine.file_io(&mut store, &mut pictures).unwrap();
+        }
+        assert!(engine.yes_no.is_none());
+    }
+    assert!(engine.file.is_none(), "Back leaves the screen");
 }
 
 /// The 500 ms of the load's black and of the screen's mask, in 30 fps frames.

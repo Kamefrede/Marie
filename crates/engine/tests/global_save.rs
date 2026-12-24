@@ -301,7 +301,11 @@ fn a_slot_load_keeps_the_system_files_unknown_sections() {
 struct Locked(saves::slot::Memory);
 
 impl saves::slot::Store for Locked {
-    fn list(&self) -> Result<Vec<saves::slot::Entry>, String> {
+    fn now(&self) -> u64 {
+        self.0.now()
+    }
+
+    fn list(&self) -> Result<Vec<String>, String> {
         Err("locked".to_owned())
     }
 

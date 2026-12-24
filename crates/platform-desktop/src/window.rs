@@ -108,7 +108,7 @@ pub fn run(
     )?;
     sound.waits = false;
     println!("saves in {}", saves.display());
-    let mut store = saves::dir::Dir::new(saves);
+    let mut store = saves::dir::Dir::new(saves, crate::clock::local_seconds);
     let mut engine = start(&exec, white, options, &mut loader)?;
     engine.run.mode = engine::Mode::Play;
     crate::take_voice_pauses(packs, &mut engine)?;

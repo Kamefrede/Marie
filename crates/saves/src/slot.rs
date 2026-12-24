@@ -1,13 +1,17 @@
 //! The slot files: one file a slot, our own head before the [`Save`], kept by a platform's [`Store`].
 //!
-//! A file is `MRSH`, a `u32` version, the head's length, the head (the comment, the label id, the thumbnail), then the
-//! save's bytes. The head is read alone, so a page of six slots costs six small reads. The slot's date is the file's
-//! own time, as the PC's (`FindFirstFileW`'s write time, screens-10): the head holds none.
+//! A file is `MRSH`, a `u32` version, the CRC-32 of every byte after it, the `u64` time of the save, the head's length,
+//! the head (the comment, the label id, the thumbnail), then the save's bytes. The time is the player's local clock, in
+//! seconds since 1970. The PC shows the file's write time (`FindFirstFileW`, screens-10), which a copy from a backup can
+//! change, so ours is kept in the file.
 
 use crate::{Reader, Save, Writer};
 
 const MAGIC: &[u8; 4] = b"MRSH";
-pub const HEAD_VERSION: u32 = 1;
+pub const HEAD_VERSION: u32 = 2;
+/// The bytes up to the checksum's end, then those up to the time's.
+const CHECKED_FROM: usize = 12;
+const TIMED: usize = CHECKED_FROM + 8;
 /// Slots the Save and Load screens page through: 8 pages of 6 (`itemMax: 48`, screens-8).
 pub const SLOTS: u32 = 48;
 /// The thumbnail's stored size, the PC's (its config defaults at `0x638ca0`).
@@ -19,10 +23,6 @@ pub const THUMB_HEIGHT: u16 = 160;
 const THUMB_BYTES: usize = THUMB_WIDTH as usize * THUMB_HEIGHT as usize * 4;
 /// The longest comment a head keeps, in bytes.
 pub const COMMENT_MAX: usize = 256;
-/// Bytes that always hold a whole head: the prefix, the comment, the label and the thumbnail.
-pub const HEAD_MAX: usize = 12 + 4 + COMMENT_MAX + 4 + 4 + THUMB_BYTES;
-/// The save's magic and version after the head: what a page reads of it to tell a save this build loads.
-const SAVE_PREFIX: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
@@ -114,19 +114,15 @@ pub struct Head {
     pub thumbnail: Thumbnail,
 }
 
-/// A file in the store and its write time, seconds since the Unix epoch in the player's local time.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Entry {
-    pub name: String,
-    pub time: u64,
-}
-
 /// Where a platform keeps the slot files. A write goes to a new file that is then renamed over the old one, so a
 /// crash or a full card leaves the old save whole.
 pub trait Store {
+    /// The player's local clock, in seconds since 1970: what a save made now carries.
+    fn now(&self) -> u64;
+    /// Every file's name.
     /// # Errors
     /// When the store cannot be listed.
-    fn list(&self) -> Result<Vec<Entry>, String>;
+    fn list(&self) -> Result<Vec<String>, String>;
     /// The file's first `len` bytes, or all of it when shorter.
     /// # Errors
     /// When the file cannot be read.
@@ -172,7 +168,7 @@ impl State {
 
 /// # Errors
 /// When the head's fields do not fit: a comment over [`COMMENT_MAX`] bytes or a thumbnail of the wrong size.
-pub fn to_bytes(head: &Head, save: &Save) -> Result<Vec<u8>, String> {
+pub fn to_bytes(head: &Head, time: u64, save: &Save) -> Result<Vec<u8>, String> {
     if head.comment.len() > COMMENT_MAX {
         return Err(format!("a comment of {} bytes", head.comment.len()));
     }
@@ -186,14 +182,17 @@ pub fn to_bytes(head: &Head, save: &Save) -> Result<Vec<u8>, String> {
     fields.0.extend_from_slice(&head.thumbnail.0);
     let mut out = Writer(MAGIC.to_vec());
     out.u32(HEAD_VERSION);
-    out.len(fields.0.len());
-    out.0.extend_from_slice(&fields.0);
-    out.0.extend_from_slice(&save.to_bytes()?);
+    let mut body = Writer(time.to_le_bytes().to_vec());
+    body.len(fields.0.len());
+    body.0.extend_from_slice(&fields.0);
+    body.0.extend_from_slice(&save.to_bytes()?);
+    out.u32(crc32fast::hash(&body.0));
+    out.0.extend_from_slice(&body.0);
     Ok(out.0)
 }
 
 enum Parsed<'a> {
-    Head(Head, &'a [u8]),
+    Head(Head, u64, &'a [u8]),
     Newer(u32),
 }
 
@@ -209,6 +208,10 @@ fn parse(bytes: &[u8]) -> Result<Parsed<'_>, String> {
     if version != HEAD_VERSION {
         return Err(format!("slot version {version}"));
     }
+    if input.u32()? != crc32fast::hash(input.0) {
+        return Err("damaged: its checksum does not match".into());
+    }
+    let time = input.u64()?;
     let len = input.u32()? as usize;
     let mut fields = Reader(input.take(len)?);
     let comment = fields.str()?;
@@ -226,6 +229,7 @@ fn parse(bytes: &[u8]) -> Result<Parsed<'_>, String> {
             label,
             thumbnail,
         },
+        time,
         input.0,
     ))
 }
@@ -244,15 +248,14 @@ pub fn page(
         .map(|number| {
             let slot = Slot { kind, number };
             let name = slot.file_name();
-            let Some(entry) = entries.iter().find(|entry| entry.name == name) else {
+            if !entries.contains(&name) {
                 return State::Empty;
-            };
-            match store.read(&name, HEAD_MAX + SAVE_PREFIX).map(|bytes| {
+            }
+            match store.read(&name, usize::MAX).map(|bytes| {
                 parse(&bytes).map(|parsed| match parsed {
-                    Parsed::Head(head, save) if crate::loads(save) => State::Filled {
-                        head,
-                        time: entry.time,
-                    },
+                    Parsed::Head(head, time, save) if crate::loads(save) => {
+                        State::Filled { head, time }
+                    }
                     Parsed::Head(..) => State::Unreadable,
                     Parsed::Newer(version) => State::Newer(version),
                 })
@@ -264,15 +267,30 @@ pub fn page(
         .collect())
 }
 
-/// The newest filled slot of `kind`, for the screens' `new` badge.
+/// The time a slot file of this version carries, read from its first bytes alone.
+fn time(prefix: &[u8]) -> Option<u64> {
+    let ours = prefix.starts_with(MAGIC) && prefix.get(4..8)? == HEAD_VERSION.to_le_bytes();
+    ours.then_some(u64::from_le_bytes(
+        prefix.get(CHECKED_FROM..TIMED)?.try_into().ok()?,
+    ))
+}
+
+/// The newest slot of `kind` by the time its file carries.
+///
+/// A file that gives no time is older than any that does, and
+/// a damaged one still counts: Quick Load names the newest save rather than load an older one in its place.
 /// # Errors
 /// When the store cannot be listed.
 pub fn newest(store: &impl Store, kind: Kind) -> Result<Option<Slot>, String> {
     let entries = store.list()?;
     Ok(entries
         .iter()
-        .filter_map(|entry| Some((Slot::from_file_name(&entry.name)?, entry.time)))
-        .filter(|(slot, _)| slot.kind == kind)
+        .filter_map(|name| Slot::from_file_name(name))
+        .filter(|slot| slot.kind == kind)
+        .map(|slot| {
+            let prefix = store.read(&slot.file_name(), TIMED).unwrap_or_default();
+            (slot, time(&prefix).unwrap_or_default())
+        })
         .max_by_key(|(slot, time)| (*time, slot.number))
         .map(|(slot, _)| slot))
 }
@@ -283,7 +301,7 @@ pub fn load(store: &impl Store, slot: Slot) -> Result<(Head, Save), String> {
     let name = slot.file_name();
     let bytes = store.read(&name, usize::MAX)?;
     match parse(&bytes).map_err(|error| format!("{name}: {error}"))? {
-        Parsed::Head(head, save) => Ok((
+        Parsed::Head(head, _, save) => Ok((
             head,
             Save::from_bytes(save).map_err(|error| format!("{name}: {error}"))?,
         )),
@@ -296,13 +314,14 @@ pub fn load(store: &impl Store, slot: Slot) -> Result<(Head, Save), String> {
 /// # Errors
 /// When the head does not fit or the store cannot write; the slot's old file then stands.
 pub fn store(store: &mut impl Store, slot: Slot, head: &Head, save: &Save) -> Result<(), String> {
-    store.write(&slot.file_name(), &to_bytes(head, save)?)
+    let bytes = to_bytes(head, store.now(), save)?;
+    store.write(&slot.file_name(), &bytes)
 }
 
-/// A store in memory, for tests and tools. Its clock counts writes, so the latest write is the newest.
+/// A store in memory, for tests and tools. Its clock counts writes, so the latest save is the newest.
 #[derive(Default)]
 pub struct Memory {
-    pub files: Vec<(Entry, Vec<u8>)>,
+    pub files: Vec<(String, Vec<u8>)>,
     pub clock: u64,
     /// The thumbnail [`Store::thumbnail`] gives.
     pub frame: Option<Thumbnail>,
@@ -313,15 +332,19 @@ pub struct Memory {
 }
 
 impl Store for Memory {
-    fn list(&self) -> Result<Vec<Entry>, String> {
-        Ok(self.files.iter().map(|(entry, _)| entry.clone()).collect())
+    fn now(&self) -> u64 {
+        self.clock + 1
+    }
+
+    fn list(&self) -> Result<Vec<String>, String> {
+        Ok(self.files.iter().map(|(name, _)| name.clone()).collect())
     }
 
     fn read(&self, name: &str, len: usize) -> Result<Vec<u8>, String> {
         let (_, bytes) = self
             .files
             .iter()
-            .find(|(entry, _)| entry.name == name)
+            .find(|(kept, _)| kept == name)
             .ok_or_else(|| format!("{name}: no such file"))?;
         Ok(bytes[..len.min(bytes.len())].to_vec())
     }
@@ -331,12 +354,8 @@ impl Store for Memory {
             return Err(format!("{name}: no space"));
         }
         self.clock += 1;
-        let entry = Entry {
-            name: name.into(),
-            time: self.clock,
-        };
-        self.files.retain(|(kept, _)| kept.name != name);
-        self.files.push((entry, bytes.to_vec()));
+        self.files.retain(|(kept, _)| kept != name);
+        self.files.push((name.into(), bytes.to_vec()));
         Ok(())
     }
 
@@ -453,14 +472,57 @@ mod tests {
         assert_eq!(load(&memory, Slot::save(2)).unwrap(), (head(9), save(40)));
     }
 
+    /// One bad byte or a cut anywhere in the file shows the slot as unreadable, and no load takes it.
     #[test]
-    fn a_page_reads_only_the_heads() {
+    fn a_damaged_or_short_file_is_unreadable_wherever_the_damage_is() {
+        let whole = to_bytes(&head(1), 5, &save(1)).unwrap();
+        let last = whole.len() - 1;
+        let mut damaged = Vec::new();
+        for at in [CHECKED_FROM - 1, CHECKED_FROM, TIMED + 40, last - 30, last] {
+            let mut flipped = whole.clone();
+            flipped[at] ^= 0x10;
+            damaged.push(flipped);
+            damaged.push(whole[..at].to_vec());
+        }
+        for bytes in damaged {
+            let mut memory = Memory::default();
+            memory.write(&Slot::save(1).file_name(), &bytes).unwrap();
+            assert_eq!(
+                page(&memory, Kind::Save, 1..2).unwrap(),
+                [State::Unreadable]
+            );
+            assert!(load(&memory, Slot::save(1)).is_err());
+        }
+    }
+
+    /// Saves copied back from a backup in any order keep their dates and their newest one.
+    #[test]
+    fn copied_saves_keep_their_times_and_the_newest() {
         let mut memory = Memory::default();
-        store(&mut memory, Slot::save(1), &head(1), &save(1)).unwrap();
-        let bytes = to_bytes(&head(1), &save(1)).unwrap();
-        let head_len = bytes.len() - save(1).to_bytes().unwrap().len();
-        assert!(head_len <= HEAD_MAX);
-        assert!(matches!(parse(&bytes[..head_len]), Ok(Parsed::Head(..))));
+        for number in [4, 2] {
+            store(&mut memory, Slot::save(number), &head(1), &save(1)).unwrap();
+        }
+        let mut copied = Memory::default();
+        for (name, bytes) in memory.files.iter().rev() {
+            copied.write(name, bytes).unwrap();
+        }
+        assert_eq!(newest(&copied, Kind::Save).unwrap(), Some(Slot::save(2)));
+        assert_eq!(
+            page(&copied, Kind::Save, 2..5).unwrap(),
+            page(&memory, Kind::Save, 2..5).unwrap()
+        );
+    }
+
+    /// The newest save with a damaged body is still the newest: an older one does not take its place unsaid.
+    #[test]
+    fn a_damaged_newest_save_is_still_the_newest() {
+        let mut memory = Memory::default();
+        for number in [1, 2] {
+            store(&mut memory, Slot::save(number), &head(1), &save(1)).unwrap();
+        }
+        let (_, bytes) = memory.files.last_mut().unwrap();
+        *bytes.last_mut().unwrap() ^= 1;
+        assert_eq!(newest(&memory, Kind::Save).unwrap(), Some(Slot::save(2)));
     }
 
     #[test]
@@ -478,7 +540,7 @@ mod tests {
         memory
             .write(&Slot::save(1).file_name(), b"garbage")
             .unwrap();
-        let mut newer = to_bytes(&head(1), &save(1)).unwrap();
+        let mut newer = to_bytes(&head(1), 5, &save(1)).unwrap();
         newer[4..8].copy_from_slice(&(HEAD_VERSION + 1).to_le_bytes());
         memory.write(&Slot::save(2).file_name(), &newer).unwrap();
         let states = page(&memory, Kind::Save, 1..3).unwrap();
@@ -491,9 +553,11 @@ mod tests {
     #[test]
     fn a_save_of_another_build_shows_unreadable_on_the_page() {
         let mut memory = Memory::default();
-        let mut older = to_bytes(&head(1), &save(1)).unwrap();
+        let mut older = to_bytes(&head(1), 5, &save(1)).unwrap();
         let head_len = older.len() - save(1).to_bytes().unwrap().len();
         older[head_len + 4..head_len + 8].copy_from_slice(&(crate::VERSION - 1).to_le_bytes());
+        let checksum = crc32fast::hash(&older[CHECKED_FROM..]);
+        older[CHECKED_FROM - 4..CHECKED_FROM].copy_from_slice(&checksum.to_le_bytes());
         memory.write(&Slot::save(1).file_name(), &older).unwrap();
         assert_eq!(
             page(&memory, Kind::Save, 1..2).unwrap(),

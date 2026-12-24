@@ -3052,6 +3052,11 @@ mod vita {
             })
     }
 
+    /// The player's saves, each dated by the system's local clock.
+    fn saves_dir() -> saves::dir::Dir {
+        saves::dir::Dir::new(SAVES, platform_vita::local_seconds)
+    }
+
     /// The engine at first boot, or from `load.dat`, in the mode [`plays`] picks.
     fn start_engine<'a>(
         exec: &'a Exec,
@@ -3082,7 +3087,7 @@ mod vita {
             .missing
             .extend(errors.into_iter().map(|error| (0, error)));
         let told = engine.run.missing.len();
-        if engine.load_system(&mut saves::dir::Dir::new(SAVES))? {
+        if engine.load_system(&mut saves_dir())? {
             load_global(&mut engine)?;
         }
         for (_, error) in &engine.run.missing[told..] {
@@ -3262,7 +3267,7 @@ mod vita {
         site(c"frame loop");
         let (max_frames, mut ppms) = (max_frames(), compares()?.then_some(0));
         let mut clock = (engine::Clock::start(engine.frame, process_time_us()), skips);
-        let (mut worked, mut store, mut keyboard) = (0, saves::dir::Dir::new(SAVES), None);
+        let (mut worked, mut store, mut keyboard) = (0, saves_dir(), None);
         let end = loop {
             if engine.frame >= max_frames {
                 break "frame limit".to_owned();

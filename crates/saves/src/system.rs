@@ -172,7 +172,7 @@ impl System {
 /// # Errors
 /// When the store cannot be listed or read, or a damaged file cannot be set aside.
 pub fn load(store: &mut impl Store) -> Result<Found, String> {
-    let names: Vec<String> = store.list()?.into_iter().map(|entry| entry.name).collect();
+    let names: Vec<String> = store.list()?;
     let mut errors = Vec::new();
     for name in [FILE_NAME, PREVIOUS_NAME] {
         if !names.iter().any(|listed| listed == name) {
@@ -205,7 +205,7 @@ pub fn load(store: &mut impl Store) -> Result<Found, String> {
 
 /// Copies a damaged file's `bytes` to a free name.
 fn set_aside(store: &mut impl Store, bytes: &[u8]) -> Result<String, String> {
-    let names: Vec<String> = store.list()?.into_iter().map(|entry| entry.name).collect();
+    let names: Vec<String> = store.list()?;
     // One more name than the store holds always leaves one free.
     let name = (1..=names.len() + 1)
         .map(|number| format!("system-damaged-{number}.msy"))
