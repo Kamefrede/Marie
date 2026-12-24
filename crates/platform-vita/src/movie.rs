@@ -172,6 +172,13 @@ struct AudioFeed {
     thread: Option<JoinHandle<()>>,
 }
 
+/// The thread closing the last movie.
+static CLOSING: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
+
+fn closing() -> MutexGuard<'static, Option<JoinHandle<()>>> {
+    CLOSING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// One playing movie. Only one may be open at a time: `SceAvPlayer` keeps its state in module globals.
 ///
 /// Its frames' memory lives until it drops, so drop it only once the GPU finished every frame that sampled one.
@@ -179,9 +186,9 @@ pub struct Movie {
     handle: SceAvPlayerHandle,
     audio: AudioFeed,
     closed: bool,
-    // The player reads both through raw pointers until `sceAvPlayerClose`, in Drop.
-    files: Box<Files>,
-    frames: Box<Frames>,
+    // The player reads both through raw pointers until `sceAvPlayerClose`, which the closing thread's own hold outlasts.
+    files: Arc<Files>,
+    frames: Arc<Frames>,
 }
 
 impl Movie {
@@ -197,6 +204,11 @@ impl Movie {
         len: u64,
         gain: f32,
     ) -> Result<Self, Error> {
+        let last = closing().take();
+        if let Some(closing) = last {
+            // A panic there would have ended the process.
+            let _ = closing.join();
+        }
         if OPEN.swap(true, Ordering::AcqRel) {
             return Err(Error::Invalid("another movie is open"));
         }
@@ -217,7 +229,7 @@ impl Movie {
         check("sceSysmoduleLoadModule", unsafe {
             sceSysmoduleLoadModule(SCE_SYSMODULE_AVPLAYER)
         })?;
-        let files = Box::new(Files {
+        let files = Arc::new(Files {
             storage: Box::new(storage),
             archive,
             offset,
@@ -225,21 +237,21 @@ impl Movie {
             read_errors: AtomicU32::new(0),
             read_error: Mutex::new(None),
         });
-        let frames = Box::new(Frames {
+        let frames = Arc::new(Frames {
             blocks: Mutex::new(Vec::new()),
             retired: Mutex::new(Vec::new()),
             alloc_failures: AtomicU32::new(0),
         });
         let mut init = InitData {
             memory_replacement: SceAvPlayerMemReplacement {
-                objectPointer: (&raw const *frames).cast_mut().cast(),
+                objectPointer: Arc::as_ptr(&frames).cast_mut().cast(),
                 allocate: Some(memory_alloc),
                 deallocate: Some(memory_free),
                 allocateTexture: Some(frame_alloc),
                 deallocateTexture: Some(frame_free),
             },
             file_replacement: SceAvPlayerFileReplacement {
-                objectPointer: (&raw const *files).cast_mut().cast(),
+                objectPointer: Arc::as_ptr(&files).cast_mut().cast(),
                 open: Some(file_open),
                 close: Some(file_close),
                 readOffset: Some(file_read),
@@ -256,8 +268,8 @@ impl Movie {
             reserved: [0; 3],
             default_language: c"en".as_ptr(),
         };
-        // SAFETY: every callback matches its contract, and both object pointers are boxes the returned Movie keeps
-        // alive until it closes the player.
+        // SAFETY: every callback matches its contract, and both object pointers are held by the returned Movie, then by
+        // the thread that closes the player.
         let handle = unsafe { av_player_init(&raw mut init) };
         // The firmware module returns a pointer to its player, which is negative as an i32, and null on failure.
         if handle == 0 {
@@ -438,22 +450,30 @@ impl Movie {
     }
 
     /// Closes the player, so another movie may open. The last frame taken stays readable until the movie drops.
+    ///
+    /// The audio thread's last wait and the player's own stop took 16 to 57 ms in `Vita3K`, so a thread of their own does
+    /// them, and the next [`Movie::open`] waits for it.
     pub fn close(&mut self) {
         if std::mem::replace(&mut self.closed, true) {
             return;
         }
-        // The audio thread polls a decoder pointer that the stop clears, so it is joined first.
-        self.audio.stop.store(true, Ordering::Release);
-        if let Some(thread) = self.audio.thread.take() {
-            let _ = thread.join();
-        }
         // From here the power callback finds no player to pause.
         *player() = None;
-        // SAFETY: the handle is live, no other thread uses it now, and it is closed once.
-        unsafe {
-            sceAvPlayerStop(self.handle);
-            sceAvPlayerClose(self.handle);
-        }
+        self.audio.stop.store(true, Ordering::Release);
+        let (handle, audio) = (self.handle, self.audio.thread.take());
+        let held = (Arc::clone(&self.files), Arc::clone(&self.frames));
+        *closing() = Some(std::thread::spawn(move || {
+            // The audio thread polls a decoder pointer that the stop clears, so it is joined first.
+            if let Some(audio) = audio {
+                let _ = audio.join();
+            }
+            // SAFETY: the handle is live, no other thread uses it now, and it is closed once.
+            unsafe {
+                sceAvPlayerStop(handle);
+                sceAvPlayerClose(handle);
+            }
+            drop(held);
+        }));
         OPEN.store(false, Ordering::Release);
     }
 }
