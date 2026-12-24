@@ -2842,7 +2842,7 @@ impl Pictures for Routes {
             "rea_chk",
             "close_btn",
         ];
-        let boxes: String = (0..)
+        let boxes: Vec<String> = (0..)
             .zip(ids)
             .map(|(place, id)| {
                 let stop = if id == "close_btn" { "" } else { "true" };
@@ -2850,7 +2850,8 @@ impl Pictures for Routes {
             })
             .collect();
         Ok(Some(format!(
-            "<svg width='640px' height='360px'><g transform='scale(0.8)'>{boxes}</g></svg>"
+            "<svg width='640px' height='360px'><g transform='scale(0.8)'>{}</g></svg>",
+            boxes.concat()
         )))
     }
 
@@ -2885,7 +2886,7 @@ fn route_exec() -> Exec {
     let mut exec = exec();
     for (name, class, address) in [("route", 0, 16), ("g_ma", 3, 20)] {
         let mut variable = exec.variables[0].clone();
-        variable.name = name.to_owned();
+        name.clone_into(&mut variable.name);
         variable.class = class;
         variable.address = address;
         exec.variables.push(variable);
