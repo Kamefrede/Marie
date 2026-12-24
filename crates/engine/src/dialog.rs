@@ -38,10 +38,22 @@ impl Dialog {
     /// # Errors
     /// The file failed to load or to parse.
     pub fn load(pictures: &mut impl Pictures, path: &str) -> Result<Option<Self>, String> {
+        Self::load_edited(pictures, path, |text| text)
+    }
+
+    /// The dialog in the file at `path` as `edit` leaves its text.
+    ///
+    /// # Errors
+    /// As [`Self::load`].
+    pub fn load_edited(
+        pictures: &mut impl Pictures,
+        path: &str,
+        edit: impl FnOnce(String) -> String,
+    ) -> Result<Option<Self>, String> {
         let Some(text) = pictures.screen(path)? else {
             return Ok(None);
         };
-        let screen = parsed(&text).map_err(|error| format!("{path}: {error}"))?;
+        let screen = parsed(&edit(text)).map_err(|error| format!("{path}: {error}"))?;
         let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir).to_owned();
         let buttons = scene::screen::buttons(screen)
             .into_iter()

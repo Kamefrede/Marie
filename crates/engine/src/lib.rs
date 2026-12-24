@@ -2296,6 +2296,25 @@ impl<'a> Engine<'a> {
         }
     }
 
+    /// Sets the script's flag that opens the extra branch: a global, so the system file carries it from the next write
+    /// and a slot's load leaves it.
+    fn set_branch(&mut self, on: bool) {
+        let flag = config_screen::BRANCH_FLAG;
+        let Some(address) = self.exec.variable(flag).map(|variable| variable.address) else {
+            self.run.missing.push((
+                self.frame,
+                format!("config screen: the script has no {flag}"),
+            ));
+            return;
+        };
+        if let Err(error) = self.vm.set_variable(address, on.into()) {
+            self.run
+                .missing
+                .push((self.frame, format!("config screen: {flag}: {error}")));
+        }
+        self.run.system_due = true;
+    }
+
     /// Writes the script's globals to `store`'s system file, as the PC writes its own at a save, a scenario's end, the
     /// title's opening and the end of the run. Writes nothing when the boot could not read the file.
     ///
@@ -2522,6 +2541,7 @@ impl<'a> Engine<'a> {
             Some(config_screen::Command::Set { key, value }) => {
                 self.set_config(key, value.to_owned());
             }
+            Some(config_screen::Command::Branch(on)) => self.set_branch(on),
             Some(config_screen::Command::Toggle { key }) => {
                 let value = if config::flag(&self.run.system, key) {
                     "FALSE"
@@ -5011,7 +5031,9 @@ impl<'a> Engine<'a> {
             self.parts.file = (self.scene.layers.len(), shown.len());
             self.scene.layers.extend(shown);
         }
+        let branch = self.flag(config_screen::BRANCH_FLAG);
         if let Some(screen) = &mut self.config {
+            screen.branch = branch;
             let shown = screen.draw(
                 self.frame,
                 time,

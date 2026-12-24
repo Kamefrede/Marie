@@ -195,6 +195,7 @@ impl ChoiceScreen {
                     size,
                     rect,
                     shift: [0.0; 2],
+                    slant: 0.0,
                     colour,
                     opacity,
                     centred: true,

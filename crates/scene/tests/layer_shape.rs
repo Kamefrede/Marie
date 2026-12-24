@@ -1,4 +1,4 @@
-use gfx::{Blend, TextureId};
+use gfx::{Blend, Source, TextureId};
 use scene::{Content, Layer, Scene, Tile, Tween};
 
 fn corners(layer: Layer) -> [[f32; 2]; 4] {
@@ -149,4 +149,59 @@ fn alpha_is_truncated_to_the_byte_the_pc_draws() {
     };
     let alpha = scene.frame(0).passes[0].quads[0].colour[3];
     assert!(alpha.mul_add(255.0, -2.0).abs() < 1e-4, "{alpha}");
+}
+
+/// A picture with a hole draws each tile's parts around it, each with the texels that lay there.
+#[test]
+fn a_holed_picture_draws_nothing_inside_its_hole() {
+    let tile = |texture, x| Tile {
+        texture: TextureId(texture),
+        x,
+        y: 0,
+        width: 100,
+        height: 100,
+        shown: [100, 100],
+        border: 0,
+    };
+    let scene = Scene {
+        white: TextureId(0),
+        layers: vec![Layer {
+            content: Content::Holed {
+                tiles: vec![tile(1, 0), tile(2, 100), tile(3, 200)],
+                hole: [50.0, 25.0, 150.0, 75.0],
+            },
+            scale: [1.0; 2],
+            turn: 0.0,
+            offset: [0.0; 2],
+            opacity: Tween::constant(1.0),
+            blend: Blend::Alpha,
+            filter: None,
+        }],
+        window: Vec::new(),
+        overlap: None,
+        effect: None,
+    };
+    let frame = scene.frame(0);
+    let quads = frame.passes[0].quads.iter();
+    let parts: Vec<_> = quads
+        .map(|quad| {
+            let [[left, top], .., [right, bottom]] = quad.corners;
+            let Source::Texture(texture) = quad.source else {
+                panic!("a picture samples its textures")
+            };
+            (texture.0, [left, top, right, bottom], quad.uv)
+        })
+        .collect();
+    assert_eq!(
+        parts,
+        [
+            (1, [0.0, 0.0, 100.0, 25.0], [0.0, 0.0, 1.0, 0.25]),
+            (1, [0.0, 75.0, 100.0, 100.0], [0.0, 0.75, 1.0, 1.0]),
+            (1, [0.0, 25.0, 50.0, 75.0], [0.0, 0.25, 0.5, 0.75]),
+            (2, [100.0, 0.0, 200.0, 25.0], [0.0, 0.0, 1.0, 0.25]),
+            (2, [100.0, 75.0, 200.0, 100.0], [0.0, 0.75, 1.0, 1.0]),
+            (2, [150.0, 25.0, 200.0, 75.0], [0.5, 0.25, 1.0, 0.75]),
+            (3, [200.0, 0.0, 300.0, 100.0], [0.0, 0.0, 1.0, 1.0]),
+        ]
+    );
 }

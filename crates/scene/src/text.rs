@@ -363,6 +363,8 @@ pub struct Label {
     pub rect: [f32; 4],
     /// How far a moving screen has moved the box, in display pixels: the glyphs move without a new layout.
     pub shift: [f32; 2],
+    /// How far the letters lean right for each pixel up from the box's bottom, 0 for upright ones.
+    pub slant: f32,
     /// The fill colour, each channel 0 to 1.
     pub colour: [f32; 4],
     pub opacity: f32,
@@ -620,9 +622,10 @@ impl Labels {
                 let moved: Vec<Quad> = glyphs
                     .iter()
                     .map(|glyph| Quad {
-                        corners: glyph
-                            .corners
-                            .map(|[x, y]| [x + label.shift[0], y + label.shift[1]]),
+                        corners: glyph.corners.map(|[x, y]| {
+                            let lean = (label.rect[3] - y) * label.slant;
+                            [x + lean + label.shift[0], y + label.shift[1]]
+                        }),
                         ..*glyph
                     })
                     .collect();

@@ -30,6 +30,7 @@ fn labels(count: usize) -> Layer {
         size: 24,
         rect: [0.0; 4],
         shift: [0.0; 2],
+        slant: 0.0,
         colour: [1.0; 4],
         opacity: 1.0,
         centred: true,

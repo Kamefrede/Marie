@@ -115,6 +115,9 @@ pub enum Content {
     Fill { colour: Rgba, rect: [f32; 4] },
     /// Tiles of one DZI level, in picture pixels.
     Picture(Vec<Tile>),
+    /// A picture's tiles with nothing drawn inside `hole` (left, top, right, bottom in picture pixels): what lies below
+    /// shows there.
+    Holed { tiles: Vec<Tile>, hole: [f32; 4] },
     /// A movie in one texture the platform rewrites each frame with the packet its clock ([`Scene::movie_clocks`])
     /// names ([`movie_packet`]), counted from `start`. A movie `length` long loops, or plays `once` and holds its last
     /// frame.
@@ -310,7 +313,7 @@ impl Layer {
     #[must_use]
     pub fn tiles(&self) -> &[Tile] {
         match &self.content {
-            Content::Picture(tiles) => tiles,
+            Content::Picture(tiles) | Content::Holed { tiles, .. } => tiles,
             Content::Movie { tile, .. } => core::slice::from_ref(tile),
             Content::Fill { .. }
             | Content::Capture(_)
@@ -563,6 +566,7 @@ impl Scene {
                 }
                 Content::Fill { .. }
                 | Content::Picture(_)
+                | Content::Holed { .. }
                 | Content::Capture(_)
                 | Content::Crossfade(_)
                 | Content::Window
@@ -956,6 +960,27 @@ fn layer_quads(
                 quads.extend(crossfade_quads(crossfade, white, time, [left, top]));
             }
             Content::Window | Content::Labels(_) | Content::Backlog { .. } => {}
+            Content::Holed { tiles, hole } => {
+                for tile in tiles {
+                    let origin = [tile.x, tile.y].map(|value| to_f32(value.into()));
+                    let shown = tile.shown.map(|value| to_f32(value.into()));
+                    let [u0, v0, u1, v1] = shown_uv(tile);
+                    let [x, y] = origin;
+                    let bounds = [x, y, x + shown[0], y + shown[1]];
+                    quads.extend(around(bounds, *hole).map(|part| {
+                        let u = |x: f32| (u1 - u0).mul_add((x - origin[0]) / shown[0], u0);
+                        let v = |y: f32| (v1 - v0).mul_add((y - origin[1]) / shown[1], v0);
+                        let [left, top, right, bottom] = part;
+                        let quad = quad(
+                            Source::Texture(tile.texture),
+                            [u(left), v(top), u(right), v(bottom)],
+                            place(part),
+                            [1.0, 1.0, 1.0, pc_alpha(opacity)],
+                        );
+                        picture_quad(quad, tile, layer.filter)
+                    }));
+                }
+            }
             Content::Picture(_) | Content::Movie { .. } => {
                 quads.extend(layer.tiles().iter().map(|tile| {
                     let [x, y] = [tile.x, tile.y].map(|value| to_f32(value.into()));
@@ -976,6 +1001,34 @@ fn layer_quads(
     }
     quads.retain(on_display);
     quads
+}
+
+/// What `bounds` keeps outside `hole`, each left, top, right, bottom: the parts above and below it, then those at its
+/// sides.
+fn around(bounds: [f32; 4], hole: [f32; 4]) -> impl Iterator<Item = [f32; 4]> {
+    let [left, top, right, bottom] = bounds;
+    let x0 = hole[0].clamp(left, right);
+    let x1 = hole[2].clamp(left, right);
+    // A hole beside the bounds leaves them whole, as the part above it.
+    let beside = x0 >= x1;
+    let y0 = if beside {
+        bottom
+    } else {
+        hole[1].clamp(top, bottom)
+    };
+    let y1 = if beside {
+        bottom
+    } else {
+        hole[3].clamp(top, bottom)
+    };
+    [
+        [left, top, right, y0],
+        [left, y1, right, bottom],
+        [left, y0, x0, y1],
+        [x1, y0, right, y1],
+    ]
+    .into_iter()
+    .filter(|[left, top, right, bottom]| left < right && top < bottom)
 }
 
 /// A crossfade layer's quads at `time`, its slot drawn at `offset`: the slot over the old and new pictures' bounds, or

@@ -863,6 +863,7 @@ impl FileScreen {
                 size,
                 rect: [left, top, right, bottom],
                 shift: [slide * SCALE, 0.0],
+                slant: 0.0,
                 colour: [1.0; 4],
                 opacity: 1.0,
                 centred: false,
@@ -1668,6 +1669,7 @@ mod glyph_boxes {
             size: 39,
             rect: [330.0, 231.0 - 19.0, 952.0, 273.0].map(|side| side * scale),
             shift: [0.0; 2],
+            slant: 0.0,
             colour: [1.0; 4],
             opacity: 1.0,
             centred: false,
@@ -1715,6 +1717,7 @@ mod glyph_boxes {
                 rect: [left, top, left + width, top + height]
                     .map(|side| side * scene::text::DISPLAY_SCALE),
                 shift: [0.0; 2],
+                slant: 0.0,
                 colour: [1.0; 4],
                 opacity: 1.0,
                 centred: false,

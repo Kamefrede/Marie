@@ -8,6 +8,7 @@
 use gfx::Blend;
 use saves::system::System;
 use scene::screen::Paint;
+use scene::text::Label;
 use scene::{Content, Layer, Micros, Tween};
 
 use crate::dialog::{self, Buttons, Dialog, KnobOver};
@@ -63,8 +64,6 @@ impl Page {
 fn option(id: &str) -> Option<(&'static str, &'static str)> {
     let item = id.strip_suffix("_opt")?;
     Some(match item {
-        "screen_window" => ("FullScreen", "FALSE"),
-        "screen_full" => ("FullScreen", "TRUE"),
         // The handler stores `high` as 1 (`0x57db92`, `0x57dbd2`).
         "cheffect_normal" => ("CharaEffectSkip", "FALSE"),
         "cheffect_high" => ("CharaEffectSkip", "TRUE"),
@@ -96,6 +95,109 @@ fn option(id: &str) -> Option<(&'static str, &'static str)> {
         "fadebgm_no" => ("FadeBGM", "FALSE"),
         _ => return None,
     })
+}
+
+/// The script's global flag that opens the extra branch (`format::splice`).
+pub const BRANCH_FLAG: &str = "g_hint";
+/// The switch's options: the row's buttons as the game page names them, and as ours.
+const BRANCH_OPTIONS: [(&str, &str); 2] = [
+    ("screen_window_opt", "branch_yes_opt"),
+    ("screen_full_opt", "branch_no_opt"),
+];
+/// The switch's label.
+const BRANCH_LABEL: &str = "Bonus story branch";
+/// The label's box in the page's units, its size and lean: its neighbours' cap height, baseline, left edge and slant.
+const BRANCH_LABEL_BOX: [f32; 4] = [74.0, 160.0, 580.0, 209.0];
+const BRANCH_LABEL_SIZE: u32 = 28;
+const BRANCH_LABEL_SLANT: f32 = 0.2;
+/// The game page's picture of every label, with nothing behind their letters.
+const LABELS_PICTURE: &str = "./game_base.png";
+/// That picture's place on the page and its width.
+const LABELS_AT: [f32; 2] = [0.0, 100.0];
+const LABELS_WIDTH: f32 = 1228.0;
+/// The Window Mode label in it, in the page's units.
+const OLD_LABEL_BOX: [f32; 4] = [70.0, 166.0, 300.0, 212.0];
+
+/// The game page with its Window Mode row made the extra branch's switch: a Vita has one screen mode, and the row is
+/// the one the Hint option of light's Android port would need. The buttons keep their place and take the art of the
+/// Yes and No pairs beside them.
+fn with_branch_switch(mut svg: String) -> String {
+    for (old, art, state, [x, y, width], filter) in [
+        ("screen_window", "yes", "n", [100, 220, 240], ""),
+        ("screen_window", "yes", "c", [100, 220, 240], ""),
+        (
+            "screen_window",
+            "yes",
+            "o",
+            [96, 216, 244],
+            " filter='url(#Add)'",
+        ),
+        ("screen_full", "no", "n", [352, 220, 244], ""),
+        ("screen_full", "no", "c", [352, 220, 244], ""),
+        (
+            "screen_full",
+            "no",
+            "o",
+            [352, 216, 244],
+            " filter='url(#Add)'",
+        ),
+    ] {
+        let head = format!("<image id='{old}_{state}' ");
+        let Some(start) = svg.find(&head) else {
+            continue;
+        };
+        let Some(len) = svg[start..].find("/>") else {
+            continue;
+        };
+        let image = format!(
+            "{head}x='{x}' y='{y}' width='{width}' height='60' xlink:href='./savecomment_{art}_{state}.png' opacity='1'{filter}"
+        );
+        svg.replace_range(start..start + len, &image);
+    }
+    for (old, new) in BRANCH_OPTIONS {
+        svg = svg.replace(&format!("id='{old}'"), &format!("id='{new}'"));
+    }
+    svg
+}
+
+/// The game page's labels without the Window Mode one.
+fn without_old_label(mut picture: Layer) -> Layer {
+    if let Content::Picture(tiles) = picture.content {
+        let [left, top, right, bottom] = OLD_LABEL_BOX;
+        let [x, y] = LABELS_AT;
+        // A picture's scale takes its pixels to parts of its width, on both axes.
+        let pixels = |units: f32, scale: f32| units / LABELS_WIDTH / scale;
+        let [scale_x, scale_y] = picture.scale;
+        picture.content = Content::Holed {
+            tiles,
+            hole: [
+                pixels(left - x, scale_x),
+                pixels(top - y, scale_y),
+                pixels(right - x, scale_x),
+                pixels(bottom - y, scale_y),
+            ],
+        };
+    }
+    picture
+}
+
+/// The switch's label at `opacity`.
+fn branch_label(opacity: f32) -> Layer {
+    // The page's root scales its units by 0.8.
+    let [left, top, right, bottom] = BRANCH_LABEL_BOX.map(|units| units * 0.8);
+    let [left, top] = dialog::to_display([left, top]);
+    let [right, bottom] = dialog::to_display([right, bottom]);
+    crate::text_layer(Content::Labels(vec![Label {
+        text: BRANCH_LABEL.to_owned(),
+        size: BRANCH_LABEL_SIZE,
+        rect: [left, top, right, bottom],
+        shift: [0.0; 2],
+        slant: BRANCH_LABEL_SLANT,
+        colour: [1.0; 4],
+        opacity,
+        centred: false,
+        caret: None,
+    }]))
 }
 
 /// The voice page's checkbox `id` (`chara<nn>_chk`) as its item: on unless the player turned it off.
@@ -208,6 +310,8 @@ pub enum Command {
         key: &'static str,
         value: &'static str,
     },
+    /// The extra branch's switch takes this value now.
+    Branch(bool),
     /// A voice page item turns over now.
     Toggle {
         key: &'static str,
@@ -256,6 +360,8 @@ pub struct ConfigScreen {
     preview: Option<Box<Layer>>,
     /// When the preview started; none while it does not play.
     preview_start: Option<Micros>,
+    /// Whether the script's [`BRANCH_FLAG`] is set, as the caller last read it.
+    pub branch: bool,
 }
 
 /// A held track steps again this long after the press (`ScrollBar3D`'s timer, `0x66a52a`)...
@@ -296,6 +402,7 @@ impl ConfigScreen {
             knob_over: KnobOver::default(),
             preview: None,
             preview_start: None,
+            branch: false,
         }
     }
 
@@ -386,12 +493,18 @@ impl ConfigScreen {
         if self.dialog(self.page).is_some() {
             return Ok(true);
         }
-        let Some(page) = Dialog::load(pictures, &self.page.svg())? else {
+        let svg = self.page.svg();
+        let loaded = if self.page == Page::Game {
+            Dialog::load_edited(pictures, &svg, with_branch_switch)?
+        } else {
+            Dialog::load(pictures, &svg)?
+        };
+        let Some(page) = loaded else {
             return Ok(false);
         };
         self.pages.push((self.page, page));
         self.know_ids(self.page);
-        // The PC opens with the focus on the first page's first stop: dialog-19 frame 3743 draws `screen_window_o`.
+        // The PC opens with the focus on the first page's first stop: dialog-19 frame 3743 draws `screen_window_o`, now the switch's Yes.
         if self.buttons.focus().is_none() {
             self.focus_first(0);
         }
@@ -482,6 +595,11 @@ impl ConfigScreen {
         }
         if let Some(key) = chara(id) {
             return config::flag(system, key);
+        }
+        match id {
+            "branch_yes_opt" => return self.branch,
+            "branch_no_opt" => return !self.branch,
+            _ => {}
         }
         option(id).is_some_and(|(key, value)| config::get(system, key) == value)
     }
@@ -735,13 +853,25 @@ impl ConfigScreen {
                 } else {
                     1.0
                 };
+                let labels = href == LABELS_PICTURE;
                 match pictures.screen_picture(&dialog.picture(href)) {
-                    Ok(Some(picture)) => layers.push(layer(
-                        placed,
-                        placed.rect,
-                        Tween::constant(placed.opacity * shade * alpha),
-                        picture,
-                    )),
+                    Ok(Some(picture)) => {
+                        let picture = if labels {
+                            without_old_label(picture)
+                        } else {
+                            picture
+                        };
+                        let opacity = placed.opacity * shade * alpha;
+                        layers.push(layer(
+                            placed,
+                            placed.rect,
+                            Tween::constant(opacity),
+                            picture,
+                        ));
+                        if labels {
+                            layers.push(branch_label(opacity));
+                        }
+                    }
                     Ok(None) => loading = true,
                     Err(error) => failed.push(error),
                 }
@@ -908,6 +1038,10 @@ impl ConfigScreen {
             // The handler flips the character's flag, then plays sound 6, `check` (`0x57d42e`-`0x57d538`).
             return (Some(SystemSe::Check), Some(Command::Toggle { key }));
         }
+        if BRANCH_OPTIONS.iter().any(|(_, ours)| *ours == id) {
+            let on = id == "branch_yes_opt";
+            return (Some(SystemSe::Check), Some(Command::Branch(on)));
+        }
         let Some((key, value)) = option(id) else {
             return (None, None);
         };
@@ -1012,8 +1146,9 @@ mod tests {
     fn the_game_and_voice_pages_show_their_values() {
         let mut system = System::default();
         let screen = ConfigScreen::new(Page::Game, Pad::Pc);
+        assert!(!screen.checked(&system, "branch_yes_opt"));
+        assert!(screen.checked(&system, "branch_no_opt"));
         for (item, on, off) in [
-            ("screen", "window", "full"),
             ("cheffect", "normal", "high"),
             ("cgeffect", "normal", "high"),
             ("mweffect", "normal", "high"),
@@ -1387,5 +1522,25 @@ mod tests {
         );
         assert_eq!(screen.crossfade(1_000 + CROSSFADE), (1.0, None));
         assert!(screen.load(&mut Svg(false)).unwrap(), "the new page loads");
+    }
+
+    /// The Window Mode row takes the switch's ids and the Yes and No pills, a hover's glow where the pill's own row has
+    /// it, and leaves a row that shares the old glow alone.
+    #[test]
+    fn the_window_mode_row_becomes_the_extra_branchs_switch() {
+        let other = "<image id='cheffect_high_o' x='348' y='340' width='244' height='56' xlink:href='./screen_full_o.png' opacity='1'/>";
+        let page = format!(
+            "<image id='screen_window_n' x='100' y='220' width='240' height='60' xlink:href='./screen_window_n.png' opacity='1'/>{other}\
+             <image id='screen_full_o' x='348' y='220' width='244' height='56' xlink:href='./screen_full_o.png' opacity='1' filter='url(#Add)'/>\
+             <ui:button id='screen_full_opt' on='#screen_full_check_normal'/>"
+        );
+        assert_eq!(
+            with_branch_switch(page),
+            format!(
+                "<image id='screen_window_n' x='100' y='220' width='240' height='60' xlink:href='./savecomment_yes_n.png' opacity='1'/>{other}\
+                 <image id='screen_full_o' x='352' y='216' width='244' height='60' xlink:href='./savecomment_no_o.png' opacity='1' filter='url(#Add)'/>\
+                 <ui:button id='branch_no_opt' on='#screen_full_check_normal'/>"
+            )
+        );
     }
 }

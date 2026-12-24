@@ -1,7 +1,8 @@
 //! The PC global save fills the script's global variables before `main` runs, so a choice gated on a finished game
 //! (`g_ex`) opens only when the save says the game was finished. A first boot without a save runs as before.
 
-use engine::{Engine, MaskError, Pictures};
+use engine::config_screen::{ConfigScreen, Page};
+use engine::{Engine, Input, MaskError, Pictures};
 use format::exec::{Exec, Function, Label, Variable};
 use gfx::TextureId;
 use scene::Layer;
@@ -379,4 +380,73 @@ fn a_damaged_system_file_that_cannot_be_set_aside_stands() {
         store.read(saves::system::FILE_NAME, usize::MAX).unwrap(),
         b"MSYS"
     );
+}
+
+/// Config's frame, and a made-up game page with its Window Mode row where the real one has it.
+struct GamePage;
+
+impl Pictures for GamePage {
+    fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
+        None_.picture(name)
+    }
+
+    fn mask(&mut self, name: &str) -> Result<Option<scene::Mask>, MaskError> {
+        None_.mask(name)
+    }
+
+    fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
+        let body = match path {
+            "screen/config/config.svg" => "",
+            "screen/config/game.svg" => {
+                "<ui:button id='screen_window_opt' tabstop='true' x='101' y='221' width='238' height='55'/>\
+                 <ui:button id='screen_full_opt' tabstop='true' x='353' y='221' width='238' height='55'/>"
+            }
+            _ => return Err(format!("no screen {path}")),
+        };
+        Ok(Some(format!(
+            "<svg width='640px' height='360px'><g transform='scale(0.8)'>{body}</g></svg>"
+        )))
+    }
+}
+
+/// Config's switch sets `g_hint`, which the script reads at its branch: off, the default, goes past it, and on enters it
+/// at the next boot too, until the switch turns it off.
+#[test]
+fn configs_switch_opens_the_scripts_extra_branch_from_then_on() {
+    let mut exec = exec();
+    exec.variables[0].name = "g_hint".into();
+    let mut store = saves::slot::Memory::default();
+    // The centres of Yes and No on the display.
+    let (yes, no) = ((165.0, 188.0), (354.0, 188.0));
+    for (press, open) in [
+        (None, false),
+        (Some(yes), true),
+        (None, true),
+        (Some(no), false),
+    ] {
+        let mut boot = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+        boot.load_system(&mut store).unwrap();
+        boot.config = Some(ConfigScreen::new(Page::Game));
+        boot.step(&mut Log::default(), &mut GamePage).unwrap();
+        if let Some((x, y)) = press {
+            boot.input(Input::Tap { x, y }, &mut Log::default())
+                .unwrap();
+        }
+        boot.step(&mut Log::default(), &mut GamePage).unwrap();
+        assert_eq!(boot.script_variable("g_hint"), Some(open.into()));
+        let screen = boot.config.as_ref().unwrap();
+        let system = saves::system::System::default();
+        assert_eq!(screen.checked(&system, "branch_yes_opt"), open);
+        assert_eq!(screen.checked(&system, "branch_no_opt"), !open);
+        boot.store_system(&mut store).unwrap();
+
+        let mut next = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+        next.load_system(&mut store).unwrap();
+        let tags = run(&mut next);
+        if open {
+            assert_eq!(next.choice(), Some(&[0, 1][..]), "the branch opens");
+        } else {
+            assert_eq!(tags, ["tag after"], "the script goes past the branch");
+        }
+    }
 }
