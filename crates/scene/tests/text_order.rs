@@ -167,6 +167,34 @@ fn sweeps_the_page_and_its_window_away_as_the_last_frame_showed_them() {
     assert_eq!(names(&list, 1), [4, 1002, 999, 999]);
 }
 
+/// A shade blurs the page as read; an ordinary change keeps it over the sweep.
+#[test]
+fn a_shade_takes_the_page_into_its_capture() {
+    let story = || Scene {
+        layers: vec![fill(1), layer(Content::Window)],
+        ..screens()
+    };
+    let mut change = story();
+    change.begin_overlap(FRAME, FRAME, 15 * FRAME, SLOT, None);
+    let (list, _) = placed(&change, FRAME);
+    assert_eq!(names(&list, 0), [1, 2]);
+    assert_eq!(
+        names(&list, 1).last(),
+        Some(&1001),
+        "the page over the sweep"
+    );
+
+    let mut shade = story();
+    shade.begin_shade(FRAME, FRAME, 15 * FRAME, SLOT, CaptureSlot(2));
+    let (list, _) = placed(&shade, FRAME);
+    assert_eq!(names(&list, 0), [1, 2, 1001]);
+    assert_eq!(
+        names(&list, 2).last(),
+        Some(&999),
+        "the capture over the page"
+    );
+}
+
 #[test]
 fn opens_a_screen_with_its_labels_under_the_sweep() {
     let mut scene = Scene {

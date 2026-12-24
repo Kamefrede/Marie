@@ -102,7 +102,20 @@ fn the_old_screen_blurs_twice_a_frame_and_fades_linearly_over_the_new() {
 }
 
 #[test]
-fn a_blur_step_is_one_opaque_quad_whose_taps_sit_a_pc_pixel_and_a_half_off() {
+fn no_blur_step_runs_while_the_window_hides_before_the_fade() {
+    let mut scene = shade();
+    scene.begin_shade(FRAME, 10 * FRAME, 30 * FRAME, SLOT, BLUR);
+
+    for frame in 1..10 {
+        assert!(blurs(&scene, frame).is_empty(), "frame {frame}");
+        assert_eq!(old(&scene, frame), (Source::Capture(SLOT), 1.0));
+    }
+    assert_eq!(blurs(&scene, 10), [(BLUR, SLOT)], "the fade's first frame");
+    assert_eq!(blurs(&scene, 11).len(), 2);
+}
+
+#[test]
+fn a_blur_steps_taps_sit_a_pc_pixel_and_a_half_off_and_repeat_the_top_row() {
     let scene = shade();
     let list = scene.frame(2 * FRAME);
     let step = list
@@ -110,11 +123,19 @@ fn a_blur_step_is_one_opaque_quad_whose_taps_sit_a_pc_pixel_and_a_half_off() {
         .iter()
         .find(|pass| pass.target == Target::Capture(BLUR))
         .expect("a step into the blur slot");
-    let [quad] = step.quads.as_slice() else {
-        panic!("a step is one quad");
+    let [quad, above] = step.quads.as_slice() else {
+        panic!("a step is the picture and the rows above it");
     };
-    assert_eq!((quad.program, quad.blend), (Program::Shade, Blend::Opaque));
+    for quad in [quad, above] {
+        assert_eq!((quad.program, quad.blend), (Program::Shade, Blend::Opaque));
+    }
     assert_eq!(quad.uv, [0.0, 0.0, 1.0, 1.0]);
+    let top_row = 2.5 / 544.0;
+    assert_eq!(above.uv, [0.0, top_row, 1.0, top_row]);
+    assert_eq!(
+        [above.corners[0], above.corners[3]],
+        [[0.0, 0.0], [960.0, 2.0]]
+    );
     let [du, dv, rows, row_at_0] = gfx::shade_vertex(gfx::DISPLAY_PC_ROWS);
     assert!((du - 1.125 / 960.0).abs() < 1e-9 && (dv - 1.125 / 544.0).abs() < 1e-9);
     assert!(

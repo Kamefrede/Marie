@@ -558,7 +558,7 @@ pub struct Overlap {
     pub mask: Option<Mask>,
     pub progress: Tween,
     pub old: Vec<Layer>,
-    /// `shade`: the capture blurs once each 60 Hz step from `captured`, ping-ponging between `slot` and this slot, and
+    /// `shade`: the capture blurs once each 60 Hz step from the fade's start, ping-ponging between `slot` and this slot, and
     /// shows evenly faded, unmasked (research/scoreboard row 85).
     pub blur: Option<CaptureSlot>,
     /// How many of `old`'s first layers are the stage's ([`Scene::staged`]).
@@ -865,6 +865,42 @@ impl Scene {
         layer_quads(&bars, self.white, time, window_drawn)
     }
 
+    /// The passes that capture a change's old screen on its first frame, a shade's spread past its edges too.
+    fn capture_old(
+        &self,
+        overlap: &Overlap,
+        old_layers: (&[Layer], usize),
+        time: Micros,
+        passes: &mut Vec<Pass>,
+        marks: &mut Vec<Mark>,
+    ) {
+        passes.extend(crossfade_passes(old_layers, self.white, time));
+        let target = Target::Capture(overlap.blur.unwrap_or(overlap.slot));
+        let window = overlap.window.as_deref().unwrap_or(&self.window);
+        let mut capture = self.shown(old_layers, window, time, target, passes.len(), marks);
+        // A story change sweeps the pictures under the page, but a shade blurs the page too (both-switches run
+        // `shade2`, frame 2460: 175 glyph quads in the capture). A screen's sweep takes the page along with the
+        // story it shows, and a screen covers the page whole.
+        if overlap.under_the_page() || screened(&overlap.old) {
+            marks.retain(|mark| mark.pass != passes.len() || mark.text != Text::Page);
+        }
+        capture.quads.extend(overlap.mask.map(|mask| {
+            picture_area(
+                Source::Texture(mask.texture),
+                mask.uv(),
+                Program::RedAsAlpha,
+                Blend::ReplaceAlpha,
+                1.0,
+            )
+        }));
+        passes.push(capture);
+        passes.extend(
+            overlap
+                .blur
+                .map(|from| shade_pass(from, overlap.slot, Program::Texture, self.aspect)),
+        );
+    }
+
     /// The draw list for frame time `time` without the effect, and where its text goes.
     fn layers_frame(&self, time: Micros) -> (DrawList, Vec<Mark>) {
         let mut marks = Vec::new();
@@ -900,28 +936,7 @@ impl Scene {
         }
         let mut passes = crossfade_passes(layers, self.white, time);
         if time == overlap.captured {
-            passes.extend(crossfade_passes(old_layers, self.white, time));
-            let spread = overlap.blur.filter(|_| self.aspect == Aspect::Standard);
-            let target = Target::Capture(spread.unwrap_or(overlap.slot));
-            let window = overlap.window.as_deref().unwrap_or(&self.window);
-            let mut capture =
-                self.shown(old_layers, window, time, target, passes.len(), &mut marks);
-            // A story change sweeps the pictures under the page. A screen's sweep takes the page along with the story
-            // it shows, and a screen covers the page whole.
-            if overlap.window.is_none() || screened(&overlap.old) {
-                marks.retain(|mark| mark.pass != passes.len() || mark.text != Text::Page);
-            }
-            capture.quads.extend(overlap.mask.map(|mask| {
-                picture_area(
-                    Source::Texture(mask.texture),
-                    mask.uv(),
-                    Program::RedAsAlpha,
-                    Blend::ReplaceAlpha,
-                    1.0,
-                )
-            }));
-            passes.push(capture);
-            passes.extend(spread.map(|from| spread_pass(from, overlap.slot)));
+            self.capture_old(overlap, old_layers, time, &mut passes, &mut marks);
         }
         let mut display = self.shown(
             layers,
@@ -933,7 +948,7 @@ impl Scene {
         );
         let shown_slot = overlap.blur.map_or(overlap.slot, |blur| {
             let (blurs, last) =
-                shade_passes(overlap.captured, time, [overlap.slot, blur], self.aspect);
+                shade_passes(overlap.blur_from(), time, [overlap.slot, blur], self.aspect);
             passes.extend(blurs);
             last
         });
@@ -957,7 +972,7 @@ impl Scene {
         }
         display.quads.extend(self.shade_edges(overlap, time));
         let shown = passes.len();
-        if overlap.window.is_none() {
+        if overlap.under_the_page() {
             for mark in marks
                 .iter_mut()
                 .filter(|mark| mark.pass == shown && mark.text == Text::Page)
@@ -975,59 +990,75 @@ impl Scene {
 /// A shade's blur step period: the PC steps once a frame, and at 60 Hz that is this.
 const SHADE_STEP: Micros = 1_000_000 / 60;
 
-/// The blur steps a shade takes since `captured` by `time`, rounded to whole steps.
-const fn shade_steps(captured: Micros, time: Micros) -> u64 {
-    (time.saturating_sub(captured) + SHADE_STEP / 2) / SHADE_STEP
-}
-
-/// `slot` whole through `program`. On the 4:3 stage its left edge's column also covers the left bar: the PC's 4:3 capture
-/// starts at that edge, so a tap past it repeats the edge. Past the right edge the PC's texture is black, as the bar is.
-fn shade_quads(slot: CaptureSlot, program: Program, aspect: Aspect) -> Vec<Quad> {
-    let [width, height] = [WIDTH, HEIGHT].map(|extent| to_f32(extent.into()));
-    let quad = |[from, to]: [f32; 2], right| Quad {
-        source: Source::Capture(slot),
-        uv: [from, 0.0, to, 1.0],
-        corners: rect(0.0, 0.0, right, height),
-        colour: [1.0; 4],
-        program,
-        blend: Blend::Opaque,
-        pc_texels: None,
-    };
-    let mut quads = vec![quad([0.0, 1.0], width)];
-    if aspect == Aspect::Standard {
-        let edge = (bar_width() + 0.5) / width;
-        quads.push(quad([edge; 2], bar_width()));
+impl Overlap {
+    /// Whether the page's text stays whole over the change, out of its capture.
+    const fn under_the_page(&self) -> bool {
+        self.window.is_none() && self.blur.is_none()
     }
-    quads
+
+    /// When a shade's blur counts its steps from: the first falls on the fade's start, so none runs while the window
+    /// hides (both-switches run `shade2`: captured on frame 2460, blurred from 2462, the fade's first).
+    fn blur_from(&self) -> Micros {
+        self.progress
+            .start
+            .saturating_sub(SHADE_STEP)
+            .max(self.captured)
+    }
 }
 
-/// Copies a shade's capture `from` into `to`, its left bar filled as each blur step fills it.
-fn spread_pass(from: CaptureSlot, to: CaptureSlot) -> Pass {
+/// The blur steps a shade takes since `from` by `time`, rounded to whole steps.
+const fn shade_steps(from: Micros, time: Micros) -> u64 {
+    (time.saturating_sub(from) + SHADE_STEP / 2) / SHADE_STEP
+}
+
+/// Draws `from`'s picture area into `to` through `program`, with the texels a tap past each edge reads. The PC's capture
+/// starts at the picture's top left corner, so a tap past the top or the left repeats the edge. Its 4:3 capture is 960
+/// wide in a 1024 texture cleared to black, so a tap past the right reads black, as one past the bottom does in both.
+fn shade_pass(from: CaptureSlot, to: CaptureSlot, program: Program, aspect: Aspect) -> Pass {
+    let [width, height] = [WIDTH, HEIGHT].map(|extent| to_f32(extent.into()));
+    let edge = |at: f32, extent: f32| [(at + 0.5) / extent; 2];
+    let bar = bar_width();
+    let (columns, left_bar) = match aspect {
+        Aspect::Wide => ([0.0, width], None),
+        Aspect::Standard => ([bar, width - bar], Some((edge(bar, width), [0.0, bar]))),
+    };
+    let columns = std::iter::once((columns.map(|x| x / width), columns)).chain(left_bar);
+    let rows = [
+        ([0.0, 1.0], [0.0, height]),
+        (edge(AREA_TOP, height), [0.0, AREA_TOP]),
+    ];
+    let quads = rows.into_iter().flat_map(|([v0, v1], [top, bottom])| {
+        columns.clone().map(move |([u0, u1], [left, right])| Quad {
+            source: Source::Capture(from),
+            uv: [u0, v0, u1, v1],
+            corners: rect(left, top, right, bottom),
+            colour: [1.0; 4],
+            program,
+            blend: Blend::Opaque,
+            pc_texels: None,
+        })
+    });
     Pass {
         target: Target::Capture(to),
         clear: [0, 0, 0, 255],
-        quads: shade_quads(from, Program::Texture, Aspect::Standard),
+        quads: quads.collect(),
     }
 }
 
 /// The passes that take a shade's capture from its steps one frame before `time` to its steps at `time`, and the slot
-/// holding the last. Step `n` reads `slots[(n - 1) % 2]` and writes the other, one [`Program::Shade`] quad over it.
+/// holding the last. Step `n` reads `slots[(n - 1) % 2]` and writes the other. `from` is [`Overlap::blur_from`].
 fn shade_passes(
-    captured: Micros,
+    from: Micros,
     time: Micros,
     slots: [CaptureSlot; 2],
     aspect: Aspect,
 ) -> (Vec<Pass>, CaptureSlot) {
     let frame = 1_000_000 / 30;
-    let done = shade_steps(captured, time.saturating_sub(frame).max(captured));
-    let due = shade_steps(captured, time);
+    let done = shade_steps(from, time.saturating_sub(frame).max(from));
+    let due = shade_steps(from, time);
     let slot = |step: u64| slots[usize::from(step % 2 == 1)];
     let passes = (done + 1..=due)
-        .map(|step| Pass {
-            target: Target::Capture(slot(step)),
-            clear: [0, 0, 0, 255],
-            quads: shade_quads(slot(step - 1), Program::Shade, aspect),
-        })
+        .map(|step| shade_pass(slot(step - 1), slot(step), Program::Shade, aspect))
         .collect();
     (passes, slot(due))
 }

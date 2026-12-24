@@ -224,7 +224,9 @@ fn a_shade_repeats_the_stages_left_edge_and_leaves_the_bars_black() {
         .filter(|pass| pass.target != Target::Display);
     let mut filled = 0;
     for pass in captured[1..2].iter().chain(steps) {
-        assert_boxes(&pass.quads, &[[0.0, 0.0, 960.0, 544.0], LEFT_BAR]);
+        let above = [[120.0, 0.0, 840.0, 2.0], [0.0, 0.0, 120.0, 2.0]];
+        let stage = [120.0, 0.0, 840.0, 544.0];
+        assert_boxes(&pass.quads, &[stage, LEFT_BAR, above[0], above[1]]);
         let edge = 120.5 / 960.0;
         assert_eq!(pass.quads[1].uv, [edge, 0.0, edge, 1.0]);
         filled += 1;
