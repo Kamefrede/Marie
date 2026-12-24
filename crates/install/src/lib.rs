@@ -972,11 +972,11 @@ mod tests {
         assert_eq!(
             listed,
             [
-                ("11", "game.dat"),
                 ("5", "data/a/b/0@blur 4.mpk"),
                 ("7", "data/m/long.mp4"),
                 ("2", "data/m/short.frames"),
                 ("3", "data/m/short.ogg"),
+                ("11", "game.dat"),
             ]
         );
         let long = folder.join("data/m/long.mp4");
