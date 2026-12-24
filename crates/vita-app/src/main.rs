@@ -65,6 +65,8 @@ mod repeat;
 mod sound;
 #[cfg(any(target_os = "vita", test))]
 mod spool;
+#[cfg(any(target_os = "vita", test))]
+mod still;
 
 #[cfg(target_os = "vita")]
 mod vita {
@@ -103,6 +105,7 @@ mod vita {
     use crate::message_box;
     use crate::one_player::{OnePlayer, Turn};
     use crate::spool::{Spool, Spooled};
+    use crate::still::Still;
 
     /// The player's folder for this game: the converter's output.
     const PLAYER_DIR: &str = "ux0:data/marie/dies-irae";
@@ -634,6 +637,9 @@ mod vita {
         /// The frame each waiting key first wanted its exact copy, and the frame a BC load or the busy worker last
         /// kept it waiting: the log names which held a copy back.
         exact_waits: HashMap<String, ExactWait>,
+        /// The pictures left on screen without their exact copy drawn, and those of them with none decoded either.
+        undrawn_exact: Still,
+        undecoded_exact: Still,
     }
 
     impl Loader {
@@ -1110,7 +1116,23 @@ mod vita {
                     self.exact_shown.insert(key, textures);
                 }
             }
+            self.count_still();
             self.start_exact(covered)
+        }
+
+        /// Counts the pictures this frame leaves on screen as their BC packs: every one, and those with no copy decoded. A
+        /// decoded one waits in `exact_held` for an unseen swap.
+        fn count_still(&mut self) {
+            let undecoded: Vec<&str> = self
+                .residency
+                .exact_missing_on_screen()
+                .into_iter()
+                .filter(|key| self.exact_sources.contains_key(*key))
+                .collect();
+            let held = self.exact_held.keys().map(String::as_str);
+            self.undrawn_exact
+                .frame(self.frame, undecoded.iter().copied().chain(held));
+            self.undecoded_exact.frame(self.frame, undecoded);
         }
 
         /// Sends the exact worker the next copies the residency wants, only while no BC load waits, so an exact copy
@@ -2667,6 +2689,8 @@ mod vita {
             exact_shown: HashMap::new(),
             exact_held: HashMap::new(),
             exact_waits: HashMap::new(),
+            undrawn_exact: Still::default(),
+            undecoded_exact: Still::default(),
         };
         Ok((loader, white, vfs))
     }
@@ -2709,6 +2733,20 @@ mod vita {
                 "late layer at frame {frame}: {what}, {frames} frames late"
             )
             .map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }
+
+    /// Lists the pictures that stood on screen without their exact copy, after the run's defects.
+    fn write_still(out: &mut impl std::io::Write, loader: &Loader) -> Result<(), String> {
+        for (what, still) in [
+            ("drawn", &loader.undrawn_exact),
+            ("decoded", &loader.undecoded_exact),
+        ] {
+            for (key, frame) in &still.over {
+                writeln!(out, "still, exact copy not {what}: {key} at frame {frame}")
+                    .map_err(|error| error.to_string())?;
+            }
         }
         Ok(())
     }
@@ -3643,6 +3681,7 @@ mod vita {
         report_store_errors(&mut engine);
         finish_trace(writer)?;
         write_defects(&mut changes, &engine)?;
+        write_still(&mut changes, loader)?;
         close_memory(memory, loader.frame)?;
         flush([
             &mut report.times,
