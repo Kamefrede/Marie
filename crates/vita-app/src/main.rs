@@ -2617,7 +2617,7 @@ mod vita {
 
     /// Frames between two rows of `memory.csv`.
     const MEMORY_EVERY: u64 = 100;
-    const MEMORY_HEADER: &str = "frame,user,cdram,phycont,heap_arena,heap_used,rust_small,rust_large,large_count,slots,text_slots,text_bytes,loading";
+    const MEMORY_HEADER: &str = "frame,user,cdram,phycont,heap_arena,heap_used,rust_small,rust_large,large_count,slots,text_slots,text_bytes,loading,small_1k,small_16k,small_64k,small_256k";
 
     fn write_memory(
         out: &mut impl std::io::Write,
@@ -2629,8 +2629,14 @@ mod vita {
         let (slots, text_slots, text_bytes, loading) =
             loader.map_or((0, 0, 0, 0), Loader::slot_stats);
         let row = format!(
-            "{frame},{},{},{},{},{},{small},{large},{large_count},{slots},{text_slots},{text_bytes},{loading}",
-            free.user, free.cdram, free.phycont, free.heap_arena, free.heap_used
+            "{frame},{},{},{},{},{},{},{large},{large_count},{slots},{text_slots},{text_bytes},{loading},{}",
+            free.user,
+            free.cdram,
+            free.phycont,
+            free.heap_arena,
+            free.heap_used,
+            small.iter().sum::<usize>(),
+            small.map(|bytes| bytes.to_string()).join(",")
         );
         log(&format!("marie: memory {row}"));
         // Flushed per row: a run stopped from outside still leaves every row written so far.
@@ -2679,7 +2685,7 @@ mod vita {
         let mut times = spooled(spool, &format!("{OUT}/frames.csv"))?;
         writeln!(
             times,
-            "frame,step_us,load_us,text_us,typeset_us,upload_us,update_waits,update_wait_us,update_write_us,submit_us,submit_gpu_wait_us,submit_display_wait_us,submit_vertex_us,submit_draw_us,resident_bytes,underruns,vm_us,apply_us,ahead_us,draw_us,stage_us,dialogs_us,at_us,flipped_vcount"
+            "frame,step_us,load_us,text_us,typeset_us,upload_us,update_waits,update_wait_us,update_write_us,submit_us,submit_gpu_wait_us,submit_display_wait_us,submit_vertex_us,submit_draw_us,resident_bytes,underruns,vm_us,apply_us,ahead_us,draw_us,stage_us,dialogs_us,at_us,flipped_vcount,commands,layouts,letters,baked"
         )
         .map_err(|error| error.to_string())?;
         Ok(times)
@@ -2934,8 +2940,8 @@ mod vita {
     }
 
     /// Writes `frame`'s `frames.csv` row. `phases` holds the frame thread's step, text, typeset, upload and submit
-    /// microseconds, in column order, then the process time the frame started at. The last column is the vblank count at
-    /// which the last drawn frame before it became visible.
+    /// microseconds, in column order, then the process time the frame started at. `flipped_vcount` is the
+    /// vblank count at which the last drawn frame before it became visible. `work` is the frame's [`Text::work`].
     fn write_times(
         times: &mut Spooled,
         frame: u64,
@@ -2943,6 +2949,7 @@ mod vita {
         engine: &Engine,
         underrun_frames: u64,
         phases: [u64; 6],
+        work: [usize; 3],
     ) -> Result<(), String> {
         let [step_us, text_us, typeset_us, upload_us, submit_us, at_us] = phases;
         let updates = std::mem::take(&mut loader.renderer.updates);
@@ -2950,7 +2957,7 @@ mod vita {
         writeln!(
             times,
             "{frame},{step_us},{},{text_us},{typeset_us},{upload_us},{},{},{},{submit_us},{},{},{},{},{},\
-             {underrun_frames},{},{},{},{},{},{},{at_us},{}",
+             {underrun_frames},{},{},{},{},{},{},{at_us},{},{},{},{},{}",
             loader.load_us,
             updates.waited,
             updates.wait_us,
@@ -2966,7 +2973,11 @@ mod vita {
             engine.times.draw_us,
             engine.times.stage_us,
             engine.times.dialogs_us,
-            platform_vita::flipped_at()
+            platform_vita::flipped_at(),
+            engine.times.commands,
+            work[0],
+            work[1],
+            work[2]
         )
         .map_err(|error| error.to_string())
     }
@@ -3090,6 +3101,23 @@ mod vita {
                 .open_log(exec, entries.map(engine::backlog::logged))?;
             engine.show_backlog(&laid.heights, &laid.lines, &laid.items);
             Ok(())
+        }
+
+        /// The run's layouts so far, the letters in them, and the glyphs baked.
+        fn work(&self, engine: &Engine<'_>) -> [usize; 3] {
+            let drawn = self.story.work();
+            let split = engine
+                .run
+                .fonts
+                .as_ref()
+                .map(|fonts| fonts.work)
+                .unwrap_or_default();
+            let bakes = self.story.bakes;
+            [
+                drawn.layouts + split.layouts,
+                drawn.letters + split.letters,
+                bakes.ahead + bakes.late,
+            ]
         }
 
         /// Lays out the shown page and bakes a few glyphs of the pages ahead and of the backlog.
@@ -3388,6 +3416,7 @@ mod vita {
         let mut clock = (engine::Clock::start(engine.frame, process_time_us()), skips);
         let (mut worked, mut store, mut keyboard) = (0, saves_dir(), None);
         let mut ticked = None;
+        let mut counted = text.work(&engine);
         let end = loop {
             if engine.frame >= max_frames {
                 break "frame limit".to_owned();
@@ -3446,7 +3475,18 @@ mod vita {
                 submit_us,
                 started,
             ];
-            write_times(&mut times, frame, loader, &engine, underrun_frames, phases)?;
+            let now = text.work(&engine);
+            let work = std::array::from_fn(|kind| now[kind] - counted[kind]);
+            counted = now;
+            write_times(
+                &mut times,
+                frame,
+                loader,
+                &engine,
+                underrun_frames,
+                phases,
+                work,
+            )?;
             if let Some(name) = &shot {
                 write_shot(loader, name)?;
             }

@@ -18,14 +18,19 @@ const LARGE: usize = 256 << 10;
 /// Allocations of at least this many bytes are logged as they happen, so the TTY says which sizes fill the heap.
 const LOGGED: usize = 1 << 20;
 
-static SMALL_BYTES: AtomicUsize = AtomicUsize::new(0);
+/// The small allocations' classes: up to 1 KiB, 16 KiB and 64 KiB, then the rest below [`LARGE`].
+const CLASSES: [usize; 3] = [1 << 10, 16 << 10, 64 << 10];
+
+static SMALL_BYTES: [AtomicUsize; 4] = [const { AtomicUsize::new(0) }; 4];
 static LARGE_BYTES: AtomicUsize = AtomicUsize::new(0);
 static LARGE_COUNT: AtomicUsize = AtomicUsize::new(0);
 
-/// Live bytes in small allocations, in large ones, and the number of large ones.
-pub fn heap_split() -> (usize, usize, usize) {
+/// Live bytes in small allocations by class ([`CLASSES`]), in large ones, and the number of large ones.
+pub fn heap_split() -> ([usize; 4], usize, usize) {
     (
-        SMALL_BYTES.load(Ordering::Relaxed),
+        SMALL_BYTES
+            .each_ref()
+            .map(|class| class.load(Ordering::Relaxed)),
         LARGE_BYTES.load(Ordering::Relaxed),
         LARGE_COUNT.load(Ordering::Relaxed),
     )
@@ -70,7 +75,8 @@ fn count(size: usize, added: bool) {
     let (bytes, blocks) = if size >= LARGE {
         (&LARGE_BYTES, 1)
     } else {
-        (&SMALL_BYTES, 0)
+        let class = CLASSES.iter().filter(|&&class| size > class).count();
+        (&SMALL_BYTES[class], 0)
     };
     if added {
         bytes.fetch_add(size, Ordering::Relaxed);
@@ -90,7 +96,7 @@ fn report(ptr: *mut u8, layout: Layout) -> *mut u8 {
                 c"marie: allocation of %u bytes (align %u) failed; live small %u, large %u in %u blocks\n".as_ptr(),
                 layout.size(),
                 layout.align(),
-                small,
+                small.iter().sum::<usize>(),
                 large,
                 large_count,
             );
