@@ -600,6 +600,59 @@ fn the_comment_box_saves_its_text_and_escape_keeps_the_slots_own() {
     std::fs::remove_dir_all(&store.path).unwrap();
 }
 
+/// The texts the system's keyboard hands back go to the slot as typed: accents, a full field, and an emptied field,
+/// which clears the comment the slot had.
+#[test]
+fn a_typed_comment_is_kept_whole_with_its_accents_and_an_empty_one_clears_the_slots() {
+    use saves::slot::Slot;
+
+    let exec = exec();
+    let mut engine = at_page_wait(&exec);
+    let mut pictures = WithFile::default();
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join(format!("../../target/menu-typed-{}", std::process::id()));
+    let mut store = saves::dir::Dir::new(path, || 0);
+    input(&mut engine, Input::Menu);
+    engine.wants_thumbnail = false;
+    store.frame = Some(saves::slot::Thumbnail(vec![
+        7;
+        usize::from(
+            saves::slot::THUMB_WIDTH
+        ) * usize::from(
+            saves::slot::THUMB_HEIGHT
+        ) * 4
+    ]));
+    step(&mut engine, &mut store, &mut pictures, 1);
+    input(&mut engine, Input::Confirm);
+    step(
+        &mut engine,
+        &mut store,
+        &mut pictures,
+        u64::from(CLOSE_FRAMES) + MASK_FRAMES,
+    );
+
+    let full = "\u{e9}\u{e7}\u{e3}\u{f1}\u{fc}".repeat(4);
+    let mut before = String::new();
+    for typed in ["caf\u{e9} \u{e7}\u{e3}o", &full, ""] {
+        input(&mut engine, Input::Confirm);
+        step(&mut engine, &mut store, &mut pictures, 16);
+        if !before.is_empty() {
+            // The slot is held: its overwrite is asked first.
+            input(&mut engine, Input::Confirm);
+            step(&mut engine, &mut store, &mut pictures, 17);
+        }
+        input(&mut engine, Input::Confirm);
+        assert_eq!(engine.text_wanted(), Some((before.as_str(), 20)));
+        engine.give_text(Some(typed.to_owned()));
+        input(&mut engine, Input::Confirm);
+        step(&mut engine, &mut store, &mut pictures, 16);
+        let (head, _) = saves::slot::load(&store, Slot::save(1)).unwrap();
+        assert_eq!(head.comment, typed);
+        typed.clone_into(&mut before);
+    }
+    std::fs::remove_dir_all(&store.path).unwrap();
+}
+
 /// reader-13 `hover` run: the comment box plays `mouseover` as it opens under a pointer already standing on one of its
 /// buttons, once.
 #[test]
