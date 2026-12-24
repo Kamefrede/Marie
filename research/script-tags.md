@@ -16,9 +16,9 @@ not what the value does, unless the column says so.
 | 2 | `layer rotate` (180, 540, ...) | 34 | `0x658168`, `0x658343`, `0x65ac35` | fixed (layer-camera-4): turns clockwise about `center` by degrees, tweened with the others | none now (sign not yet checked on a PC run) | 13 |
 | 3 | `layercamera` off centre (zoom, position, rotate, opacity, accel, src) | 101 | dispatch `0x6591f3`; `zoom` `0x6578aa` | drawn: zoom, position (layer-camera-2), rotate (layer-camera-4, counter-clockwise by degrees); `opacity`, `src` dropped as the PC drops them | curve of accel 1, 2 unfitted | 12 |
 | 4 | `sound fade-time` with an `s` suffix (`1s`, `2s`, `3s`) | 8 of 27 | `0x626503` through `0x655dd0`, the seconds reader `<wait>` uses | fixed (script-fixes): read through the same seconds reader | none now | 84 |
-| 5 | `cg wipe` (`circle1`, `circle2`, `shade`) | 3 | `0x64e66a` in the transition builder `0x64e650` | `circle1`/`circle2`: an even fade, as the PC's plain wipe (`0x5218f0` -> vtable `0x71f374`); `shade` (125 calls): an even fade | `shade`: unread effect (`EFFECT_shade`, `0x545bb0`) | 85 |
+| 5 | `cg wipe` (`circle1`, `circle2`, `shade`) | 3 | `0x64e66a` in the transition builder `0x64e650` | `circle1`/`circle2`: an even fade, as the PC's plain wipe (`0x5218f0` -> vtable `0x71f374`); `shade` (125 calls): an even fade | `shade` (`EFFECT_shade`, `0x545bb0`): built since (row 85, scene/tests/shade.rs) | 85 |
 | 6 | `layer char-src` | 10 | `0x659dd5`, `0x659f14` (layer handler), `0x6594f0` | fixed (script-fixes-21): the character's picture, as `<char>` shows it, on the story layer; the dress kept as the record's | none now | 86 |
-| 7 | `layer mask-src` | 3 | `0x659519`, `0x659827`, `0x659b23`: `wipe-src='mask?src=%s'` (`0x65958b`, `0x659b95`) | counted; a story layer's picture swaps at once | a mask wipe over `time` (100-300 ms) where marie swaps, if the PC changes layer pictures over `time` (unread) | 86 |
+| 7 | `layer mask-src` | 3 | `0x659519`, `0x659827`, `0x659b23`: `wipe-src='mask?src=%s'` (`0x65958b`, `0x659b95`) | counted; a story layer's picture swaps at once | a mask wipe over `time` (100-300 ms) where marie swaps, built since as the PC (row 86, script-fixes-34) | 86 |
 | 8 | `layer accel=1` | 48 of 221 `accel` (173 are `-1`) | `0x6577b9`, `0x65d9ca` | fixed (script-fixes-2): easeInSine, the transition the accel reader `0x6577b0` maps 1 to (id 0x1f in the name table `0x51cbf0`) | none now | 87 |
 | 9 | `se loop=true` | 1 | `0x6264e5` in the play call `0x6264c0` the `<se>` handler uses | silently ignored | an effect plays once where the PC loops it | 88 |
 | 10 | `layerwait id` / `parent` | 6 / 1 | `0x65a160` (dispatch `0x6591a5`): finds `id` in `parent`'s container (`0x658a30`), none: no wait; else sleeps to that layer's last tween end (`0x65b920`) | fixed (script-fixes-22): waits for that story layer alone, not at all when none has the id | none now | 89 |
@@ -92,13 +92,13 @@ switch read (`0x64af30`) unless marked.
 | messages 230, 231, 232 | 420 each | 253 | 249 | 230 `'novel'`, 231 `'enable'` `'true'`/`'false'`, 232 none | none: they build `<novel enable>` and run it through the tag switch; the PC keeps the bit and saves it, but its getter masks it off for every reader (script-fixes-4, static). marie takes them (sweep: 0) | 92 |
 | `<layercamera>` off centre | 185 | 60 | 60 | - | camera zooms and pans missing (layer-camera-2 builds it) | 12 |
 | `<imgblk>`, `</imgblk>` | 182 each | 75 | 74 | none | yes: the `<char>` and `<cg>` changes inside show as one 1.0 s `overlap` crossfade, as on the PC (gap 12; pictures-3) | 13 |
-| messages 143, 182 | 79 each | 57 | 55 | 143 `a3` 42-400; 182 `a3` 1 | unknown, sent as a pair | 93 |
+| messages 143, 182 | 79 each | 57 | 55 | 143 `a3` 42-400; 182 `a3` 1 | none: a numbered effect on the `<se>` channel and its loop word, built (row 93, `MESSAGE_EFFECT`) | 93 |
 | `<layer rotate>` | 54 | 30 | 30 | - | taken since layer-camera-4 | 13 |
 | message 190 (blur only) | 29 | 13 | 12 | filter `blur…` | a picture drawn sharp where the PC blurs it | 82 |
-| `<scene>` | 13 | 13 | 9 | - | unknown (row 90) | 90 |
+| `<scene>` | 13 | 13 | 9 | - | none: it marks the scene seen for the Extra list, built (row 90, `extra::mark_scene`) | 90 |
 | `<layer char-src>` | 10 | 4 | 3 | - | taken since script-fixes-21 | 86 |
-| messages 158-162 | 6 each | 4 | 4 | 158 a two-letter character id, 159 and 160 1-3, 161 500-2000 (ms), 162 none | unknown, sent as a set of five | 94 |
-| messages 104, 105 | 4, 2 | 2, 1 | 2, 1 | 104 `a3` 0/1, 105 `a3` 0/15 | unknown | 95 |
+| messages 158-162 | 6 each | 4 | 4 | 158 a two-letter character id, 159 and 160 1-3, 161 500-2000 (ms), 162 none | none: a character slides to its slot, built (row 94, `chara_slide.rs`) | 94 |
+| messages 104, 105 | 4, 2 | 2, 1 | 2, 1 | 104 `a3` 0/1, 105 `a3` 0/15 | none: 104 sets the text speed, 105 the font size, built (row 95) | 95 |
 | `<sound loop>` | 4 | 4 | 4 | - | none: marie loops every track as the PC (row 44); read past since script-fixes-22 (sweep: 0) | - |
 | `<layer mask-src>` | 3 | 3 | 3 | - | an even fade where the PC masks | 86 |
 | `<layer accel=0>` | 2 | 2 | 2 | - | none: the PC's curve reader (`0x6577b0`, a jump table on accel+4) sends 0 where it sends no accel, to its default; marie reads both as 0 since pictures-2 | - |
