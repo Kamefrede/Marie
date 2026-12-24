@@ -2636,6 +2636,8 @@ fn with_stories<'a>(exec: &'a Exec, global: &[u8]) -> Engine<'a> {
     engine.load_global(global).unwrap();
     engine.run.gallery.stories = engine::extra::stories("maliescenario,g_ex\nr_x,g_none\n");
     until_ready(&mut engine, &mut Stories);
+    // New Game's first focus sounds as the title takes input.
+    engine.step(&mut Ignore, &mut Stories).unwrap();
     engine.audio.clear();
     engine
 }

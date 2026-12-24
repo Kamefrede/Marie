@@ -1483,3 +1483,14 @@ What the PC's backlog does with its voices (backlog-14), in short:
 - Up and Down (and here PageUp and PageDown) move the selection between voiced items; Home and End go to the first and last.
   Return sends the replay command 0x64 (exe, `0x6747da`; run1's Return fell on the voiceless item 10). No key sounds.
 - The earlier "no replay by entry" was wrong: its clicks fell outside the items (the 1024x576 against 1024x600 slip above).
+
+## The Story screen (`story/story.svg`, aa-2)
+
+Read in `malie_fabula.exe` (`dcsStory`, `0x4f19f0`-`0x4f3dfd`); no run.
+
+- **Open and close:** `openDialog("story")` calls `0x4f24c0`: a 0.5 s `center1` mask in, `center2` out. It asks for the `title` track (`0x4f250b`), and `0x626250` does nothing while that track plays, so the music goes on.
+- **Rows:** a row is open when its `story.csv` flag is set (`0x4f23a0`). A locked row's picture has alpha 0 (`0x4f2259`) and its item is disabled (`0x649070`, the scene tab's call too). The first open row takes the focus (`0x4f2370`).
+- **Glow (`other<nn>_o`):** focus 0.25 s easeOutSine to 1, then 0.5 and back, 0.5 s each, easeInOutSine; focus lost 0.25 s; pointer in 0.25 s, out 0.5 s.
+- **Sounds:** move `focus`, pointer in `mouseover`, back `cancel`, locked `error`, open `ok`. No confirm box.
+- **The pick (`0x6481e0`)** jumps to the label and sets no replay flag, unlike a scene's `0x648610`. Saves, loads and the menu's Title therefore work as in the main story.
+- **Assumed:** the arrows skip locked rows and stop at the ends; the pointer lights no locked row.
