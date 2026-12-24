@@ -152,8 +152,8 @@ pub enum State {
         head: Head,
         time: u64,
     },
-    /// A file this build cannot read: shown as such, and overwritten only after a question.
-    Unreadable,
+    /// A file this build cannot read, with its name and why: shown as such, and overwritten only after a question.
+    Unreadable(String),
     /// A file from a newer build: shown as such, and overwritten only after a question.
     Newer(u32),
 }
@@ -256,12 +256,15 @@ pub fn page(
                     Parsed::Head(head, time, save) if crate::loads(save) => {
                         State::Filled { head, time }
                     }
-                    Parsed::Head(..) => State::Unreadable,
+                    Parsed::Head(..) => {
+                        State::Unreadable(format!("{name}: a save of another version"))
+                    }
                     Parsed::Newer(version) => State::Newer(version),
                 })
             }) {
                 Ok(Ok(state)) => state,
-                Ok(Err(_)) | Err(_) => State::Unreadable,
+                Ok(Err(error)) => State::Unreadable(format!("{name}: {error}")),
+                Err(error) => State::Unreadable(error),
             }
         })
         .collect())
@@ -487,10 +490,10 @@ mod tests {
         for bytes in damaged {
             let mut memory = Memory::default();
             memory.write(&Slot::save(1).file_name(), &bytes).unwrap();
-            assert_eq!(
-                page(&memory, Kind::Save, 1..2).unwrap(),
-                [State::Unreadable]
-            );
+            assert!(matches!(
+                page(&memory, Kind::Save, 1..2).unwrap()[..],
+                [State::Unreadable(_)]
+            ));
             assert!(load(&memory, Slot::save(1)).is_err());
         }
     }
@@ -544,7 +547,8 @@ mod tests {
         newer[4..8].copy_from_slice(&(HEAD_VERSION + 1).to_le_bytes());
         memory.write(&Slot::save(2).file_name(), &newer).unwrap();
         let states = page(&memory, Kind::Save, 1..3).unwrap();
-        assert_eq!(states, [State::Unreadable, State::Newer(HEAD_VERSION + 1)]);
+        assert!(matches!(states[0], State::Unreadable(_)));
+        assert_eq!(states[1], State::Newer(HEAD_VERSION + 1));
         assert!(states.iter().all(State::asks_before_save));
         assert!(load(&memory, Slot::save(2)).is_err());
     }
@@ -559,10 +563,10 @@ mod tests {
         let checksum = crc32fast::hash(&older[CHECKED_FROM..]);
         older[CHECKED_FROM - 4..CHECKED_FROM].copy_from_slice(&checksum.to_le_bytes());
         memory.write(&Slot::save(1).file_name(), &older).unwrap();
-        assert_eq!(
-            page(&memory, Kind::Save, 1..2).unwrap(),
-            [State::Unreadable]
-        );
+        assert!(matches!(
+            page(&memory, Kind::Save, 1..2).unwrap()[..],
+            [State::Unreadable(_)]
+        ));
         assert!(load(&memory, Slot::save(1)).is_err());
     }
 

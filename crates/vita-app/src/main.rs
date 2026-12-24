@@ -15,9 +15,9 @@
 //! saying to rerun the converter; a short or missing listed file says the converted files are incomplete, its path
 //! going to the error log. The run ends when the player closes the box.
 //!
-//! Errors a player would report (a panic, the error that ended the run, no sound, no pad) go to
+//! Errors a player would report (a panic, the error that ended the run, a save or the system file not read or written, no sound, no pad) go to
 //! `ux0:data/marie/dies-irae/log.txt`, one line each with the app's version; a clean run writes nothing there. Past 64 KiB the
-//! next line starts the file over. A fatal error after boot shows a message box pointing at that file; a panic only
+//! file keeps its first 16 KiB and its newest lines ([`error_log`]). A fatal error after boot shows a message box pointing at that file; a panic only
 //! writes its line.
 //!
 //! It reads `game.dat` (exec.dat, the SVGs, DZIs, PNG pictures, the masks and the sound), and the picture packs and
@@ -42,6 +42,8 @@
 //! after it. `compare.txt`, when present, turns on the benchmark's change frames: each picture change reads the frame
 //! back and writes `change-N.ppm`; a normal run skips both.
 
+#[cfg(any(target_os = "vita", test))]
+mod error_log;
 #[cfg(any(target_os = "vita", test))]
 mod one_player;
 #[cfg(any(target_os = "vita", test))]
@@ -88,6 +90,7 @@ mod vita {
     use scene::{Content, Layer, Tile, Tween};
     use trace::Writer;
 
+    use crate::error_log::{self, Repeats};
     use crate::one_player::{OnePlayer, Turn};
     use crate::spool::{Spool, Spooled};
 
@@ -102,8 +105,6 @@ mod vita {
     static BENCH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     /// The errors a player can send: one line each, written only when something went wrong.
     const ERROR_LOG: &str = "ux0:data/marie/dies-irae/log.txt";
-    /// Past this size the next line starts [`ERROR_LOG`] over, so it never holds more than 64 KiB and one line.
-    const ERROR_LOG_CAP: u64 = 64 * 1024;
     const VERSION: &str = env!("CARGO_PKG_VERSION");
     const FATAL: &str =
         "The game stopped on an error.\nIts details are in ux0:data/marie/dies-irae/log.txt.";
@@ -155,22 +156,30 @@ mod vita {
         bench().then(|| format!("{BENCH_DIR}/{name}"))
     }
 
-    /// Logs `line` and adds it to [`ERROR_LOG`].
-    fn report(line: &str) {
+    /// The lines [`report`] wrote in the last minute. Held through the write, as the I/O thread reports too.
+    static REPORTED: Mutex<Option<Repeats>> = Mutex::new(None);
+
+    /// Logs `line` and adds it to [`ERROR_LOG`], unless the same line went there in the last minute.
+    pub fn report(line: &str) {
+        let mut reported = REPORTED.lock().unwrap_or_else(PoisonError::into_inner);
+        let due = reported
+            .get_or_insert_default()
+            .due(line, process_time_us());
+        if !due {
+            return;
+        }
         log(&format!("marie: {line}"));
         drop(fs::create_dir_all(PLAYER_DIR));
-        let full = fs::metadata(ERROR_LOG).is_ok_and(|meta| meta.len() >= ERROR_LOG_CAP);
-        let mut options = fs::OpenOptions::new();
-        if full {
-            options.write(true).create(true).truncate(true);
-        } else {
-            options.append(true).create(true);
-        }
-        let written = options
-            .open(ERROR_LOG)
-            .and_then(|mut file| writeln!(file, "marie {VERSION}: {}", line.replace('\n', " ")));
-        if let Err(error) = written {
+        if let Err(error) = error_log::append(ERROR_LOG, &format!("marie {VERSION}: {line}")) {
             log(&format!("marie: {ERROR_LOG}: {error}"));
+        }
+        drop(reported);
+    }
+
+    /// Reports the reads and writes of saves and the system file that failed since the last call.
+    fn report_store_errors(engine: &mut Engine<'_>) {
+        for error in engine.run.store_errors.drain(..) {
+            report(&error);
         }
     }
 
@@ -3086,13 +3095,10 @@ mod vita {
             .run
             .missing
             .extend(errors.into_iter().map(|error| (0, error)));
-        let told = engine.run.missing.len();
         if engine.load_system(&mut saves_dir())? {
             load_global(&mut engine)?;
         }
-        for (_, error) in &engine.run.missing[told..] {
-            report(error);
-        }
+        report_store_errors(&mut engine);
         if plays(player)? {
             engine.run.mode = engine::Mode::Play;
         }
@@ -3293,6 +3299,7 @@ mod vita {
             let started = process_time_us();
             let mut list = engine.step(&mut writer, loader)?;
             engine.file_io(&mut store, loader)?;
+            report_store_errors(&mut engine);
             let shot = shots.take(frame, resting, &engine);
             let draw = draw || shot.is_some() || engine.scene.captures(engine::frame_time(frame));
             loader.end_frame(frame, engine.textures())?;
@@ -3339,6 +3346,7 @@ mod vita {
             }
         };
         engine.close_system(&mut store);
+        report_store_errors(&mut engine);
         finish_trace(writer)?;
         write_defects(&mut changes, &engine)?;
         close_memory(memory, engine.frame)?;

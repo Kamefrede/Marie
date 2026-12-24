@@ -833,6 +833,7 @@ fn a_failing_store_logs_and_back_still_closes_the_screen() {
         Some(engine::UNWRITTEN),
         "the system file's failed write says so, once"
     );
+    assert_eq!(engine.run.store_errors.len(), 2, "the list and the write");
     for _ in 0..16 {
         engine.step(&mut Ignore, &mut WithFile::default()).unwrap();
     }
@@ -970,7 +971,13 @@ fn a_load_of_a_damaged_save_says_so_and_stays_on_the_load_screen() {
         Some(engine::UNREAD_SAVE)
     );
     let (file, _) = engine.file.as_ref().expect("the Load screen stays");
-    assert_eq!(file.slots[0], State::Unreadable);
+    assert!(matches!(file.slots[0], State::Unreadable(_)));
+    let name = Slot::save(1).file_name();
+    let told = &engine.run.store_errors;
+    assert!(
+        told.len() == 2 && told.iter().all(|error| error.contains(&name)),
+        "the load and the page read again each name the file: {told:?}"
+    );
     assert!(engine.title.is_some());
 
     for input in [Input::Confirm, Input::Cancel] {

@@ -880,7 +880,7 @@ impl FileScreen {
                                 label("item_comment", index, comment.clone(), COMMENT_SIZE)
                             }),
                     ),
-                    Some(State::Unreadable | State::Newer(_)) => (
+                    Some(State::Unreadable(_) | State::Newer(_)) => (
                         label("item_comment", index, UNREADABLE.to_owned(), DATE_SIZE),
                         None,
                     ),
@@ -1120,7 +1120,7 @@ mod tests {
             vec![
                 State::Empty,
                 filled(),
-                State::Unreadable,
+                State::Unreadable("damaged".to_owned()),
                 State::Empty,
                 State::Empty,
                 State::Empty,

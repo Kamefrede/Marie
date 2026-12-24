@@ -1359,6 +1359,9 @@ pub struct Run {
     pub changes: Changes,
     /// Picture changes the platform could not supply, with the reason.
     pub missing: Vec<(u64, String)>,
+    /// Reads and writes of the saves and the system file that failed, each naming its file: the platform takes them for
+    /// the log a player sends.
+    pub store_errors: Vec<String>,
     /// Masks the platform could not supply; the change fades evenly instead, as the PC carries on without them.
     pub missing_masks: Vec<(u64, String)>,
     /// Masks no archive holds, by name; the change fades evenly, as the PC does.
@@ -2198,9 +2201,8 @@ impl<'a> Engine<'a> {
         let found = match saves::system::load(store) {
             Ok(found) => found,
             Err(error) => {
-                self.run.missing.push((
-                    self.frame,
-                    format!("system file unreadable, starting as new and not writing it this run: {error}"),
+                self.store_failed(format!(
+                    "system file unreadable, starting as new and not writing it this run: {error}"
                 ));
                 self.run.system_unread = true;
                 return Ok(false);
@@ -2209,17 +2211,13 @@ impl<'a> Engine<'a> {
         let system = match found {
             saves::system::Found::Missing => return Ok(true),
             saves::system::Found::Damaged { error } => {
-                self.run
-                    .missing
-                    .push((self.frame, format!("system file: {error}, starting as new")));
+                self.store_failed(format!("system file: {error}, starting as new"));
                 self.yes_no = Some(YesNo::notice(UNREAD_SYSTEM.to_owned()));
                 self.asking = Ask::Notice;
                 return Ok(false);
             }
             saves::system::Found::Previous { system, error } => {
-                self.run
-                    .missing
-                    .push((self.frame, format!("system file: {error}")));
+                self.store_failed(format!("system file: {error}"));
                 system
             }
             saves::system::Found::Read(system) => system,
@@ -2295,10 +2293,14 @@ impl<'a> Engine<'a> {
     /// cleanly.
     pub fn close_system(&mut self, store: &mut impl saves::slot::Store) {
         if let Err(error) = self.store_system(store) {
-            self.run
-                .missing
-                .push((self.frame, format!("system file: {error}")));
+            self.store_failed(format!("system file: {error}"));
         }
+    }
+
+    /// Lists a read or write of the store that failed, for the run's defects and the player's log.
+    fn store_failed(&mut self, error: String) {
+        self.run.store_errors.push(error.clone());
+        self.run.missing.push((self.frame, error));
     }
 
     /// The script's global `name`, as `global.dat` and the system file carry them: class 3 but `s_scene`.
@@ -2374,10 +2376,7 @@ impl<'a> Engine<'a> {
                         *held = Some(Box::new(save));
                     }
                 }
-                Err(error) => self
-                    .run
-                    .missing
-                    .push((self.frame, format!("auto save: {error}"))),
+                Err(error) => self.store_failed(format!("auto save: {error}")),
             }
         }
         let value = self.natives.answer(picked, sink)?;
@@ -4382,7 +4381,7 @@ impl<'a> Engine<'a> {
     fn quick_save(&mut self, store: &mut impl saves::slot::Store, pressed: Micros) {
         let saved = self
             .save_slot(store, QUICK_SLOT, String::new())
-            .map_err(|error| format!("save store: {error}"))
+            .map_err(|error| format!("save {}: {error}", QUICK_SLOT.file_name()))
             .and_then(|()| {
                 self.store_system(store)
                     .map_err(|error| format!("system file: {error}"))
@@ -4433,7 +4432,7 @@ impl<'a> Engine<'a> {
         let comment = self.comment.take().unwrap_or_default();
         let saved = self
             .save_slot(store, slot, comment)
-            .map_err(|error| format!("save store: {error}"))
+            .map_err(|error| format!("save {}: {error}", slot.file_name()))
             .and_then(|()| {
                 self.store_system(store)
                     .map_err(|error| format!("system file: {error}"))
@@ -4478,7 +4477,7 @@ impl<'a> Engine<'a> {
     /// Tells the player a write failed: the old file stands (`saves::dir`), so one line says so, in a notice of our
     /// own. The PC's save says nothing on a failed write (gaps-1); a full card is common on the Vita, so ours does.
     fn tell_unwritten(&mut self, error: String) {
-        self.run.missing.push((self.frame, error));
+        self.store_failed(error);
         if self.yes_no.is_some() {
             return;
         }
@@ -4493,7 +4492,7 @@ impl<'a> Engine<'a> {
             return;
         };
         if self.told_unwritten.is_some() || self.yes_no.is_some() {
-            self.run.missing.push((self.frame, error));
+            self.store_failed(error);
             return;
         }
         self.told_unwritten = Some(self.frame);
@@ -4502,9 +4501,7 @@ impl<'a> Engine<'a> {
 
     /// Tells the player a save did not load, by `notice`, and logs why. What stood on the screen stays.
     fn tell_unread(&mut self, notice: &str, error: &str) {
-        self.run
-            .missing
-            .push((self.frame, format!("save not loaded: {error}")));
+        self.store_failed(format!("save not loaded: {error}"));
         self.yes_no = Some(YesNo::notice(notice.to_owned()));
         self.asking = Ask::Notice;
     }
@@ -4528,7 +4525,13 @@ impl<'a> Engine<'a> {
                 self.yes_no = Some(YesNo::new(prompt));
                 self.asking = Ask::QuickLoad(slot);
             }
-            Ok(Some((slot, _))) => self.tell_unread(UNREAD_QUICK, &slot.file_name()),
+            Ok(Some((slot, states))) => {
+                let error = match states.as_slice() {
+                    [saves::slot::State::Unreadable(error)] => error.clone(),
+                    _ => format!("{}: not of this version", slot.file_name()),
+                };
+                self.tell_unread(UNREAD_QUICK, &error);
+            }
             Err(error) => self.tell_unread(UNREAD_QUICK, &error),
         }
     }
@@ -4635,14 +4638,20 @@ impl<'a> Engine<'a> {
                 known.map_or_else(|| saves::slot::newest(store, kind), |slot| Ok(Some(slot)));
             Ok((states, newest?))
         });
+        let mut errors = Vec::new();
         let (states, newest) = read.unwrap_or_else(|error| {
-            self.run
-                .missing
-                .push((self.frame, format!("save store: {error}")));
+            errors.push(format!("saves not listed: {error}"));
             (slots.map(|_| saves::slot::State::Empty).collect(), None)
         });
+        errors.extend(states.iter().filter_map(|state| match state {
+            saves::slot::State::Unreadable(error) => Some(format!("save not read: {error}")),
+            _ => None,
+        }));
         file.newest = newest;
         file.show(time, page, states, pictures);
+        for error in errors {
+            self.store_failed(error);
+        }
     }
 
     /// Reads what the Save and Load screen waits for from `store`: the page it turned to, a save to a slot, or, once its
