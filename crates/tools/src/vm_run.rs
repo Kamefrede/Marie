@@ -211,7 +211,7 @@ fn open_title(vm: &mut Vm<'_>, exec: &Exec) -> Result<Option<String>, String> {
             "title button config opens the Config screen, which a VM run has no screen for"
                 .to_owned(),
         )),
-        title::Action::Extra => Ok(Some(
+        title::Action::Extra | title::Action::Story => Ok(Some(
             "title button extra opens the Extra screen, which a VM run has no screen for"
                 .to_owned(),
         )),
