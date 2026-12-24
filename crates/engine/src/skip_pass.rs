@@ -315,7 +315,7 @@ impl Engine<'_> {
             return;
         }
         self.passing.frozen = Some(Frozen {
-            layers: self.scene.layers[..self.staged.min(self.scene.layers.len())].to_vec(),
+            layers: self.scene.layers[..self.parts.staged.min(self.scene.layers.len())].to_vec(),
             window: self.scene.window.clone(),
             page: self.shown(),
             screen: self.screen(),

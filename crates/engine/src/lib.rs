@@ -3360,28 +3360,12 @@ impl<'a> Engine<'a> {
             resumed = None;
             lap = Instant::now();
         }
-        self.fetch_passed(time, pictures);
-        self.thaw();
-        // A high skip runs past the pages ahead before their pictures load, so only the page it stops on looks ahead.
-        self.passing.ahead_due |= look_ahead;
-        if self.passing.ahead_due && !self.flies() && self.passing.frozen.is_none() {
-            self.passing.ahead_due = false;
-            let ahead = Instant::now();
-            self.look_ahead_now(pictures);
-            self.times.ahead_us += micros(ahead.elapsed());
-        }
+        self.load_page(look_ahead, time, pictures);
         let drawing = Instant::now();
         self.end_finished(time);
         self.ask_close_mask(pictures);
         self.start_dialog_sweep(time, sink, pictures);
-        self.scene.layers = if self.story_covered() {
-            Vec::new()
-        } else if let Some(frozen) = &self.passing.frozen {
-            frozen.layers.clone()
-        } else {
-            self.stage_layers(time)
-        };
-        self.parts.staged = self.scene.layers.len();
+        self.stage_story(time);
         self.times.stage_us = micros(drawing.elapsed());
         self.scene.layers.push(text_layer(Content::Window));
         let (prev, prevprev) = passes_before(time);
@@ -3418,6 +3402,32 @@ impl<'a> Engine<'a> {
         );
         self.next_frame();
         Ok(list)
+    }
+
+    /// Loads the pictures of the page the script stands on, then those of the pages ahead when `look_ahead`.
+    fn load_page(&mut self, look_ahead: bool, time: Micros, pictures: &mut impl Pictures) {
+        self.fetch_passed(time, pictures);
+        self.thaw();
+        // A high skip runs past the pages ahead before their pictures load, so only the page it stops on looks ahead.
+        self.passing.ahead_due |= look_ahead;
+        if self.passing.ahead_due && !self.flies() && self.passing.frozen.is_none() {
+            self.passing.ahead_due = false;
+            let ahead = Instant::now();
+            self.look_ahead_now(pictures);
+            self.times.ahead_us += micros(ahead.elapsed());
+        }
+    }
+
+    /// Stages the story, the last whole scene in its place while a high skip's page loads.
+    fn stage_story(&mut self, time: Micros) {
+        self.scene.layers = if self.story_covered() {
+            Vec::new()
+        } else if let Some(frozen) = &self.passing.frozen {
+            frozen.layers.clone()
+        } else {
+            self.stage_layers(time)
+        };
+        self.parts.staged = self.scene.layers.len();
     }
 
     /// Whether a high skip runs on past the page it just reached, nothing of it drawn, up to the frame's budget.

@@ -218,7 +218,7 @@ fn script(mixed: bool) -> Exec {
         if mixed {
             if page > 0 && page.is_multiple_of(8) {
                 labels.push(Label {
-                    name: format!("part{}", page / 8).into(),
+                    name: format!("part{}", page / 8),
                     offset: u32::try_from(code.len()).unwrap(),
                 });
             }
