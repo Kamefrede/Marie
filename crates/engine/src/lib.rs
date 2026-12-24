@@ -21,6 +21,7 @@ pub mod message_window;
 pub mod residency;
 mod save;
 mod screens;
+mod skip_landing;
 mod skip_pass;
 pub mod story_screen;
 pub mod title_screen;
@@ -531,6 +532,7 @@ pub enum Found {
 }
 
 /// A story picture read as an SVG: what it shows is resolved each frame from the time it showed.
+#[derive(Clone)]
 struct StorySvg {
     screen: Screen,
     start: Micros,
@@ -546,6 +548,7 @@ struct StorySvg {
 }
 
 /// A story SVG's `<a:audio>`: its archive path and its `begin` in seconds.
+#[derive(Clone)]
 struct PictureSound {
     path: String,
     begin: f32,
@@ -553,6 +556,7 @@ struct PictureSound {
 
 /// A story layer: its picture as placed on the page, moved so page point `center` lies at `position`, scaled by
 /// `scale` and turned `rotate` degrees clockwise about it (the PC's layer world `0x6565c0`).
+#[derive(Clone)]
 struct Story {
     base: Option<Layer>,
     svg: Option<StorySvg>,
@@ -575,6 +579,7 @@ struct Story {
 
 /// A story layer's picture change: the picture it showed and the change's progress, p running 0 to 1 from the frame
 /// the new picture loaded. The layer's own tweens place both pictures.
+#[derive(Clone)]
 struct StoryChange {
     base: Option<Layer>,
     svg: Option<StorySvg>,
@@ -778,6 +783,7 @@ impl Story {
 
 /// The `<cg>` picture under every other layer. The PC draws a picture by one rule for `<cg>` and `<layer>`, so a story
 /// SVG draws each frame from the time it showed, as a story layer's does.
+#[derive(Clone)]
 enum Back {
     Flat(Layer),
     Svg(Box<Story>),
@@ -832,6 +838,7 @@ struct BakesAhead {
 
 /// A character on screen; `leaving` holds its previous picture, crossfaded into `shown` by `shown`'s opacity tween.
 /// Without one, `shown` fades in by it.
+#[derive(Clone)]
 struct Chara {
     name: String,
     dress: String,
@@ -3315,6 +3322,7 @@ impl<'a> Engine<'a> {
         self.turn_auto(time);
         self.skip_read(time, sink);
         self.play_due_sounds(time, sink);
+        self.land(time, pictures);
         self.freeze();
         let mut lap = started;
         let mut look_ahead = false;
@@ -3354,6 +3362,7 @@ impl<'a> Engine<'a> {
                 lap = Instant::now();
                 continue;
             }
+            self.keep_page();
             if !self.runs_on(page, time, sink) {
                 break;
             }
@@ -5668,6 +5677,9 @@ impl<'a> Engine<'a> {
         }
         if let Some(frozen) = &self.passing.frozen {
             nested_textures(frozen.layers.iter().chain(&frozen.window), &mut old);
+        }
+        if let Some(landing) = &self.passing.landing {
+            landing.textures(&mut old);
         }
         let page = self
             .message_window

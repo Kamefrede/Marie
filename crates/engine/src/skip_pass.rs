@@ -2,13 +2,14 @@
 //! state and its marks and is never asked for.
 //!
 //! A high skip passes every picture of the pages it runs through and never waits for the card: the last whole scene
-//! stays on screen ([`Frozen`]) until the pictures of the page the script stands on are in. One page's pictures load at
-//! a time. The page the skip stops on waits for the passed pictures it still shows, then for its own.
+//! stays on screen ([`Frozen`]) until the pictures of a page it reached are all in, though the script is past that page
+//! by then ([`crate::skip_landing`]). One page's pictures load at a time. The page the skip stops on waits for the passed pictures it still shows, then for its own.
 
 use scene::{Content, Layer, Mask, Micros, Tween};
 use trace::Sink;
 use vm::Stop;
 
+use crate::skip_landing::Landing;
 use crate::{
     Engine, LOOKAHEAD_BUDGET, MaskError, Pictures, Reach, SKIP_HIGH_PAGES, Shown, Silent,
     back_source, cg_name, config, layer_source,
@@ -104,7 +105,7 @@ pub struct Frozen {
 }
 
 /// A picture asked for, by what the platform loads it as.
-enum Asked {
+pub enum Asked {
     Back(String),
     Layer(LayerSource),
     Chara {
@@ -116,7 +117,7 @@ enum Asked {
 
 impl Asked {
     /// Asks for the picture; whether its load has ended. A failed one is reported when the page shows.
-    fn landed(&self, pictures: &mut impl Pictures) -> bool {
+    pub fn landed(&self, pictures: &mut impl Pictures) -> bool {
         match self {
             Self::Back(name) => !matches!(back_source(name, 0, pictures), Ok(None)),
             Self::Layer(src) => !matches!(layer_source(src, None, 0, pictures), Ok(None)),
@@ -133,7 +134,7 @@ impl Asked {
 #[derive(Default)]
 pub struct Passing {
     /// The commands passed without their pictures, none replaced yet.
-    passed: Vec<Command>,
+    pub passed: Vec<Command>,
     /// The frame the first held command was first refused on.
     pub held_since: Option<u64>,
     /// What this frame still issues, read when the skip first meets a picture.
@@ -142,9 +143,11 @@ pub struct Passing {
     frame_run: u32,
     /// Whether the last frame ended on a page whose pictures were not all in: the skip shows it before it runs on.
     pub page_waits: bool,
-    /// The pictures a high skip has loading: those of the page it stood on when it asked.
-    flight: Vec<Asked>,
-    /// What shows until the page the script stands on is whole.
+    /// The page a high skip has loading.
+    pub landing: Option<Landing>,
+    /// The newest page this frame reached while none was loading.
+    pub reached: Option<Landing>,
+    /// What shows until the page loading, or the one the script stands on, is whole.
     pub frozen: Option<Frozen>,
     /// Whether a page wait's lookahead is due once the skip no longer passes pages.
     pub ahead_due: bool,
@@ -331,6 +334,7 @@ impl Engine<'_> {
     pub fn thaw(&mut self) {
         if self.jump_covers() || !self.passing.standing() && self.held.is_empty() {
             self.passing.frozen = None;
+            self.passing.landing = None;
         }
     }
 
@@ -340,7 +344,7 @@ impl Engine<'_> {
         frozen.filter(|_| !self.story_covered())
     }
 
-    fn asked(&self, command: &Command) -> Option<Asked> {
+    pub fn asked(&self, command: &Command) -> Option<Asked> {
         match command {
             Command::Layer { src: Some(src), .. } => Some(Asked::Layer(src.clone())),
             Command::Char {
@@ -478,44 +482,37 @@ impl Engine<'_> {
         self.passing.page_waits = !self.passing.passed.is_empty();
     }
 
-    /// A high skip's loads: the page the script stands on asks for its pictures once the page asked for before has all
-    /// of its own, or at once where the skip stops, with those of the commands held behind them.
+    /// A high skip's loads: the newest page it reached asks for its pictures once the page before it has shown. Where the
+    /// skip stops, the page the script stands on asks for its own at once, with those of the commands held behind them.
     fn fetch_newest(&mut self, time: Micros, pictures: &mut impl Pictures) {
         self.passing.page_waits = false;
-        let stops = !self.flies() || !self.held.is_empty() || self.stopped.is_some();
-        if !stops {
-            let mut landed = true;
-            for asked in &self.passing.flight {
-                landed &= asked.landed(pictures);
+        let reached = self.passing.reached.take();
+        if self.flies() && self.held.is_empty() && self.stopped.is_none() {
+            if let Some(reached) = reached {
+                if self.stands_on_page() {
+                    self.fetch_standing(time, pictures);
+                }
+                self.show_or_keep(reached, time, pictures);
             }
-            if !landed {
-                return;
-            }
+            return;
         }
-        self.passing.flight = self
-            .passing
-            .passed
-            .iter()
-            .filter_map(|command| self.asked(command))
-            .collect();
+        self.passing.landing = None;
         self.fetch_standing(time, pictures);
-        if stops {
-            let held: Vec<Asked> = self
-                .held
-                .iter()
-                .enumerate()
-                .filter(|&(at, command)| {
-                    !self
-                        .held
-                        .iter()
-                        .skip(at + 1)
-                        .any(|later| replaces(later, command))
-                })
-                .filter_map(|(_, command)| self.asked(command))
-                .collect();
-            for asked in held {
-                asked.landed(pictures);
-            }
+        let held: Vec<Asked> = self
+            .held
+            .iter()
+            .enumerate()
+            .filter(|&(at, command)| {
+                !self
+                    .held
+                    .iter()
+                    .skip(at + 1)
+                    .any(|later| replaces(later, command))
+            })
+            .filter_map(|(_, command)| self.asked(command))
+            .collect();
+        for asked in held {
+            asked.landed(pictures);
         }
     }
 
@@ -528,7 +525,7 @@ impl Engine<'_> {
     }
 
     /// Puts the picture of `command` where its state already stands; false while it loads.
-    fn fetch(&mut self, command: &Command, time: Micros, pictures: &mut impl Pictures) -> bool {
+    pub fn fetch(&mut self, command: &Command, time: Micros, pictures: &mut impl Pictures) -> bool {
         match command {
             Command::Layer {
                 parent,

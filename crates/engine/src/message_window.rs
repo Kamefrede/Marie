@@ -279,6 +279,18 @@ impl MessageWindow {
         &self.faded
     }
 
+    /// The frame art of `window` at its full alpha; none while a picture of it loads.
+    pub fn whole_art(
+        &mut self,
+        frame: u64,
+        window: &Window,
+        pictures: &mut impl Pictures,
+        missing: &mut Vec<(u64, String)>,
+    ) -> Option<Vec<Layer>> {
+        self.resolve(frame, window, pictures, missing)
+            .then(|| self.layers.clone())
+    }
+
     /// The frame's close button in display px, once `window`'s SVG is read.
     fn close_rect(&self, window: &Window) -> Option<[f32; 4]> {
         let name = window.frame.as_deref().unwrap_or(DEFAULT_FRAME);
@@ -380,17 +392,17 @@ impl MessageWindow {
         window: &Window,
         pictures: &mut impl Pictures,
         missing: &mut Vec<(u64, String)>,
-    ) {
+    ) -> bool {
         let name = window.frame.as_deref().unwrap_or(DEFAULT_FRAME);
         if self.complete.as_deref() == Some(name) {
-            return;
+            return true;
         }
         self.layers.clear();
         if !self.load(name, frame, pictures, missing) {
-            return;
+            return false;
         }
         let Some((parsed, _)) = self.parsed(name) else {
-            return;
+            return true;
         };
         let time = crate::frame_time(frame);
         let (close, since) = self.close.state((), time, true);
@@ -442,6 +454,7 @@ impl MessageWindow {
         }
         let animating = close != "off" && since < CLOSE_ANIMATE;
         self.complete = (complete && !animating).then(|| name.to_owned());
+        complete
     }
 }
 

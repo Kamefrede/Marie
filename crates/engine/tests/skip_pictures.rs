@@ -214,14 +214,7 @@ fn mix(page: u32, code: &mut Vec<u8>, data: &mut Vec<u8>) {
 
 /// [`PAGES`] pages behind [`tags`], and [`mix`] when `mixed`, then a choice.
 fn script(mixed: bool) -> Exec {
-    let mut data: Vec<u8> = "main\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
-    let mut code = Vec::new();
-    call(&mut code, SEND_MESSAGE, &[0, 250, 0, vm::DATA_BASE]);
-    let mut labels = vec![Label {
-        name: "main".into(),
-        offset: 0,
-    }];
-    for page in 0..PAGES {
+    paged(PAGES, |page, code, data, labels| {
         if mixed {
             if page > 0 && page.is_multiple_of(8) {
                 labels.push(Label {
@@ -229,19 +222,30 @@ fn script(mixed: bool) -> Exec {
                     offset: u32::try_from(code.len()).unwrap(),
                 });
             }
-            mix(page, &mut code, &mut data);
+            mix(page, code, data);
         }
         for tag in tags(page) {
-            let offset = u16::try_from(data.len()).unwrap();
-            data.extend(tag.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
-            code.push(0x0A);
-            code.extend(offset.to_le_bytes());
-            code.extend([0x04, TAG, 1, 0x0E]);
+            let tag = text(data, &tag);
+            call(code, TAG, &[tag]);
         }
+    })
+}
+
+/// `pages` pages, each behind what `before` puts there, then a choice.
+fn paged(pages: u32, before: impl Fn(u32, &mut Vec<u8>, &mut Vec<u8>, &mut Vec<Label>)) -> Exec {
+    let mut data: Vec<u8> = "main\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let mut code = Vec::new();
+    call(&mut code, SEND_MESSAGE, &[0, 250, 0, vm::DATA_BASE]);
+    let mut labels = vec![Label {
+        name: "main".into(),
+        offset: 0,
+    }];
+    for page in 0..pages {
+        before(page, &mut code, &mut data, &mut labels);
         call(&mut code, SEND_MESSAGE, &[0, 224, 0, page]);
         call(&mut code, SEND_MESSAGE, &[0, 223]);
         call(&mut code, SEND_MESSAGE, &[0, 221]);
-        if page + 1 < PAGES {
+        if page + 1 < pages {
             call(&mut code, SEND_MESSAGE, &[0, 222]);
         }
     }
@@ -494,7 +498,7 @@ fn fly(exec: &Exec, read: u32, held: usize, delay: usize) -> Vec<(Option<u32>, D
     engine.set_config("SkipSpeedHigh", "TRUE".to_owned());
     let mut pictures = Slow::new(delay);
     let mut frames = Vec::new();
-    for frame in 0..80 {
+    for frame in 0..30 + held.max(50) + 20 {
         // The first page stands whole before the skip starts.
         engine.skip.held = (30..30 + held).contains(&frame);
         pictures.frame = frame;
@@ -569,4 +573,63 @@ fn a_high_skip_draws_nothing_half_around_filters_and_a_movie() {
     }
     assert!(movies > 0, "the movie shows");
     assert_eq!(slow.last().unwrap().1, pages[PAGES as usize - 1]);
+}
+
+/// A picture change on every page, loads of 6 frames: pages show whole one after another as their loads end, and the
+/// page the skip is let go on shows last.
+#[test]
+fn a_long_high_skip_shows_one_whole_page_after_another() {
+    shows_whole_pages("");
+}
+
+/// A wait between each page's two pictures ends every frame of the skip there, on no page.
+#[test]
+fn a_high_skip_whose_frames_end_between_two_pictures_shows_whole_pages() {
+    shows_whole_pages("<layerwait>");
+}
+
+fn shows_whole_pages(between: &str) {
+    const HELD: usize = 60;
+    let exec = paged(600, |page, code, data, _| {
+        for tag in [
+            format!("<cg src='p{page}' time='0'>"),
+            between.to_owned(),
+            format!("<char na='a' dr='d' ex='{page}' pl='l' tm='0'>"),
+        ]
+        .iter()
+        .filter(|tag| !tag.is_empty())
+        {
+            let tag = text(data, tag);
+            call(code, TAG, &[tag]);
+        }
+    });
+    let slow = fly(&exec, 600, HELD, 6);
+    let mut scenes = BTreeSet::new();
+    for (frame, (stands_on, (tiles, messages))) in slow.iter().enumerate().skip(30) {
+        let [page] = messages[..] else {
+            panic!("frame {frame} shows the messages {messages:?}");
+        };
+        assert_eq!(
+            *tiles,
+            BTreeSet::from([97_000 + page, 112_000 + page]),
+            "frame {frame} shows page {page} half"
+        );
+        assert!(Some(page) <= *stands_on);
+        if frame < 30 + HELD {
+            scenes.insert(page);
+        }
+    }
+    assert!(scenes.len() >= 8, "{scenes:?}");
+    let let_go = slow[30 + HELD - 1].0;
+    let after = slow[30 + HELD..]
+        .iter()
+        .map(|(_, (_, messages))| messages[0]);
+    let last_flown = *scenes.last().unwrap();
+    assert!(
+        after
+            .clone()
+            .all(|page| page == last_flown || Some(page) == let_go),
+        "a page landed after the stop"
+    );
+    assert_eq!(after.last(), let_go);
 }
