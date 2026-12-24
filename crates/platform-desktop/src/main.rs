@@ -1325,6 +1325,7 @@ fn draw_or_record(
             pages.frame(frame, list, engine.page_shows_whole(), |quad| {
                 name_quad(quad, white, &loader.names, &glyphs)
             })?;
+            loader.renderer.flush_writes();
         }
         None => loader.submit(list)?,
     }

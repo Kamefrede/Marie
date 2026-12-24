@@ -260,6 +260,12 @@ impl Renderer {
         self.textures.iter().flatten().count()
     }
 
+    /// Hands the texture writes made so far to the GPU without a frame. wgpu keeps every write's copy until the next
+    /// submit, so a run that draws nothing fills the memory while a movie plays (`r_0_1_pro`, 2,800 frames in).
+    pub fn flush_writes(&self) {
+        self.queue.submit([]);
+    }
+
     /// Frees texture `id` and its baked copies; a later draw list naming it fails.
     pub fn free(&mut self, id: TextureId) {
         let baked: Vec<TextureId> = self
