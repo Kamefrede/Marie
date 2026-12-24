@@ -350,7 +350,12 @@ fn convert(choices: &Choices, pictures: &[String], encoder: &Encoder) -> Result<
     let vpk = embedded::VPK
         .map(|own| write_vpk(own, &install.vfs, &choices.out))
         .transpose()?;
-    Ok(done(choices, vpk.as_deref(), written.card_bytes))
+    Ok(done(
+        choices,
+        vpk.as_deref(),
+        written.card_bytes,
+        written.is_new,
+    ))
 }
 
 /// Writes the game's VPK into `out` and returns its path.
@@ -364,7 +369,7 @@ fn write_vpk(own: &[u8], vfs: &Vfs<impl Storage>, out: &Path) -> Result<PathBuf,
 }
 
 /// What to tell the player at the end.
-fn done(choices: &Choices, vpk: Option<&Path>, card_bytes: u64) -> String {
+fn done(choices: &Choices, vpk: Option<&Path>, card_bytes: u64, is_new: bool) -> String {
     let mut steps = Vec::new();
     let head = if choices.is_card {
         steps.push("Close the USB connection in VitaShell.".to_owned());
@@ -398,7 +403,15 @@ fn done(choices: &Choices, vpk: Option<&Path>, card_bytes: u64) -> String {
         .zip(steps)
         .map(|(number, step)| format!("{number}. {step}"))
         .collect();
-    format!("\nDone. {head}\n\nWhat to do next:\n{}", steps.join("\n"))
+    let opening = if is_new {
+        "Done."
+    } else {
+        "Every file was already there and whole, so none was converted again."
+    };
+    format!(
+        "\n{opening} {head}\n\nWhat to do next:\n{}",
+        steps.join("\n")
+    )
 }
 
 /// Rounded up to a tenth, so what the player frees is enough.
@@ -488,15 +501,17 @@ mod tests {
             is_card,
         };
         let vpk = std::path::Path::new("out").join(super::VPK);
-        let folder = super::done(&choices(false), Some(&vpk), 1);
+        let folder = super::done(&choices(false), Some(&vpk), 1, true);
         assert!(
             folder.contains(&format!("3. Copy {}", vpk.display())),
             "{folder}"
         );
         assert!(folder.contains("5. Start Dies irae"), "{folder}");
-        let card = super::done(&choices(true), Some(&vpk), 1);
+        let card = super::done(&choices(true), Some(&vpk), 1, true);
         assert!(card.contains("2. On the Vita, open ux0:"), "{card}");
-        let none = super::done(&choices(false), None, 1);
+        let again = super::done(&choices(false), Some(&vpk), 1, false);
+        assert!(again.contains("already there"), "{again}");
+        let none = super::done(&choices(false), None, 1, true);
         assert!(none.ends_with(super::NO_VPK), "{none}");
         assert!(!none.contains(super::VPK), "{none}");
     }

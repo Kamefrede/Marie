@@ -611,19 +611,34 @@ fn to_gb(bytes: u64) -> f64 {
     bytes as f64 / 1e9
 }
 
-/// Removes the manifest a former run wrote into `folder`, so a run that stops or fails leaves none: the Vita reads a
-/// manifest as "the install finished".
+/// Clears the way for a run into `folder`: removes each file whose size is not the one a former run's manifest gives, so
+/// it is written again, then the manifest itself, so a run that stops or fails leaves none: the Vita reads a manifest as
+/// "the install finished".
 ///
 /// # Errors
-/// When the manifest is there and cannot be removed.
+/// When the manifest cannot be read, or a file cannot be removed.
 pub fn begin(folder: &Path) -> Result<(), String> {
     let manifest = folder.join(MANIFEST);
-    match fs::remove_file(&manifest) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-            Err(crate::io_error(&manifest, &error))
+    let listed = match fs::read_to_string(&manifest) {
+        Ok(listed) => listed,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(crate::io_error(&manifest, &error)),
+    };
+    for (bytes, relative) in listed.lines().filter_map(size_and_path) {
+        let path = folder.join(relative);
+        let is_cut = fs::metadata(&path).is_ok_and(|file| file.len() != bytes);
+        if is_cut {
+            fs::remove_file(&path).map_err(|error| crate::io_error(&path, &error))?;
         }
-        _ => Ok(()),
     }
+    fs::remove_file(&manifest).map_err(|error| crate::io_error(&manifest, &error))
+}
+
+/// The size and the path a manifest's line gives.
+fn size_and_path(line: &str) -> Option<(u64, &str)> {
+    let (_, rest) = line.split_once("  ")?;
+    let (bytes, path) = rest.split_once("  ")?;
+    Some((bytes.parse().ok()?, path))
 }
 
 /// Writes `folder`'s manifest, for a run in which nothing failed: a line per file the Vita opens in it.
@@ -701,10 +716,7 @@ pub fn card_needs(folder: &Path) -> Result<u64, String> {
     let manifest = fs::read_to_string(&path).map_err(|error| crate::io_error(&path, &error))?;
     let mut bytes = manifest.len() as u64;
     for line in manifest.lines() {
-        let size = line
-            .split("  ")
-            .nth(1)
-            .and_then(|size| size.parse::<u64>().ok())
+        let (size, _) = size_and_path(line)
             .ok_or_else(|| format!("{}: malformed line {line}", path.display()))?;
         bytes += size;
     }
@@ -940,7 +952,12 @@ mod tests {
                 ("3", "install/data/m/short.ogg"),
             ]
         );
+        let long = folder.join("install/data/m/long.mp4");
+        let short = folder.join("install/data/m/short.frames");
+        std::fs::write(&long, [0; 6]).unwrap();
         super::begin(&folder).unwrap();
+        assert!(!long.exists(), "a cut file goes, to be written again");
+        assert!(short.exists(), "a whole file stays");
         assert!(!folder.join(super::MANIFEST).exists());
         super::begin(&folder).unwrap();
         std::fs::remove_dir_all(&folder).unwrap();

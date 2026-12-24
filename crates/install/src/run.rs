@@ -38,6 +38,8 @@ impl Left {
 
 /// What [`Install::write`] did.
 pub struct Written {
+    /// Whether anything was missing; when not, every file was already whole.
+    pub is_new: bool,
     /// Whether `game.dat` was written, not kept as whole.
     pub game: bool,
     pub pictures: Summary,
@@ -122,7 +124,8 @@ impl<S: Storage + Sync> Install<S> {
         let out = folder.join(INSTALL);
         fs::create_dir_all(folder).map_err(|error| crate::io_error(folder, &error))?;
         crate::begin(folder)?;
-        crate::reserve(folder, self.left(folder)?.total())?;
+        let left = self.left(folder)?.total();
+        crate::reserve(folder, left)?;
         let game = self
             .game
             .write(&self.vfs, folder, |now| progress(Step::Game, now))?;
@@ -142,6 +145,7 @@ impl<S: Storage + Sync> Install<S> {
             progress(Step::Manifest, now);
         })?;
         Ok(Written {
+            is_new: left > 0,
             game,
             pictures,
             movies,
