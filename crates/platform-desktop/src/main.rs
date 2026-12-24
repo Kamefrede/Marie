@@ -1201,9 +1201,7 @@ fn run(
             loader.residency.resident(),
             engine.times,
         )?;
-        if frame.is_multiple_of(MEMORY_FRAMES) {
-            print_memory(frame, &text, &loader);
-        }
+        print_memory(frame, &text, &loader);
         if pages.is_none() {
             write_changes(&engine, &list, &mut loader.renderer, out, &mut written)?;
         }
@@ -1236,11 +1234,14 @@ fn steer(
     Ok(())
 }
 
-/// A headless run says what it holds once a minute of engine time.
+/// A minute of engine time.
 const MEMORY_FRAMES: u64 = 60 * 30;
 
-/// Prints what the run holds after frame `frame`, so a long one shows what grows.
+/// Prints what the run holds after every [`MEMORY_FRAMES`]th frame, so a long one shows what grows.
 fn print_memory(frame: u64, text: &TextLog, loader: &Loader) {
+    if !frame.is_multiple_of(MEMORY_FRAMES) {
+        return;
+    }
     let resident = fs::read_to_string("/proc/self/status")
         .ok()
         .and_then(|status| {

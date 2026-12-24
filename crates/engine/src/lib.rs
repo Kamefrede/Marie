@@ -3997,12 +3997,15 @@ impl<'a> Engine<'a> {
         let widened = unread && !was.unread;
         // A screen's R turns its page, no skip behind it.
         if pressed && !self.in_a_screen() {
-            self.skip.press = if self.skip.on {
+            // R's press that ends a movie is spent on it.
+            let ends_movie = self.pad == Pad::Vita && self.rest == Some(Wait::Movie);
+            let stops = self.skip.on || ends_movie;
+            self.skip.press = if stops {
                 Press::Stopped(time)
             } else {
                 Press::Started(time)
             };
-            if self.skip.on {
+            if stops {
                 self.skip.on = false;
             } else if self.pad == Pad::Vita {
                 self.switch_skip_on(sink);

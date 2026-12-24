@@ -208,3 +208,21 @@ fn a_running_skip_ends_the_movie_at_once_at_either_speed() {
         );
     }
 }
+
+/// The Vita's R sends `Skip` and holds the skip button down: a tap ends the movie and starts no skip behind it.
+#[test]
+fn a_tap_on_r_ends_the_movie_and_leaves_no_skip_running() {
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.pad = engine::Pad::Vita;
+    let mut tags = Tags::default();
+    for _ in 0..3 {
+        engine.step(&mut tags, &mut OneMovie).unwrap();
+    }
+    engine.input(Input::Skip, &mut tags).unwrap();
+    engine.input(Input::PageNext, &mut tags).unwrap();
+    engine.skip.held = true;
+    engine.step(&mut tags, &mut OneMovie).unwrap();
+    assert!(engine.end.is_some(), "the movie ended");
+    assert!(!engine.skip.on);
+}
