@@ -40,8 +40,13 @@ pub fn mount(data4: &Path, pc: Option<&Path>) -> Result<Vfs<Archives>, String> {
     Vfs::mount_editions(Archives(files), keys)
 }
 
-/// The Vita install's one archive, `game.dat`.
-pub fn mount_game(game: &Path) -> Result<Vfs<Archives>, String> {
-    let file = File::open(game).map_err(|error| format!("{}: {error}", game.display()))?;
-    Vfs::mount(Archives(vec![(game.to_owned(), file)]), vec![res::GAME_KEY])
+/// The Vita install in `folder`, mounted as the Vita mounts it.
+pub fn mount_install(folder: &Path) -> Result<Vfs<Archives>, String> {
+    let mut files = Vec::new();
+    for name in [res::GAME, res::PACKS] {
+        let path = folder.join(name);
+        let file = File::open(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+        files.push((path, file));
+    }
+    Vfs::mount(Archives(files), [Some(res::GAME_KEY), None])
 }

@@ -181,7 +181,7 @@ impl Loader {
 
     fn start(
         vfs: &Arc<Vfs<Archives>>,
-        packs: Option<&Path>,
+        packs: Option<&Arc<Vfs<Archives>>>,
         renderer: render_wgpu::Renderer,
     ) -> Self {
         let (jobs, queue) = mpsc::channel::<Job>();
@@ -191,7 +191,7 @@ impl Loader {
         let workers = (0..WORKERS)
             .map(|_| {
                 let vfs = Arc::clone(vfs);
-                let packs = packs.map(Path::to_owned);
+                let packs = packs.map(Arc::clone);
                 let queue = Arc::clone(&queue);
                 let finished = finished.clone();
                 let dzis = Arc::clone(&dzis);
@@ -478,31 +478,30 @@ fn read(vfs: &Vfs<Archives>, path: &str) -> Result<Vec<u8>, String> {
     vfs.read(entry, 0, len)
 }
 
-/// Hands `engine` the table of voice pauses in the `game.dat` in `packs`, the Vita install's folder. The PC's own
-/// files hold none: auto then leaves a screen by its letters' share.
-fn take_voice_pauses(packs: Option<&Path>, engine: &mut Engine<'_>) -> Result<(), String> {
-    let Some(game) = packs
-        .map(|folder| folder.join(res::GAME))
-        .filter(|game| game.is_file())
-    else {
+/// Hands `engine` the table of voice pauses in `packs`, the Vita install. The PC's own files hold none: auto then leaves
+/// a screen by its letters' share.
+fn take_voice_pauses(
+    packs: Option<&Arc<Vfs<Archives>>>,
+    engine: &mut Engine<'_>,
+) -> Result<(), String> {
+    let Some(vfs) = packs else {
         return Ok(());
     };
-    let vfs = archives::mount_game(&game)?;
     let taken = vfs.lookup(engine::voice_pauses::FILE).is_some()
-        && engine.take_voice_pauses(&read(&vfs, engine::voice_pauses::FILE)?);
+        && engine.take_voice_pauses(&read(vfs, engine::voice_pauses::FILE)?);
     if taken {
         println!("{} voice pauses", engine.run.voice_pauses.len());
     } else {
-        println!("no voice pauses of this script in {}", game.display());
+        println!("no voice pauses of this script in {}", res::GAME);
     }
     Ok(())
 }
 
-/// With `packs`, DZI tiles come from that Vita install folder's packs instead of the lossless tiles. Every DZI read
+/// With `packs`, DZI tiles come from that Vita install's packs instead of the lossless tiles. Every DZI read
 /// joins `dzis`.
 fn decode(
     vfs: &Arc<Vfs<Archives>>,
-    packs: Option<&Path>,
+    packs: Option<&Vfs<Archives>>,
     dzis: &Mutex<BTreeSet<String>>,
     job: &Job,
     rgba: &mut Vec<u8>,
@@ -581,7 +580,7 @@ fn whole(name: String, rgba: &[u8], width: u32, height: u32) -> Pixels {
 
 fn decode_picture(
     vfs: &Arc<Vfs<Archives>>,
-    packs: Option<&Path>,
+    packs: Option<&Vfs<Archives>>,
     dzis: &Mutex<BTreeSet<String>>,
     name: &str,
     rgba: &mut Vec<u8>,
@@ -648,7 +647,7 @@ fn decode_movie(
 
 fn decode_svg(
     vfs: &Vfs<Archives>,
-    packs: Option<&Path>,
+    packs: Option<&Vfs<Archives>>,
     dzis: &Mutex<BTreeSet<String>>,
     path: &str,
     rgba: &mut Vec<u8>,
@@ -660,7 +659,7 @@ fn decode_svg(
 /// image's DZI before the placement, as the PC blurs `<image>.dzi@filter` (a fill stays as it is).
 fn decode_svg_in(
     vfs: &Vfs<Archives>,
-    packs: Option<&Path>,
+    packs: Option<&Vfs<Archives>>,
     dzis: &Mutex<BTreeSet<String>>,
     path: &str,
     blur: Option<f32>,
@@ -726,7 +725,7 @@ fn decode_svg_in(
 /// `.dzi` (**assumed** from the archive: `dead/NN_1.png` hrefs exist only as `.svg` and `.dzi`).
 fn decode_unit(
     vfs: &Vfs<Archives>,
-    packs: Option<&Path>,
+    packs: Option<&Vfs<Archives>>,
     dzis: &Mutex<BTreeSet<String>>,
     path: &str,
     rgba: &mut Vec<u8>,
@@ -765,7 +764,7 @@ fn decode_unit(
 /// The tiles of `path`'s level [`LEVEL`], and the picture's width and height.
 fn decode_dzi(
     vfs: &Vfs<Archives>,
-    packs: Option<&Path>,
+    packs: Option<&Vfs<Archives>>,
     dzis: &Mutex<BTreeSet<String>>,
     path: &str,
     rgba: &mut Vec<u8>,
@@ -776,7 +775,7 @@ fn decode_dzi(
 /// [`decode_dzi`], the assembled picture blurred by `blur` before it is cut, as the PC blurs its DIB at load.
 fn decode_dzi_blurred(
     vfs: &Vfs<Archives>,
-    packs: Option<&Path>,
+    packs: Option<&Vfs<Archives>>,
     dzis: &Mutex<BTreeSet<String>>,
     path: &str,
     blur: Option<f32>,
@@ -792,12 +791,12 @@ fn decode_dzi_blurred(
         .get(LEVEL)
         .ok_or_else(|| format!("{path} has no level {LEVEL}"))?;
     let picture = [dzi.width, dzi.height];
-    if let Some(dir) = packs {
+    if let Some(packs) = packs {
         let pack = blur.map_or_else(
             || LEVEL.to_string(),
             |amount| scene::filter::blurred(&LEVEL.to_string(), amount),
         );
-        let (slots, cols, vita_bytes) = pack_tiles(dir, path, &pack)?;
+        let (slots, cols, vita_bytes) = pack_tiles(packs, path, &pack)?;
         let empty: Arc<[u32]> = (0..)
             .zip(&slots)
             .filter_map(|(slot, levels)| levels.is_none().then_some(slot))
@@ -910,23 +909,20 @@ fn cell(
     }
 }
 
-/// The BC-decoded levels of `dzi`'s pack `level` (`0`, or `0@blur <n>`) in install folder `dir`, one per grid slot, the grid's
+/// The BC-decoded levels of `dzi`'s pack `level` (`0`, or `0@blur <n>`) in the Vita install `packs`, one per grid slot, the grid's
 /// columns, and the bytes vita-app's texture memory for the pack takes: each tile at 16-byte alignment, in one 4
 /// KiB-aligned block.
-fn pack_tiles(dir: &Path, dzi: &str, level: &str) -> Result<PackTiles, String> {
-    let pack = dir
-        .join(dzi.trim_end_matches(".dzi"))
-        .join(format!("{level}.mpk"));
-    let file = fs::read(&pack).map_err(|error| format!("{}: {error}", pack.display()))?;
-    let header = format::pack::Pack::parse(&file, file.len())
-        .map_err(|error| format!("{}: {error}", pack.display()))?;
+fn pack_tiles(packs: &Vfs<Archives>, dzi: &str, level: &str) -> Result<PackTiles, String> {
+    let pack = format!("{}/{level}.mpk", dzi.trim_end_matches(".dzi"));
+    let file = read(packs, &pack)?;
+    let header =
+        format::pack::Pack::parse(&file, file.len()).map_err(|error| format!("{pack}: {error}"))?;
     let bytes: usize = header
         .tiles
         .iter()
         .map(|tile| tile.texture_len().next_multiple_of(16))
         .sum();
-    let slots =
-        install::level::decode(&file).map_err(|error| format!("{}: {error}", pack.display()))?;
+    let slots = install::level::decode(&file).map_err(|error| format!("{pack}: {error}"))?;
     Ok((
         slots,
         u32::from(header.cols),
@@ -1176,7 +1172,7 @@ fn run(
     data4: &Path,
     out: &Path,
     max_frames: u64,
-    packs: Option<&Path>,
+    packs: Option<&Arc<Vfs<Archives>>>,
     pc: Option<&Path>,
     mut choices: Option<Choices>,
     options: &Options,
@@ -2182,7 +2178,7 @@ fn cli(all: &[String]) -> Result<(), String> {
                 args = rest;
             }
             [flag, dir, rest @ ..] if flag == "--packs" => {
-                packs = Some(PathBuf::from(dir));
+                packs = Some(Arc::new(archives::mount_install(Path::new(dir))?));
                 args = rest;
             }
             [flag, dir, rest @ ..] if flag == "--pc" => {
@@ -2276,7 +2272,7 @@ fn cli(all: &[String]) -> Result<(), String> {
             return Err(USAGE.to_owned());
         };
         let saves = options.saves.take();
-        return window::run(Path::new(game), packs.as_deref(), saves, &options);
+        return window::run(Path::new(game), packs.as_ref(), saves, &options);
     }
     check(&options)?;
     let [data4, out, frames] = args else {
@@ -2287,7 +2283,7 @@ fn cli(all: &[String]) -> Result<(), String> {
         Path::new(data4),
         Path::new(out),
         frames,
-        packs.as_deref(),
+        packs.as_ref(),
         pc.as_deref(),
         choices,
         &options,

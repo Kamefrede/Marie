@@ -80,7 +80,7 @@ fn open_window() -> Result<(EventLoop<()>, Host, Arc<Window>), String> {
 /// Plays the game in `game`, the folder with its `data1.dat` to `data4.dat`, until it ends or the window closes.
 pub fn run(
     game: &Path,
-    packs: Option<&Path>,
+    packs: Option<&Arc<res::Vfs<archives::Archives>>>,
     saves: Option<PathBuf>,
     options: &Options,
 ) -> Result<(), String> {

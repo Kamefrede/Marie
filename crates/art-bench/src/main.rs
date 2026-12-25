@@ -1286,7 +1286,7 @@ mod vita {
         let t0 = process_time_us();
         let paths: Vec<String> = files.iter().map(|(file, _)| path(file)).collect();
         let storage = Archives::open(SceIo, &paths).map_err(|error| error.to_string())?;
-        let keys = files.iter().map(|&(_, key)| key).collect();
+        let keys: Vec<_> = files.iter().map(|&(_, key)| key).collect();
         *mounted = Some((set.to_owned(), Vfs::mount(storage, keys)?));
         Ok(process_time_us() - t0)
     }
