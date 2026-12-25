@@ -1,11 +1,9 @@
-//! Behaviour-trace events (architecture §4.2) and a hand-formatted JSON Lines writer.
-
 pub mod drawlist;
 
 use std::fmt::Write as _;
 use std::io;
 
-/// A native call argument: a plain integer, or a `VM_DATA` constant named by its byte offset.
+/// A plain integer, or a `VM_DATA` constant named by its byte offset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Arg {
     Int(u32),
@@ -23,19 +21,17 @@ pub enum Event<'a> {
     Label {
         name: &'a str,
     },
-    /// A shown message: its string-table index and the FNV-1a 64 hash of its UTF-16LE bytes, never its text.
+    /// The FNV-1a 64 hash of the message's UTF-16LE bytes, never its text.
     Msg {
         index: u32,
         hash: u64,
     },
-    /// A script-function call, opcode `0x2D`, and the engine time in us of the PC step it models when that is not its
-    /// frame's time: the frame after a title sweep's end runs the script the PC resumes on the step at that end.
+    /// Opcode `0x2D`. `start` is the engine time in us of the PC step the call models, when that is not its frame's
+    /// time.
     Call {
         name: &'a str,
         start: Option<u64>,
     },
-    /// A dialog's `svgScript` function the engine starts, as the PC logs `svgScript_callFunction <name>`, or
-    /// `setFocus` as a dialog opens, as the PC logs `setFocus <n> <layer>`.
     DialogCall {
         name: &'a str,
         start: Option<u64>,
@@ -53,47 +49,40 @@ pub enum Event<'a> {
         kind: WaitKind,
         ms: Option<u32>,
     },
-    /// A choice the reader answered: how many options it showed and the index picked.
     Choice {
         count: u32,
         picked: u32,
     },
-    /// Picture change `change` started `frames` frames after the script asked for it, because its pictures were not
-    /// resident yet (architecture §3.4): a counted defect.
+    /// Picture change `change` started `frames` frames late because its pictures were not resident yet.
     LateStart {
         change: u32,
         frames: u32,
     },
-    /// A masked picture change's or the title dialog's sweep starts at engine time `start` us, as the PC's `mask_tick`
-    /// logs its `start`: the time its progress is 0, after any window hide.
+    /// In us, after any window hide.
     Sweep {
         start: u64,
     },
-    /// The message window starts showing (`shown`) or hiding at engine time `start` us, as the PC builds the tween
-    /// whose target is its window.
+    /// `start` is in us.
     Window {
         start: u64,
         shown: bool,
     },
-    /// An audio command the engine gave the platform: `channel` `se`, `music` or `voice`, the file it names, and the
-    /// volume and fade it asks for.
+    /// `channel` is `se`, `music` or `voice`.
     Audio {
         channel: &'a str,
         src: Option<&'a str>,
         volume: Option<f32>,
         fade: Option<f32>,
     },
-    /// A tag, message code or native (`kind`) the run met and does not take yet, by name: a counted gap.
     Unknown {
         kind: &'a str,
         name: &'a str,
     },
-    /// A picture or mask (`kind`) the platform could not supply, and why: a counted defect.
     Missing {
         kind: &'a str,
         error: &'a str,
     },
-    /// A picture or mask (`kind`) no archive holds, `name`, drawn the way the PC draws its absence: not a defect.
+    /// A picture or mask no archive holds, drawn the way the PC draws its absence.
     Fallback {
         kind: &'a str,
         name: &'a str,
@@ -104,7 +93,6 @@ pub trait Sink {
     fn event(&mut self, event: &Event<'_>);
 }
 
-/// FNV-1a 64 over `bytes`, the hash `msg` events carry.
 #[must_use]
 pub fn fnv1a64(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &byte| {
@@ -112,8 +100,7 @@ pub fn fnv1a64(bytes: &[u8]) -> u64 {
     })
 }
 
-/// Writes one JSON line per event, stamped with a sequence number and the current engine time and frame. The first
-/// write error is kept and reported by [`Writer::finish`]; later events are dropped.
+/// The first write error is kept and reported by [`Writer::finish`]. Later events are dropped.
 pub struct Writer<W: io::Write> {
     out: W,
     seq: u64,
@@ -124,7 +111,6 @@ pub struct Writer<W: io::Write> {
 }
 
 impl<W: io::Write> Writer<W> {
-    /// Starts a trace with its header line. `fields` are the header's string fields after `"v":1`, in order.
     pub fn new(out: W, fields: &[(&str, &str)]) -> Self {
         let mut writer = Self {
             out,
@@ -146,14 +132,12 @@ impl<W: io::Write> Writer<W> {
         writer
     }
 
-    /// Sets the engine time in ms and the frame number stamped on later events.
+    /// `t` is in ms.
     pub const fn set_time(&mut self, t: u64, f: u64) {
         self.t = t;
         self.f = f;
     }
 
-    /// # Errors
-    /// The first error writing any line.
     pub fn finish(mut self) -> io::Result<W> {
         if let Some(error) = self.error.take() {
             return Err(error);
@@ -270,7 +254,6 @@ impl<W: io::Write> Sink for Writer<W> {
     }
 }
 
-/// A call event of `kind`, with the PC step it models when that is not its frame's time.
 fn call(line: &mut String, kind: &str, name: &str, start: Option<u64>) {
     let _ = write!(line, "\"{kind}\",\"name\":");
     string(line, name);

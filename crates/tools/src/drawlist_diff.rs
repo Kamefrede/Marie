@@ -1,72 +1,8 @@
-//! `tools drawlist-diff [--times] [--all] [--trace <marie trace.jsonl> [--partial]] [--offset-ms <ms>] <pc.jsonl> <marie.jsonl>`: compares the PC recorder's draw list with
-//! marie's `--drawlist` records (research/drawlist.md), quad by quad.
+//! Compares the PC recorder's draw list with marie's `--drawlist` records, quad by quad.
 //!
-//! The PC's draws are typed by the path that issued them (research/drawlist.md "What the PC draws"): `picture`,
-//! `fill`, `transition`, `movie`, `glyph`. Marie's quads are typed by their texture name. Within a frame, quads pair
-//! up by kind and their order within that kind. A glyph is one PC `dl_quad` (its edge copies batched in one draw)
-//! against marie's run of quads on one `glyph:` texture: the edge copies, then the fill. The PC's `dl_quad.dest` is
-//! the glyph rect `0x513c20` gets, before it moves the fill one unit right and down ([`GLYPH_FILL_SHIFT`]), so marie's
-//! fill box is moved back by that unit before it is compared.
-//!
-//! Frames align by engine ms. The PC's clock starts at an arbitrary value, so with `--trace <marie trace.jsonl>` the
-//! two runs are anchored on the script calls both made (the PC recorder's `script_call` and its
-//! `svgScript_callFunction` log lines, its `setFocus <n> <layer>` log line as a dialog opens, its `<ef>`, `<layer>` and
-//! `<shake>` tags and each mask sweep's start (`mask_tick`'s `start`); marie's `call`, `dialog_call`, those tags and `sweep`
-//! starts; matched as a longest common subsequence by name): a PC frame keeps its distance from the latest anchor at or before it, and its
-//! findings are keyed by marie's label at that anchor. Without a trace both sides are anchored at their first frame
-//! that draws a quad; `--offset-ms` gives the marie ms that matches the PC's first `dl_frame` instead. Each PC frame is
-//! compared with marie's latest record at or before the aligned time; the gap between the two times is reported,
-//! since a coarse `--at-ms` step leaves tweens apart. `--times` prints those aligned times as an `--at-ms` list, so a
-//! second marie run can write exactly them, each as `ms@prev@prevprev` with the PC's two passes before it (the message
-//! window's elements land two passes late). After a resource cache wait the PC's scene pictures run ahead of its page
-//! ([`PcCalls::picture_shift`]): they are compared with marie's record at the frame's time plus that shift, and
-//! `--times` names that time too. Times are kept in us: the PC's clock ticks in whole ms, marie's records
-//! and frames fall between (frame 226 is at 7,533.333 ms), and a marie call's time is its frame's exact time.
-//! A PC frame with a `tween_tick` (the recorder logs the PC's tween pass in draw-list runs) takes that pass's update
-//! time, base + now, instead of its `Present` ms: the PC evaluates every tween of the frame at that time.
-//! A frame with no `tween_tick` but a `clock` is at its clock plus the pass lag, where its pass would run
-//! ([`reveal_clock`]): its pictures fade on to that time, not to its `Present`.
-//! `--all` prints every difference span, not only the first [`SHOWN`].
-//!
-//! Anchoring needs both runs to start at the same point ([`same_start`]): the PC at its `label_jump` label, else
-//! `main`; marie at its trace header's `start`. A slice from the middle of a run embeds its common calls anywhere in a
-//! whole run, and the longest common subsequence picks the embedding with most matches, not the true one (ef-19:
-//! a trace from a save paired its tags with the PC's tags of another scene). The diff refuses such a pair; `--partial`
-//! compares it anyway, for a deliberate partial comparison.
-//!
-//! A movie draw is named `movie:<file>@<frame>` on both sides; the PC's frame is the `dl_movie` count logged just
-//! before the draw. Two frames of one file differ as one finding, marie's frame minus the PC's, so a steady offset
-//! reads as one span. The PC's frame clear (`0x517106`) pairs with marie's display `dl_clear` by colour and rect.
-//!
-//! Marie draws a DZI picture as one quad per tile, in row-major order, and none for a fully transparent tile; the PC
-//! draws one quad per picture. A run of one DZI file's tile quads splits into pictures where the order restarts; a
-//! picture whose tiles sit on one grid with no overlap (same colour and blend, whole cells may be missing) is compared
-//! as one quad over their union; one that does not stays per tile and is a finding. A tile that carries its place in
-//! the picture (`dl_quad.picture`) also names the cells that are empty in the source; a cell marie draws no tile for
-//! that is not empty is a finding, since the PC's one quad would cover the hole.
-//!
-//! A PC draw's colour is texture stage 0's factor: its colour and alpha ops over the vertex diffuse and `TFACTOR`, the
-//! texture counting as white. Traces from before the recorder logged `stage0` take the vertex diffuse, else the
-//! `Sprite3D` window's colour at the window's inherited alpha (`dl_window`).
-//!
-//! A PC draw with untransformed `XYZ` vertices (pictures, fills, `<ef>` passes) is projected through its
-//! `dl_transform` (world, view, projection, then the 1280x720 viewport); `EFFECT_ef` draws are the `effect` kind,
-//! against marie's quads over capture slot 1 (the engine's `EFFECT_SLOT`); slot 0 is the transition's capture.
-//!
-//! Differences are exact but for one: a dest edge within one 1/256 px step ([`SUBPIXEL`]) of the PC's is the same edge,
-//! since the PC's projected edges are snapped to that grid ([`POSITION_TOLERANCE`]). Equal findings on consecutive
-//! frames merge into one span.
-//!
-//! The PC's clock reads whole ms, so a PC value may be marie's at up to 1 ms either side of the frame's time. A
-//! finding whose PC value lies between marie's records one ms before and one ms after (`--times` names both for every
-//! time) is listed in its own class, "within the PC clock's 1 ms", with its count on every run; it still fails the run.
-//! A tween whose every frame is such a finding, all leading one way, is a steady lead, not the clock: ordinary.
-//!
-//! The PC reads its camera's clock once a frame, between its previous `Present` and its tween pass, so a camera-drawn
-//! quad (marie's scene pictures, movies and transitions) may show the camera up to that window's length behind the
-//! frame's time. A frame whose quads moved since the PC's frame before, where one whole ms in that window puts every
-//! one of its camera-drawn quads on the PC's, lists their position findings in a third class, "within the PC camera's
-//! window", with its count; `--times` names those ms. It still fails the run.
+//! The PC draws a picture or a glyph as one quad, so marie's tiles and glyph edges are joined first. Frames align by
+//! engine time, anchored on the script calls both runs made. Findings the PC's whole-ms clock or its camera's earlier
+//! clock can explain are listed in classes of their own, and still fail the run.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -74,7 +10,6 @@ use std::path::Path;
 
 use serde_json::Value;
 
-/// How many difference spans are printed in full.
 const SHOWN: usize = 40;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -82,10 +17,8 @@ enum Kind {
     Picture,
     Fill,
     Transition,
-    /// A character's picture change (research/layers-and-characters.md): `dest` the area, `fill`'s alpha the progress
-    /// p, `texture` the old and new pictures' files ([`crossfade`]).
+    /// A character's picture change: `dest` is the area, `fill`'s alpha the progress, `texture` both pictures' files.
     Crossfade,
-    /// An `<ef>` effect pass over the captured screen (`EFFECT_ef` on the PC).
     Effect,
     Movie,
     Mask,
@@ -97,43 +30,32 @@ enum Kind {
 #[derive(Debug, Clone, PartialEq)]
 struct Quad {
     kind: Kind,
-    /// Left, top, right, bottom in the PC's 1280x720 pixels; `None` where the PC logs no vertices (`dp`).
+    /// Left, top, right, bottom. `None` where the PC logs no vertices.
     dest: Option<[f64; 4]>,
-    /// The ARGB colour factor; `None` where the PC's vertices carry no diffuse colour.
+    /// ARGB. `None` where the PC's vertices carry no colour.
     fill: Option<u32>,
-    /// A glyph's edge colour.
     edge: Option<u32>,
     blend: Option<[i64; 4]>,
-    /// The stable texture name; the PC has one only from drawlist-3 on.
     texture: Option<String>,
-    /// A picture's filter as the PC names it, `inv 100`: the PC's from its picture's name after the `@`, marie's
-    /// from its program.
+    /// As the PC names it, `inv 100`.
     filter: Option<String>,
-    /// The texture's top-left, bottom-left, top-right and bottom-right corners on screen, as marie's `dl_quad.corners`
-    /// and the PC's vertices keyed by their UV give them: a turned quad compares by these, its `dest` being their box.
+    /// Top-left, bottom-left, top-right and bottom-right by the texture's UV.
     corners: Option<[[f64; 2]; 4]>,
-    /// A marie picture tile's place in its picture.
     cell: Option<Cell>,
-    /// The picture's part shown, left, top, right, bottom in its texels: a tile's cell, a joined picture's whole.
+    /// Left, top, right, bottom of the part shown.
     texels: Option<[f64; 4]>,
-    /// A masked scene change's draw: its mask and sweep.
     mask: Option<MaskSweep>,
 }
 
-/// A masked scene change's draw ([`gfx::Program::MaskWeight`]): the mask's file, `data/...`, where known, and the
-/// signed sweep byte. The PC's is its `TFACTOR` byte, added to `1 - mask` in texture stage 1 (`ADD`) while the change
-/// is under half way and subtracted (`SUBTRACT`) after; marie's is its program's parameter.
+/// The PC adds its sweep byte while the change is under half way and subtracts it after, so the byte is signed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct MaskSweep {
     file: Option<String>,
     sweep: i16,
-    /// Marie's engine frame whose recorded capture pass names `file`. None on the PC, and on a marie draw whose
-    /// change's capture is not in the list ([`forget_stale_masks`]): its mask is unknown.
+    /// `None` where the frame is not known.
     captured: Option<u64>,
 }
 
-/// marie's `dl_quad.picture`: a tile's shown texels in its picture, left, top, right, bottom, the picture's width and
-/// height, its grid's pitch in texels, and the grid's cells, row-major, that are fully transparent in the source.
 #[derive(Debug, Clone, PartialEq)]
 struct Cell {
     texels: [u32; 4],
@@ -146,26 +68,19 @@ struct Cell {
 struct Frame {
     /// Engine time in us.
     us: i64,
-    /// The PC's page reveal clock for the frame in engine us: `dl_frame`'s `now`, which the PC's glyph fades read.
+    /// The PC's page reveal clock in engine us, which its glyph fades read.
     reveal_us: Option<i64>,
     quads: Vec<Quad>,
-    /// Marie's DZI files whose tile quads do not tile one rect seamlessly, left per tile.
     unmerged: Vec<String>,
-    /// Marie's DZI files with the grid cells, row-major, that it draws no tile for though they are not empty in the
-    /// source ([`missing_cells`]).
+    /// The grid cells, row-major, that marie draws no tile for though the source is not empty there.
     missing: Vec<(String, Vec<u32>)>,
-    /// A PC frame presented while a script call waits for the resource cache ([`RESOURCE_WAIT`]) or a tag decodes its
-    /// picture ([`TagLoad`]): load, never paired.
+    /// Presented while a script call waits for the resource cache or a tag decodes its picture. Never paired.
     loading: bool,
-    /// How far the PC's pictures run ahead of the frame's anchored time after a resource cache wait, in us
-    /// ([`PcCalls::picture_shift`]).
+    /// In us, after a resource cache wait.
     picture_shift: Option<i64>,
-    /// How long before the frame's time the PC's previous `Present` ran, in us: the PC reads its camera's clock
-    /// somewhere in that window, not at the tween pass ([`camera_time`]).
+    /// In us. The PC reads its camera's clock after its previous `Present` and before the tween pass.
     camera_window: Option<i64>,
-    /// The PC's clock in engine us when the frame ticked its scene change's mask (`mask_tick`'s `clock`): a transition's
-    /// opacity reads that clock, not the frame's tween pass (layer-camera-13: floor(255 x (1 - (clock - start) / time))
-    /// on it in 119 of 119 frames).
+    /// The clock of the frame's scene change, in engine us. A transition's opacity reads it instead of the tween pass.
     effect_us: Option<i64>,
 }
 
@@ -173,13 +88,10 @@ fn hex(value: &Value) -> Option<u32> {
     u32::from_str_radix(value.as_str()?.trim_start_matches("0x"), 16).ok()
 }
 
-/// How far `0x513c20` moves a glyph's fill from its rect, right and down: one rect unit, one 1280x720 pixel
-/// (research/system-screens.md, "Text edge").
+/// The PC moves a glyph's fill one pixel right and down from its logged rect.
 const GLYPH_FILL_SHIFT: f64 = 1.0;
 
-/// How far apart, in each axis, two of one glyph's quads can sit in marie's list: its edge copies sit up to one unit
-/// either side of the fill, one 1280x720 pixel (scene `text::edged`). The next glyph starts further along. The
-/// list's places are `f32`: 513 to 510.99997 is one such pair.
+/// A glyph's edge copies sit up to one pixel either side of its fill. The rest is room for `f32` rounding.
 const GLYPH_EDGE_SPREAD: f64 = 2.001;
 
 fn floats<const N: usize>(value: &Value) -> Option<[f64; N]> {
@@ -233,39 +145,22 @@ fn read_lines(path: &Path) -> Result<Vec<Value>, String> {
         .collect())
 }
 
-/// The PC's log line as a dialog's `svgScript` function starts, followed by the function's name.
 const DIALOG_CALL: &str = "svgScript_callFunction ";
-/// The PC's log line as a dialog opens and takes the focus (`setFocus NULL` is its close), followed by the focus.
 const DIALOG_OPEN: &str = "setFocus ";
-/// The tags that anchor ([`tag_call`]): `<ef>`, and the tags that start a picture's tweens at their own time. The PC can
-/// hold the script on a `<layer>` tag while it decodes the picture under Wine (layer-camera-9: 151 ms in a scene), load
-/// time, not behaviour, and ends a `<wait>` on its next frame (layer-camera-11: a `<shake>` 4-5 ms after marie's), its
-/// frame grain: a tween keeps its time since its own tag on each side.
 const ANCHOR_TAGS: [&str; 3] = ["ef", "layer", "shake"];
-/// The PC's log line as a script call waits for its resource cache: `_ms_message` waits for the page's text textures,
-/// made on a loader thread while frames go on. Load time under Wine is not behaviour: marie makes them at once, so its
-/// `_ms_message` and `_ms_out` are at one time (window-fade-14: the PC's 10 frames of `ResourceCache_wait 21` at
-/// 127234767-127234914 ms set its empty screen against marie's window fading in at 10,528-10,675 ms).
+/// Marie makes the page's text textures at once, so the PC's wait for them is load time.
 const RESOURCE_WAIT: &str = "ResourceCache_wait ";
-/// The script call that starts a page's reveal segment.
 const MS_OUT: &str = "_ms_out";
-/// The attribute naming the picture a PC tag loads.
 const TAG_SRC: &str = " src='";
-/// The tag whose picture load [`TagLoad`] skips.
 const LAYER_TAG: &str = "<layer ";
-/// Marie's `dialog_call` name for [`DIALOG_OPEN`].
 const SET_FOCUS: &str = "setFocus";
 
-/// The PC's once-per-Present clear of the back buffer. Its other clear site, `0x50fa94`, clears a capture target or
-/// the startup screen; marie's capture passes are left out of the diff too.
+/// The PC's other clear site clears a capture target or the startup screen.
 const FRAME_CLEAR: &str = "0x517106";
 
-/// The return address inside `EFFECT_overlap`'s create (`0x546810`) of its `0x50fa94` clear: a transition's capture
-/// starts, and the draws up to the next [`FRAME_CLEAR`] paint the old screen into it, not onto the display.
+/// The draws up to the next [`FRAME_CLEAR`] paint the old screen into a transition's capture.
 const CAPTURE_CLEAR_CALLER: &str = "0x546acf";
 
-/// `list` (one frame's draws in order) without the draws of a transition's capture pass ([`CAPTURE_CLEAR_CALLER`]),
-/// as marie leaves out the quads it draws into a capture target.
 fn display_draws(list: Vec<(Value, Option<u32>)>) -> Vec<(Value, Option<u32>)> {
     let mut capturing = false;
     list.into_iter()
@@ -281,10 +176,8 @@ fn display_draws(list: Vec<(Value, Option<u32>)>) -> Vec<(Value, Option<u32>)> {
         .collect()
 }
 
-/// The whole 1280x720 back buffer, which a clear with no rect covers.
 const VIEWPORT: [f64; 4] = [0.0, 0.0, 1280.0, 720.0];
 
-/// The box a clear covers: the bounds of its rects, or the whole viewport when it has none.
 fn clear_rect(rect: &Value) -> Option<[f64; 4]> {
     let Some(list) = rect.as_array() else {
         return Some(VIEWPORT);
@@ -299,12 +192,10 @@ fn clear_rect(rect: &Value) -> Option<[f64; 4]> {
     })
 }
 
-/// A movie texture's stable name: `movie:<file>@<frame>`, the file as marie names it (`/` separators).
 fn movie_name(file: &str, frame: i64) -> String {
     format!("movie:{}@{frame}", file.replace('\\', "/"))
 }
 
-/// The PC's draw path, by the return address of its D3D9 call.
 fn pc_kind(draw: &Value) -> Option<Kind> {
     let call = draw["call"].as_str()?;
     if call == "clear" {
@@ -323,7 +214,7 @@ fn pc_kind(draw: &Value) -> Option<Kind> {
     }
     Some(match draw["ret"].as_str()? {
         "0x510352" => Kind::Picture,
-        // The second: an untextured quad in `tfactor`, the backlog's marks (backlog-14).
+        // The second is an untextured quad in `tfactor`, the backlog's marks.
         "0x5101d2" | "0x5172d7" => Kind::Fill,
         "0x513315" | "0x513622" => Kind::Transition,
         "0x508c9d" => Kind::Movie,
@@ -331,7 +222,7 @@ fn pc_kind(draw: &Value) -> Option<Kind> {
     })
 }
 
-/// A draw's world, view and projection matrices (`dl_transform`), each row-major as D3D9 applies them to a row vector.
+/// Row-major, as D3D9 applies them to a row vector.
 type Transform = [[f64; 16]; 3];
 
 fn transform(event: &Value) -> Option<Transform> {
@@ -342,20 +233,15 @@ fn transform(event: &Value) -> Option<Transform> {
     ])
 }
 
-/// D3D9's `D3DFVF_POSITION_MASK` and its untransformed `D3DFVF_XYZ`: such vertices go through the draw's transforms.
 const FVF_POSITION_MASK: u32 = 0x400e;
 const FVF_XYZ: u32 = 0x2;
 
-/// The logged matrices are f32 decimals, so their product carries noise far below a pixel. Projected positions are
-/// snapped to 1/256 px, finer than any D3D9 rasterizer's sub-pixel grid, so that noise is no finding.
+/// The logged matrices are f32 decimals. Snapping projected positions to 1/256 px removes their noise.
 const SUBPIXEL: f64 = 256.0;
 
-/// The PC's projected edge is marie's exact edge rounded to the [`SUBPIXEL`] grid, so the two can sit up to half a step
-/// apart, and marie's f32 edge on a step boundary rounds either way: one whole step is the widest gap that is still the
-/// same edge (ef-15: 740 of 781 effect spans were such gaps, max 0.0021 px; snapping marie too left 44 boundary flips).
+/// Marie's f32 edge on a step boundary rounds either way.
 const POSITION_TOLERANCE: f64 = 1.0 / SUBPIXEL;
 
-/// An `XYZ` vertex in the PC's 1280x720 pixels: world, view and projection, the divide by w, then the viewport.
 fn project(transform: &Transform, x: f64, y: f64, z: f64) -> (f64, f64) {
     let mut v = [x, y, z, 1.0];
     for m in transform {
@@ -367,17 +253,12 @@ fn project(transform: &Transform, x: f64, y: f64, z: f64) -> (f64, f64) {
     (snap(screen_x), snap(screen_y))
 }
 
-/// D3D9's `D3DFVF_TEXCOUNT_MASK`: a draw whose vertices carry texture coordinates logs the first pair last.
+/// A draw whose vertices carry texture coordinates logs the first pair last.
 const FVF_TEXCOUNT_MASK: u32 = 0xf00;
 
-/// An `UP` draw's logged vertices, projected through `transform` when they are untransformed `XYZ`.
 struct Vertices {
-    /// Their bounding box.
     dest: [f64; 4],
-    /// The first vertex's diffuse colour.
     diffuse: Option<u32>,
-    /// The texture's corners as [`Quad::corners`] orders them, each the vertex whose UV lies on that side of the UVs'
-    /// middle in both axes; `None` without UVs or without a vertex for each corner.
     corners: Option<[[f64; 2]; 4]>,
 }
 
@@ -419,7 +300,6 @@ fn vertices(draw: &Value, transform: Option<&Transform>) -> Option<Vertices> {
     })
 }
 
-/// The corners of a quad's vertices keyed by their UV: top-left, bottom-left, top-right, bottom-right of the texture.
 fn uv_corners(placed: &[([f64; 2], Option<[f64; 2]>)]) -> Option<[[f64; 2]; 4]> {
     let uvs: Vec<[f64; 2]> = placed.iter().map(|(_, uv)| *uv).collect::<Option<_>>()?;
     let middle = [0, 1].map(|axis| {
@@ -441,10 +321,7 @@ fn uv_corners(placed: &[([f64; 2], Option<[f64; 2]>)]) -> Option<[[f64; 2]; 4]> 
     ])
 }
 
-/// The colour factor texture stage 0 applies to the texture (research/drawlist.md "The record"): each of its colour
-/// and alpha ops over its args, the texture itself counting as white, as its name identifies it. `None` for an op
-/// other than `SELECTARG1`, `SELECTARG2` or `MODULATE`, or a trace from before the recorder logged stage 0. Traces from
-/// ef-4 to logo-fix-9 carry stage 0 as `stage0`, later ones as `stages[0].ops`.
+/// The texture counts as white. Older traces carry the stage as `stage0`, later ones as `stages[0].ops`.
 fn stage0_factor(draw: &Value, diffuse: Option<u32>) -> Option<u32> {
     let stage0 = if draw["stages"].is_array() {
         &draw["stages"][0]["ops"]
@@ -489,8 +366,7 @@ const D3DTA_CURRENT: i64 = 1;
 const D3DTA_TEXTURE: i64 = 2;
 const D3DTA_TFACTOR: i64 = 3;
 
-/// The colour factor a `Sprite3D` window draws with: its `color` with the alpha byte scaled by the window's inherited
-/// `alpha` (research/drawlist.md "Window and texture identity"). The picture draw's vertices carry no colour.
+/// A picture's vertices carry no colour, so its window's does.
 fn window_fill(window: &Value) -> Option<u32> {
     let color = hex(&window["color"])?;
     let alpha = window["alpha"].as_f64()?;
@@ -504,7 +380,6 @@ fn window_fill(window: &Value) -> Option<u32> {
     Some((scaled << 24) | (color & 0x00ff_ffff))
 }
 
-/// The dialog function a PC `log` event starts, or [`SET_FOCUS`] as a dialog opens, if any.
 fn dialog_call(event: &Value) -> Option<String> {
     let text = event["text"].as_str()?;
     if let Some(name) = text.strip_prefix(DIALOG_CALL) {
@@ -514,15 +389,13 @@ fn dialog_call(event: &Value) -> Option<String> {
     (focus != "NULL").then(|| SET_FOCUS.to_owned())
 }
 
-/// Whether a PC `log` event starts a resource cache wait ([`RESOURCE_WAIT`]).
 fn resource_wait(event: &Value) -> bool {
     event["text"]
         .as_str()
         .is_some_and(|text| text.starts_with(RESOURCE_WAIT))
 }
 
-/// A PC tag of [`ANCHOR_TAGS`] as its call name ([`tag_call`]). The recorder logs each tag twice (its `native` and its
-/// `log` source); only the `log` one is taken.
+/// The recorder logs each tag twice, as `native` and as `log`. Only the `log` one is taken.
 fn pc_tag(event: &Value) -> Option<String> {
     let text = event["text"]
         .as_str()?
@@ -539,9 +412,6 @@ fn pc_tag(event: &Value) -> Option<String> {
     tag_call(name, attrs)
 }
 
-/// A tag of [`ANCHOR_TAGS`] as the call name both sides give it: `<ef effectN>` by its effect, the others by all their
-/// attributes, sorted. The PC's `<layer>` tags a `<char>` or `<cg>` makes carry attributes no script `<layer>` writes,
-/// so they pair with nothing.
 fn tag_call<'a>(name: &str, mut attrs: Vec<(&'a str, &'a str)>) -> Option<String> {
     if !ANCHOR_TAGS.contains(&name) {
         return None;
@@ -558,15 +428,10 @@ fn tag_call<'a>(name: &str, mut attrs: Vec<(&'a str, &'a str)>) -> Option<String
     Some(format!("<{name} {}>", attrs.join(" ")))
 }
 
-/// The picture a PC `<layer>` tag native is loading, by its `src`. The PC presents frames inside the native while it
-/// decodes the picture, before the picture's `dl_picture`; load time under Wine, not behaviour: marie decodes at once
-/// (window-fade-15: frames 1630-1633 inside `<layer ... src='cut01'>` laid the old scene over marie's cut01 at
-/// 47,664-47,728 ms). The load ends at that picture, a tween build, a mask tick or the next script call. `<cg>` natives
-/// stay compared: they run fades and sweeps before their picture (window-fade-16: 31 and 85 frames of a 300 ms fade
-/// inside `<cg src='black'>`). Only a `<cg>`'s frames from its `cg_apply` to its window hide's tween build or its
-/// first mask tick are load: the PC presents them while the new picture's tiles decode, and with the picture resident
-/// it ticks the change in the apply's own frame (layer-camera-17: 14 of 34 `<cg>`s over 4 traces start in the frame,
-/// or the one after, that makes the picture resident, 11 in the apply's frame, 9 after a hide).
+/// The PC presents frames while a tag decodes its picture, which marie does at once.
+///
+/// A `<cg>` runs fades before its picture, so only its frames from `cg_apply` to its window hide's tween build or its
+/// first mask tick are load.
 #[derive(Default)]
 struct TagLoad {
     layer: Option<String>,
@@ -615,9 +480,8 @@ impl TagLoad {
     }
 }
 
-/// A PC script call: its name, the engine time in us it ran at, and the index of the first frame the PC presented after
-/// it. Time alone cannot order a call against the frames: a call that builds tweens is at the last pass's time, the time
-/// of the frame drawn before it.
+/// `frame` is the first one presented after the call. A call that builds tweens has the time of the frame before it,
+/// so time alone cannot order the two.
 #[derive(Debug, PartialEq, Eq)]
 struct PcCall {
     name: String,
@@ -625,55 +489,37 @@ struct PcCall {
     frame: usize,
 }
 
-/// The anchor a masked change's sweep start makes on both sides: the PC's `mask_tick` `start`, marie's `sweep` event.
-/// A mask span's frames then keep their time since the sweep start, where both sides' progress is 0, whatever came
-/// between the script call and the sweep (a window hide, pictures loading).
 const SWEEP: &str = "<sweep>";
 
-/// The anchor a message window show or hide makes on both sides: the PC's `tween_build` whose target is its window,
-/// marie's `window` event. The PC builds a hide's tween after loading the next pictures, and load time under Wine is
-/// not behaviour: the fade's frames keep their time since its start.
+/// The PC builds a hide's tween after loading the next pictures, so the script call is no anchor for it.
 const WINDOW: &str = "<window>";
 
-/// The PC's script calls each at the engine time of the first event after it that reads the clock: a `tween_build`, a
-/// `tween_tick` or a `dl_frame`. A call before a tween pass, and a call that builds tweens, is at the tweener's time,
-/// the clock the script ran on and its tweens start from: the last pass's update time while the tweener runs, or, when
-/// the next pass shows a new base (an idle tweener takes the build's ms as its base), that base (diff-guard: cut01's
-/// fade at 47.65 s starts at the last pass, 22 ms before the next one). A stalled frame leaves the last pass well before the call (ef-16: effect2's
-/// build at 119829173 ms starts its tweens at base + 884, 119829098, 75 ms earlier).
+/// A call before a tween pass, or one that builds tweens, is at the last pass's update time. When the next pass shows
+/// a new base, the tweener was idle and the call is at that base.
 #[derive(Default)]
 struct PcCalls {
     calls: Vec<PcCall>,
-    /// Calls not yet timed, with the index of the frame being built and their ordinal.
+    /// The name, the index of the frame being built and the call's ordinal.
     pending: Vec<(String, usize, usize)>,
-    /// Calls that built tweens, at the build's time, with their ordinal, until the next pass shows whether the tweener
-    /// kept its base.
+    /// With their ordinal, until the next pass shows whether the tweener kept its base.
     built: Vec<(PcCall, usize)>,
-    /// Calls registered so far; a call's ordinal is the count before it.
+    /// A call's ordinal is the count before it.
     registered: usize,
-    /// Each timed call's time by ordinal.
+    /// By ordinal.
     times: BTreeMap<usize, i64>,
-    /// Each [`MS_OUT`] call's ordinal, in order.
     ms_outs: Vec<usize>,
-    /// The call a resource cache wait started in, by ordinal.
     wait_from: Option<usize>,
-    /// Each resource cache wait since the pictures' clock last restarted: the call it started in and the call it held,
-    /// by ordinal ([`PcCalls::picture_shift`]).
+    /// The ordinals of the call each wait started in and the call it held.
     picture_waits: Vec<(usize, usize)>,
-    /// The last pass's base and update time.
+    /// Base and update time.
     last_pass: Option<(i64, i64)>,
-    /// The latest sweep start: every tick of one sweep logs the same start.
+    /// Every tick of one sweep logs the same start.
     last_sweep: Option<i64>,
-    /// The mask clock of the frame being built ([`Frame::effect_us`]).
     effect_us: Option<i64>,
-    /// Frames presented so far.
     frames: usize,
-    /// The time of the last presented frame's tween pass, from its `clock`: a script call after its `Present` reads
-    /// that clock.
+    /// A script call after a `Present` reads the clock of that frame's tween pass.
     last_pass_clock: Option<i64>,
-    /// The last presented frame's `Present` time.
     last_present: Option<i64>,
-    /// Inside a resource cache wait ([`RESOURCE_WAIT`]), which the next call ends.
     loading: bool,
 }
 
@@ -690,13 +536,11 @@ impl PcCalls {
         self.registered += 1;
     }
 
-    /// The time of the run's `ms_out`th [`MS_OUT`] call, once timed.
     fn ms_out_us(&self, ms_out: usize) -> Option<i64> {
         let ordinal = self.ms_outs.get(ms_out)?;
         self.times.get(ordinal).copied()
     }
 
-    /// A `ResourceCache_wait` log, in the call registered last.
     const fn resource_wait(&mut self) {
         if !self.loading {
             self.wait_from = self.registered.checked_sub(1);
@@ -704,16 +548,11 @@ impl PcCalls {
         self.loading = true;
     }
 
-    /// A tween build, a picture tag or a sweep: the pictures run on the clock from here on.
     fn restart_pictures(&mut self) {
         self.picture_waits.clear();
     }
 
-    /// After resource cache waits, the time from the call each wait started in to the call it held, summed: the PC
-    /// presents frames during a wait, so its pictures' tweens, started before it, run that much ahead of the held call's
-    /// anchor, while its page and window start from the held call (window-fade-16: cut01's fade and slide lead marie by
-    /// `_ms_out` - `_ms_message` = 48 ms). Marie makes its resources at once. `None` once a tween build, a picture tag or
-    /// a sweep restarts the pictures' clock.
+    /// The tweens of the PC's pictures run on during a resource cache wait, so they lead the held call's anchor.
     fn picture_shift(&self) -> Option<i64> {
         if self.picture_waits.is_empty() {
             return None;
@@ -740,7 +579,6 @@ impl PcCalls {
         self.calls.extend(timed.into_iter().map(|(call, _)| call));
     }
 
-    /// A `tween_build`; one whose target is its window is a window fade ([`WINDOW`]).
     fn tween_build(&mut self, event: &Value) {
         if event["window"]
             .as_str()
@@ -754,7 +592,6 @@ impl PcCalls {
         self.built.extend(built);
     }
 
-    /// A tween pass at `us` with the tweener's `base` and its update time `update`.
     fn tween_tick(&mut self, us: i64, base: Option<i64>, update: Option<i64>) {
         let tweener_us = match (self.last_pass, base) {
             (Some((last_base, last_update)), Some(base)) if last_base == base => Some(last_update),
@@ -775,8 +612,7 @@ impl PcCalls {
         }
     }
 
-    /// A `mask_tick`, its sweep's start at `start` and the frame's mask clock at `clock`. The sweep anchors the frame the
-    /// tick is in, but its start can precede calls of that frame that were timed before the tick: it goes before them.
+    /// The sweep's start can precede calls of its frame that were timed before the tick, so it goes before them.
     fn mask_tick(&mut self, event: &Value) {
         let start_us = event["start"].as_i64().unwrap_or(0) * 1000;
         self.effect_us = event["clock"].as_i64().map(|clock| clock * 1000);
@@ -801,10 +637,7 @@ impl PcCalls {
         );
     }
 
-    /// A `Present` at `us`, of a frame whose tween pass ran (or would have) at `pass_clock`. A call before it with no
-    /// tween pass between ran on the last frame's clock (window-fade-10: a `_ms_out` after a stalled frame starts its
-    /// segment there), timed as that frame's pass. Returns the frame, timed at `frame_us`, with what the calls know of
-    /// it and no quads.
+    /// A call with no tween pass between it and this `Present` ran on the last frame's clock.
     fn present(&mut self, us: i64, pass_clock: Option<i64>, frame_us: i64) -> Frame {
         let built = std::mem::take(&mut self.built);
         self.keep(built);
@@ -828,8 +661,6 @@ impl PcCalls {
     }
 }
 
-/// The PC run's frames, its script calls ([`PcCalls`]) and where it starts: `label:` the label the recorder plays at the
-/// scenario start (`label_jump`), else first boot's `main`.
 #[derive(Default)]
 struct PcRun {
     frames: Vec<Frame>,
@@ -957,10 +788,8 @@ fn pc_frames(events: Vec<Value>) -> (Vec<Frame>, Vec<PcCall>) {
     (frames, calls)
 }
 
-/// Times each `<layer>` tag with a `time`, a tween on the PC's reveal clock `now`, at the `now` of the last frame
-/// presented before it: the tween starts there (layer-camera-12: 8 of 8 `<layerwait>`s after one wait from that `now`).
-/// Behind a picture load that frame latches `now` 16-18 ms after its `clock` (`re_9_9_f` frame 6733: 17 ms), so the
-/// `clock` other calls after a `Present` read would start the tween that much early.
+/// A `<layer>` tag's tween starts at the reveal clock `now` of the last frame presented before it. Behind a picture
+/// load that frame latches `now` well after its `clock`.
 fn time_layer_tweens(calls: &mut [PcCall], clocks: &[Option<(i64, i64)>], pass_lag: i64) {
     let tweens = calls
         .iter_mut()
@@ -974,8 +803,6 @@ fn time_layer_tweens(calls: &mut [PcCall], clocks: &[Option<(i64, i64)>], pass_l
     }
 }
 
-/// `quad` with what its pictures' names give it: its filter, when it draws a picture whose name carries one after its
-/// `@`, and its mask, when it draws a masked change.
 fn pc_named(mut quad: Quad, draw: &Value, pictures: &BTreeMap<String, String>) -> Quad {
     quad.mask = pc_mask(draw, pictures);
     if quad.kind == Kind::Picture {
@@ -987,8 +814,7 @@ fn pc_named(mut quad: Quad, draw: &Value, pictures: &BTreeMap<String, String>) -
     quad
 }
 
-/// A masked `EFFECT_overlap` draw's mask and sweep ([`MaskSweep`]): texture stage 0 takes `1 - mask` from the mask,
-/// stage 1 adds or subtracts `TFACTOR`.
+/// Texture stage 0 takes `1 - mask` from the mask, and stage 1 adds or subtracts `TFACTOR`.
 fn pc_mask(draw: &Value, pictures: &BTreeMap<String, String>) -> Option<MaskSweep> {
     if draw["class"] != "EFFECT_overlap" {
         return None;
@@ -1015,8 +841,7 @@ fn pc_mask(draw: &Value, pictures: &BTreeMap<String, String>) -> Option<MaskSwee
     })
 }
 
-/// Marie's filter as the PC names it, from a quad's `program`: `["filtered", "inv", weight, premultiply]` or
-/// `["filtered", "col", weight, [h, l, s], premultiply]`.
+/// `program` is `["filtered", "inv", weight, premultiply]` or `["filtered", "col", weight, [h, l, s], premultiply]`.
 fn marie_filter(program: &Value) -> Option<String> {
     let byte = |value: &Value| value.as_u64().and_then(|value| u8::try_from(value).ok());
     let weight = byte(&program[2])?;
@@ -1031,7 +856,6 @@ fn marie_filter(program: &Value) -> Option<String> {
     (program[0] == "filtered").then(|| scene::filter::describe(filter))
 }
 
-/// A `dl_picture` line's texture and the picture file it holds.
 fn picture_name(event: &Value) -> Option<(String, String)> {
     Some((
         event["tex"].as_str()?.to_owned(),
@@ -1039,9 +863,7 @@ fn picture_name(event: &Value) -> Option<(String, String)> {
     ))
 }
 
-/// A draw's part in an `OL3D` window's crossfade (exe `0x51e250`, research/layers-and-characters.md), by its class or
-/// the callback's return address in its stack: the old pictures drawn onto the screen at their own alpha, the new
-/// pictures drawn into slot `OL3D_0$`, and that slot's quad over the area at p.
+/// The old pictures are drawn onto the screen, the new ones into slot `OL3D_0$`, and that slot's quad over the area.
 #[derive(Clone, Copy)]
 enum Ol3d {
     Old,
@@ -1067,10 +889,6 @@ fn ol3d_role(draw: &Value) -> Option<Ol3d> {
     }
 }
 
-/// A PC frame's quads with each `OL3D` window's old pictures, new pictures and slot quad folded into its [`crossfade`]
-/// at the slot quad's place. A picture is weighted by its own alpha and the slot quad's p: the old shows at
-/// (1 - p) x its alpha, the new at p x its alpha.
-/// `pictures` names each texture, from the trace's `dl_picture` lines.
 fn pc_crossfades<'a>(
     drawn: impl Iterator<Item = (&'a Value, Quad)>,
     pictures: &BTreeMap<String, String>,
@@ -1106,7 +924,7 @@ fn pc_crossfades<'a>(
     out
 }
 
-/// A `tween_tick`'s tweener base and its update time, base + now, in us.
+/// In us. The update time is base + now.
 fn tween_update(event: &Value) -> (Option<i64>, Option<i64>) {
     let base = event["base"].as_i64().map(|base| base * 1000);
     let update = base
@@ -1115,20 +933,15 @@ fn tween_update(event: &Value) -> (Option<i64>, Option<i64>) {
     (base, update)
 }
 
-/// Each PC frame's latched `clock` and `now`.
 type Clocks = Vec<Option<(i64, i64)>>;
-/// Each PC frame's segment: the `now` it started at and where marie starts it.
 type Segments = Vec<Option<(i64, SegmentStart)>>;
 
-/// How long after a frame latches its `clock` its tween pass runs, the median over the frames with both (run 1: 3 ms),
-/// and each frame's clocks and segment, which [`reveal_times`] turns into its reveal time.
+/// The first value is the median time from a frame's `clock` to its tween pass.
 fn reveal_clock(events: &[Value]) -> (i64, Clocks, Segments) {
     let mut updates: BTreeMap<i64, i64> = BTreeMap::new();
     let mut lags = Vec::new();
     let mut clocks = Vec::new();
     let mut segments = Vec::new();
-    // Each frame's `clock`, `now` and tween pass update, the window show fade being built, its end, the segment
-    // being revealed.
     let mut passes: Vec<Pass> = Vec::new();
     let mut fade_length = None;
     let mut fade_end = None;
@@ -1192,26 +1005,17 @@ fn reveal_clock(events: &[Value]) -> (i64, Clocks, Segments) {
     (pass_lag, clocks, segments)
 }
 
-/// A PC frame's latched `clock` and reveal clock `now`, and its tween pass's update time.
 struct Pass {
     clock: Option<i64>,
     now: Option<i64>,
     update: Option<i64>,
 }
 
-/// Where marie starts a segment the PC started at some `now`, on the PC's `clock`.
 #[derive(Clone, Copy)]
 enum SegmentStart {
-    /// At the window show fade's end: the PC's script resumes from the show on the frame after the tween pass that
-    /// reaches it, and starts the segment at that frame's `now` (window-fade-12: the 8 show segments of the prologue's
-    /// 47, 3-35 ms after the fade's end).
+    /// At the window show fade's end: the PC's script resumes on the frame after the tween pass that reaches it.
     FadeEnd(i64),
-    /// At the `_ms_out` call (`ms_out` counts the run's `_ms_out` calls before it), after the Present of the frame whose
-    /// `now` starts the segment, at the time [`PcCalls`] gives that call, as marie's call is the anchor her page
-    /// starts on. A call a fresh tween build times at the build's ms is that late: the name plate's fade
-    /// (page-reveal, choice-4 run 1 frame 3995: `_ms_out` at the plate's build 3329577, 36 ms after frame 3994's
-    /// clock that latched the segment's start). With no time for the call, at the frame's tween pass, or with no pass
-    /// at its `clock` plus the pass lag.
+    /// `ms_out` counts the run's earlier `_ms_out` calls. `pass` and `clock` give the time when [`PcCalls`] has none.
     Call {
         ms_out: Option<usize>,
         pass: Option<i64>,
@@ -1219,10 +1023,7 @@ enum SegmentStart {
     },
 }
 
-/// Where the segment the PC started at `now` = `start` starts in marie: the frame that latched `start`, the last one,
-/// and the window show fade's `end` if that frame's tween pass is the first to reach it. Also that frame's index: it
-/// draws the segment at `now - start` = 0 though its `text_speed` comes a frame later (window-fade-18: frames 1241,
-/// 1576 and 2058 of window-fade-11 run 1 draw none of the segment's glyphs).
+/// The frame that latched `start` draws the segment at 0 though its `text_speed` comes a frame later.
 fn segment_start(
     passes: &[Pass],
     start: i64,
@@ -1248,16 +1049,10 @@ fn segment_start(
     start_at.map(|start_at| (index, start_at))
 }
 
-/// Each PC frame's reveal time in engine us. The PC's glyph alphas follow `now - start`, `now` being the reveal clock
-/// the frame latched and `start` the one its segment started at (`segments`), so a frame's reveal is where marie
-/// starts the segment ([`SegmentStart`]) plus `now - start`. `now` counts from its own origin and a frame can latch it
-/// off its `clock` (window-fade-12: frame 1797, a page's glyph upload stall, 8 ms late), so timing it on `clock`
-/// alone would show the PC's latch as a lead. A segment that starts at the window show fade's end takes the frames
-/// from the show's `tween_build` on too: their `now` lies before the segment's start, so they reveal before marie's
-/// page starts, as the PC draws none of its glyphs (window-fade-20: frame 2057, 7 ms before the start, was timed on
-/// the median origin 1 ms into marie's page). A frame with no segment, or one whose start frame is not in the trace,
-/// is timed on its `now` ([`now_us`]); `pass_lag` is the median time from a frame's `clock` to its tween pass (run 1:
-/// 3 ms).
+/// In engine us. The PC's glyph alphas follow `now - start`, and a frame can latch `now` off its `clock`, so `clock`
+/// alone would show a lead.
+///
+/// The frames of a window show before the segment's start draw none of its glyphs.
 fn reveal_times(
     clocks: &[Option<(i64, i64)>],
     segments: &[Option<(i64, SegmentStart)>],
@@ -1290,9 +1085,7 @@ fn reveal_times(
         .collect()
 }
 
-/// The engine time in us of the `now` frame `index` latched: on the median `clock - now` of the frames around it (the
-/// reveal clock's origin moves when it pauses: window-fade-11 run 1, +100 ms at frame 590), plus `pass_lag`, as script
-/// calls are timed on the tween pass ([`PcCalls`]).
+/// The reveal clock's origin moves when it pauses, so this takes the median around `index`.
 fn now_us(clocks: &[Option<(i64, i64)>], index: usize, now: i64, pass_lag: i64) -> i64 {
     const AROUND: usize = 8;
     let mut origins: Vec<i64> = clocks
@@ -1305,7 +1098,6 @@ fn now_us(clocks: &[Option<(i64, i64)>], index: usize, now: i64, pass_lag: i64) 
     origins[origins.len() / 2] + now + pass_lag
 }
 
-/// One PC draw as a quad: `next_movie` names a movie draw, `glyph_quad` finds a glyph draw's `dl_quad` by its order.
 fn pc_quad<'a>(
     draw: &Value,
     window_fill: Option<u32>,
@@ -1353,7 +1145,7 @@ fn pc_quad<'a>(
         });
     }
     let vertices = vertices(draw, transform);
-    // A fill with no area draws nothing: the backlog's empty voice ranges (backlog-10 f3112, orders 9 and 10).
+    // A fill with no area draws nothing, such as the backlog's empty voice ranges.
     if kind == Kind::Fill
         && vertices.as_ref().is_some_and(|vertices| {
             vertices.dest[0] >= vertices.dest[2] || vertices.dest[1] >= vertices.dest[3]
@@ -1377,10 +1169,8 @@ fn pc_quad<'a>(
     })
 }
 
-/// A glyph's rect on screen and, when it is not upright, its corners. `0x513c20` logs it in its window's units: a
-/// window that is moved or scaled (the backlog's entries: world 0.8 and a translation, in 1024x576 logical units)
-/// places it through the draw's transform, as its untransformed `XYZ` vertices are. An italic glyph's world matrix
-/// is sheared (`0x513c87`), so its corners are projected one by one and its rect is their box.
+/// The PC logs the rect in its window's units. An italic glyph's world matrix is sheared, so its rect is the box of
+/// its corners.
 fn glyph_dest(
     draw: &Value,
     dest: [f64; 4],
@@ -1407,17 +1197,13 @@ fn glyph_dest(
     )
 }
 
-/// One side of a character's crossfade: the picture and the weight, a byte, it reaches the screen with.
 struct Faded {
     picture: Quad,
-    /// The picture's file, `data/...`.
     file: Option<String>,
     weight: u32,
 }
 
-/// A character's crossfade as one quad, the same on both sides: the screen shows (1 - p) x (under + old) +
-/// p x (under + new) over `area` (research/layers-and-characters.md). With both pictures showing it is a
-/// [`Kind::Crossfade`]; with one, or one at weight 0, that picture at its weight, which is what the screen shows.
+/// The screen shows (1 - p) x (under + old) + p x (under + new) over `area`.
 fn crossfade(
     old: Option<Faded>,
     new: Option<Faded>,
@@ -1469,8 +1255,7 @@ fn marie_kind(texture: &str) -> Kind {
     }
 }
 
-/// Marie's display quads per frame, with each glyph's edge copies folded into its fill quad. Quads drawn into a
-/// capture target are left out: the PC's capture is not in its draw list.
+/// The PC's capture is not in its draw list, so marie's is left out.
 fn read_marie(path: &Path) -> Result<Vec<Frame>, String> {
     Ok(marie_frames(read_lines(path)?))
 }
@@ -1479,7 +1264,7 @@ fn marie_frames(events: impl IntoIterator<Item = Value>) -> Vec<Frame> {
     let mut frames = Vec::new();
     let mut quads: Vec<Value> = Vec::new();
     let mut clears: Vec<Quad> = Vec::new();
-    // A capture keeps the mask its pass drew, while marie records only some frames: each slot's last pass names it.
+    // Marie records only some frames, and a capture keeps the mask its last pass drew.
     let mut capture_masks: BTreeMap<String, (u64, Option<String>)> = BTreeMap::new();
     for event in events {
         match event["ev"].as_str() {
@@ -1542,8 +1327,8 @@ fn marie_frames(events: impl IntoIterator<Item = Value>) -> Vec<Frame> {
                                 });
                         next["texture"].as_str() == Some(texture.as_str()) && near
                     });
-                    // A glyph's edge copies share one colour; the first quad of another colour is its fill, even
-                    // when the next glyph's first copy sits within the spread (a 2 px wide glyph, pages-7).
+                    // A glyph's edge copies share one colour, so another colour is its fill even when a thin glyph's
+                    // neighbour sits within the spread.
                     let still_edge = edge.is_none_or(|edge| fill == Some(edge));
                     if kind == Kind::Glyph && same_glyph_next && still_edge {
                         edge = edge.or(fill);
@@ -1581,7 +1366,6 @@ fn marie_frames(events: impl IntoIterator<Item = Value>) -> Vec<Frame> {
     frames
 }
 
-/// A marie quad's rect and corners where the PC logs them: a glyph's fill moved back by [`GLYPH_FILL_SHIFT`].
 fn as_logged(
     kind: Kind,
     dest: Option<[f64; 4]>,
@@ -1597,7 +1381,6 @@ fn as_logged(
     )
 }
 
-/// Records, for each capture slot a frame paints, the engine frame and the mask its pass draws there, or none.
 fn note_capture_masks(
     drawn: &[Value],
     engine_frame: u64,
@@ -1618,44 +1401,36 @@ fn note_capture_masks(
     }
 }
 
-/// Marie's crossfades fill capture slots 2 and up; 0 and 1 hold the screen captures of transitions and effects.
+/// Slots 0 and 1 hold the screen captures of transitions and effects.
 fn crossfade_slot(name: &str) -> bool {
     name.strip_prefix("capture:")
         .and_then(|slot| slot.parse::<u32>().ok())
         .is_some_and(|slot| slot >= 2)
 }
 
-/// One frame's display quads in marie's draw-list record, read as `drawlist-diff` reads them (tiles joined into their
-/// picture, a glyph's edge copies folded into its fill and the fill moved back to where the PC logs it), for
-/// `tools page-fold`: each picture's file, rect, ARGB fill and blend, and each glyph's rect, in draw order.
 #[derive(Debug, Default, PartialEq)]
 pub struct PageQuads {
     pub pictures: Vec<PagePicture>,
     pub glyphs: Vec<[f64; 4]>,
-    /// Each glyph's ARGB fill and edge, in `glyphs`' order; white and `None` where the quad carries none.
+    /// ARGB fill and edge, in `glyphs`' order.
     pub glyph_colours: Vec<(u32, Option<u32>)>,
-    /// The display clear's ARGB colour.
     pub clear: Option<u32>,
-    /// The display quads of every other kind, by kind: a page record holds no clear, crossfade or capture quad.
     pub left_out: BTreeMap<&'static str, usize>,
 }
 
 #[derive(Debug, PartialEq)]
 pub struct PagePicture {
-    /// The texture name up to its DZI level, `dzi:<file>` or `png:<file>`, or a fill's `colour:rrggbb`.
+    /// `dzi:<file>`, `png:<file>` or `colour:rrggbb`.
     pub texture: String,
     pub dest: [f64; 4],
-    /// ARGB; white where the quad carries no colour.
+    /// ARGB. White where the quad carries no colour.
     pub fill: u32,
     /// Enable, source, destination, operation, as D3D9 render states.
     pub blend: [i64; 4],
-    /// The texture part shown in the picture's texels, where marie's list names the picture's grid.
     pub texels: Option<[f64; 4]>,
-    /// The texture's top-left, bottom-left, top-right and bottom-right corners on screen.
     pub corners: Option<[[f64; 2]; 4]>,
 }
 
-/// The quads of the last frame in `events`, one frame's `dl_clear`, `dl_quad` and `dl_frame` lines.
 pub fn page_quads(events: Vec<Value>) -> PageQuads {
     let frame = marie_frames(events).pop().unwrap_or_default();
     let mut page = PageQuads::default();
@@ -1667,8 +1442,7 @@ pub fn page_quads(events: Vec<Value>) -> PageQuads {
             continue;
         };
         match quad.kind {
-            // The PC's record logs an italic glyph's rect before its world matrix shears it (`0x513c87`); marie's
-            // corners carry the shear, whose bottom edge stays where the rect's is (moving-4, `ma_8_8_b` 14831).
+            // The PC logs an italic glyph's rect before its world matrix shears it. The shear keeps the bottom edge.
             Kind::Glyph => {
                 page.glyphs
                     .push(quad.corners.filter(turned).map_or(dest, unsheared));
@@ -1689,7 +1463,6 @@ pub fn page_quads(events: Vec<Value>) -> PageQuads {
                     corners: quad.corners,
                 });
             }
-            // The PC draws a colour as a quad with no texture, which its record names `colour:rrggbb`.
             Kind::Fill => {
                 let fill = quad.fill.unwrap_or(u32::MAX);
                 page.pictures.push(PagePicture {
@@ -1728,8 +1501,7 @@ fn marie_quad(quad: &Value) -> Quad {
     }
 }
 
-/// A marie masked change draw's sweep, from its program `["mask_weight", sweep]` or `["mask", sweep]`, and the mask
-/// its capture slot's last recorded pass drew.
+/// `program` is `["mask_weight", sweep]` or `["mask", sweep]`.
 fn marie_mask(
     quad: &Value,
     capture_masks: &BTreeMap<String, (u64, Option<String>)>,
@@ -1750,9 +1522,8 @@ fn marie_mask(
     })
 }
 
-/// Marie records only the requested times, so a change's capture frame is in the list only when a time falls in it.
-/// A masked draw whose slot's last recorded capture is older than a change marie's trace started at or before the
-/// draw (`changes`, the engine frames of its `sweep` events) names an earlier change's mask: it becomes unknown.
+/// Marie records only the requested times, so a change's capture can be missing. Its mask is then unknown, not the one
+/// an earlier capture drew.
 fn forget_stale_masks(frames: &mut [Frame], changes: &[u64]) {
     for frame in frames {
         let us = frame.us;
@@ -1772,7 +1543,6 @@ fn forget_stale_masks(frames: &mut [Frame], changes: &[u64]) {
     }
 }
 
-/// The engine frames of the scene changes in marie's trace: its `sweep` events' `f`.
 fn read_marie_changes(path: &Path) -> Result<Vec<u64>, String> {
     let text =
         std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
@@ -1784,7 +1554,6 @@ fn read_marie_changes(path: &Path) -> Result<Vec<u64>, String> {
         .collect())
 }
 
-/// Marie's `dl_quad.corners`, in [`Quad::corners`]'s order.
 fn marie_corners(quad: &Value) -> Option<[[f64; 2]; 4]> {
     let list = quad["corners"].as_array().filter(|list| list.len() == 4)?;
     let corners: Vec<[f64; 2]> = list.iter().map(floats::<2>).collect::<Option<_>>()?;
@@ -1804,9 +1573,7 @@ fn marie_cell(quad: &Value) -> Option<Cell> {
     })
 }
 
-/// The cells of `run`'s picture grid that marie draws no tile for, that are not empty in the source and that reach the
-/// display, row-major: an opaque part of the picture marie failed to draw. The PC's one quad covers them, so the joined
-/// quad alone would hide the hole. `corners` are the whole picture's; marie draws no tile wholly past one display edge.
+/// The joined quad alone would hide a tile marie failed to draw.
 fn missing_cells(run: &[Quad], corners: [[f64; 2]; 4]) -> Vec<u32> {
     let Some(first) = run.first().and_then(|tile| tile.cell.as_ref()) else {
         return Vec::new();
@@ -1850,21 +1617,18 @@ fn missing_cells(run: &[Quad], corners: [[f64; 2]; 4]) -> Vec<u32> {
         .collect()
 }
 
-/// Whether a quad's texture edges leave the screen's axes: its top edge not level or its left edge not upright.
 fn turned(corners: &[[f64; 2]; 4]) -> bool {
     let [top_left, bottom_left, top_right, _] = *corners;
     (top_right[1] - top_left[1]).abs() > POSITION_TOLERANCE
         || (bottom_left[0] - top_left[0]).abs() > POSITION_TOLERANCE
 }
 
-/// The rect a glyph's corners were sheared from: its bottom edge's ends, its top and its bottom.
 fn unsheared(corners: [[f64; 2]; 4]) -> [f64; 4] {
     let [_, bottom_left, _, bottom_right] = corners;
     let [_, top, _, bottom] = bounds(corners);
     [bottom_left[0], top, bottom_right[0], bottom]
 }
 
-/// The box around `corners`, left, top, right, bottom.
 fn bounds(corners: [[f64; 2]; 4]) -> [f64; 4] {
     corners.iter().fold(
         [f64::MAX, f64::MAX, f64::MIN, f64::MIN],
@@ -1874,13 +1638,10 @@ fn bounds(corners: [[f64; 2]; 4]) -> [f64; 4] {
     )
 }
 
-/// How far a tile's corner may sit from where the picture's first tile puts it and still tile the picture: marie writes
-/// corners through f32, and the first tile's map carries that error across the picture.
+/// Marie writes corners through f32, and the first tile's map carries that error across the picture.
 const TILE_TOLERANCE: f64 = 2.0 / SUBPIXEL;
 
-/// The whole picture's corners when every tile of `run` carries its [`Quad::cell`] and sits where the first tile's
-/// texel-to-screen map puts its cell, in any turn or mirror: the PC draws the picture as one quad of its full size, so
-/// cells marie draws no tile for, fully transparent ones, count too.
+/// Missing cells count too, since the PC draws the picture at its full size.
 fn picture_corners(run: &[Quad]) -> Option<[[f64; 2]; 4]> {
     let first = run.first()?;
     let cell = first.cell.as_ref()?;
@@ -1923,15 +1684,13 @@ fn picture_corners(run: &[Quad]) -> Option<[[f64; 2]; 4]> {
     })
 }
 
-/// A crossfade slot's pass, its old pictures then its new ones each weighted in its alpha, as the [`crossfade`] its quad
-/// over the display at `area` shows: p is the new pictures' weight.
 fn marie_crossfade(pictures: Vec<Quad>, area: Option<[f64; 4]>) -> Option<Quad> {
     let mut slot = Frame {
         quads: pictures,
         ..Frame::default()
     };
     merge_tiles(&mut slot);
-    // The slot's sum blend is no screen blend: the screen blends the slot over itself, as the PC blends its pictures.
+    // The slot's sum blend is no screen blend. The screen blends the slot over itself.
     let mut sides = slot.quads.into_iter().map(|picture| Faded {
         weight: picture.fill.map_or(0, |fill| fill >> 24),
         file: dzi_file(&picture).map(|file| {
@@ -1950,7 +1709,6 @@ fn marie_crossfade(pictures: Vec<Quad>, area: Option<[f64; 4]>) -> Option<Quad> 
     crossfade(old, new, progress, area)
 }
 
-/// A DZI tile's file and level, `dzi:<file>#<level>`, from its texture name `dzi:<file>#<level>/<tile>`.
 fn dzi_file(quad: &Quad) -> Option<&str> {
     let texture = quad.texture.as_deref()?;
     if quad.kind != Kind::Picture || !texture.starts_with("dzi:") {
@@ -1961,13 +1719,10 @@ fn dzi_file(quad: &Quad) -> Option<&str> {
     Some(&texture[..file.len() + level.len()])
 }
 
-/// The one rect that `quads` tile on one grid with no overlap, when they share colour and blend. A DZI's fully
-/// transparent tiles have no file and draw nothing, so whole grid cells may be missing; a tile off the grid, or narrower
-/// or shorter than the grid's pitch short of the rect's right or bottom edge, is not a tiling. A picture whose missing
-/// cells line its edge gets a smaller rect than the PC's quad, a dest finding.
+/// Fully transparent tiles draw nothing, so whole cells may be missing.
 fn seamless(quads: &[Quad]) -> Option<[f64; 4]> {
     let first = quads.first()?;
-    // Marie writes tile edges through f32 (924 as 923.99994): snap them to the PC sub-pixel grid.
+    // Marie writes tile edges through f32.
     let snap = |rect: [f64; 4]| ordered(rect).map(|edge| (edge * SUBPIXEL).round() / SUBPIXEL);
     let rects: Vec<[f64; 4]> = quads
         .iter()
@@ -2015,8 +1770,7 @@ fn seamless(quads: &[Quad]) -> Option<[f64; 4]> {
     (disjoint && on_grid).then_some(union)
 }
 
-/// Whether `next` goes on with `previous`'s picture in the row-major order marie draws a DZI's tiles in: beside it on
-/// the same row, or whole tile heights below it. One file's pictures drawn back to back split where this fails.
+/// One file's pictures drawn back to back split where the row-major tile order fails.
 fn continues(previous: &Quad, next: &Quad) -> bool {
     if let (Some(previous), Some(next)) = (&previous.cell, &next.cell) {
         let (previous, next) = (previous.texels, next.texels);
@@ -2040,9 +1794,6 @@ fn continues(previous: &Quad, next: &Quad) -> bool {
     rows >= 1.0 && near(next[1], rows.mul_add(height, previous[1]))
 }
 
-/// Folds each picture of one DZI file's tile quads into one `dzi:<file>#<level>` quad over their union when they tile it
-/// seamlessly, since the PC draws one quad per picture; a picture that does not stays per tile and is named in
-/// `unmerged`.
 fn merge_tiles(frame: &mut Frame) {
     let mut out: Vec<Quad> = Vec::with_capacity(frame.quads.len());
     let mut quads = std::mem::take(&mut frame.quads).into_iter().peekable();
@@ -2105,7 +1856,7 @@ fn merge_tiles(frame: &mut Frame) {
     frame.quads = out;
 }
 
-/// Left, top, right, bottom with left <= right and top <= bottom: mirrored layers log right < left.
+/// Mirrored layers log right < left.
 const fn ordered(rect: [f64; 4]) -> [f64; 4] {
     [
         rect[0].min(rect[2]),
@@ -2115,8 +1866,7 @@ const fn ordered(rect: [f64; 4]) -> [f64; 4] {
     ]
 }
 
-/// Whether nothing drawn before `quad` shows through it: a clear, a draw with blending off, or an untextured fill at
-/// full alpha. A textured quad at full alpha does not count: its texels may be transparent.
+/// A textured quad at full alpha does not count: its texels may be transparent.
 fn opaque(quad: &Quad) -> bool {
     match quad.kind {
         Kind::Clear => true,
@@ -2126,8 +1876,7 @@ fn opaque(quad: &Quad) -> bool {
     }
 }
 
-/// Drops the quads a later opaque quad covers whole: they cannot show, so they are not differences. A frame's own
-/// clear is kept, since every frame starts with one.
+/// A frame's own clear is kept, since every frame starts with one.
 fn drop_hidden(frame: &mut Frame) {
     let covers: Vec<Option<[f64; 4]>> = frame
         .quads
@@ -2155,7 +1904,6 @@ fn first_drawing_us(frames: &[Frame]) -> Option<i64> {
         .map(|frame| frame.us)
 }
 
-/// A record's `ms`, which marie writes with up to three decimals, in us.
 fn micros(ms: &Value) -> Option<i64> {
     let text = ms.as_number()?.to_string();
     let (whole, fraction) = text.split_once('.').unwrap_or((&text, ""));
@@ -2165,7 +1913,6 @@ fn micros(ms: &Value) -> Option<i64> {
     Some(whole.parse::<i64>().ok()? * 1000 + format!("{fraction:0<3}").parse::<i64>().ok()?)
 }
 
-/// `us` as ms, with the fraction where there is one.
 fn ms_text(us: i64) -> String {
     let sign = if us < 0 { "-" } else { "" };
     let (ms, fraction) = (us.abs() / 1000, us.abs() % 1000);
@@ -2176,28 +1923,21 @@ fn ms_text(us: i64) -> String {
     }
 }
 
-/// A script call both runs made: the engine time in us it ran at on each side and marie's label at that point.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Anchor {
     pc_us: i64,
-    /// The first PC frame after the call.
     pc_frame: usize,
     marie_us: i64,
     label: String,
-    /// A window show or hide ([`WINDOW`]): the PC's frames before it pair with marie's at its start, not before it.
+    /// A window show or hide: the PC's frames before it pair with marie's at its start.
     window: bool,
 }
 
-/// One of marie's calls: name, engine time in us, the label entered last before it.
+/// Name, engine time in us, the label entered last before it.
 type MarieCall = (String, i64, String);
 
-/// Marie's run from its `trace.jsonl`: where it starts (the header's `start`), and its script calls and anchoring tags:
-/// name, engine time in us, and the last label entered before the call. The time is the call's `start_us`, the PC step
-/// it models, else its frame's exact time: the trace's `t` is cut to a whole ms.
-///
-/// A call traced after `<msgframe visibility=false>` takes effect when the hide's fade ends: marie's VM runs on in the
-/// hide's frame and holds the commands until then, where the PC's tag blocks the script (layer-camera-6: the turn after
-/// a hide sat 300 ms early). Such calls are anchored at the end of the `window` hide traced after them.
+/// The PC's `<msgframe visibility=false>` blocks the script, so a call traced after it is anchored at the end of the
+/// `window` hide.
 fn read_marie_calls(path: &Path) -> Result<(String, Vec<MarieCall>), String> {
     let text =
         std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
@@ -2267,7 +2007,6 @@ fn read_marie_calls(path: &Path) -> Result<(String, Vec<MarieCall>), String> {
     Ok((start, calls))
 }
 
-/// Refuses to anchor two runs that start at different points, unless `partial` asks for it.
 fn same_start(pc: (&str, &Path), marie: (&str, &Path), partial: bool) -> Result<(), String> {
     if pc.0 == marie.0 {
         return Ok(());
@@ -2287,14 +2026,9 @@ fn same_start(pc: (&str, &Path), marie: (&str, &Path), partial: bool) -> Result<
     Ok(())
 }
 
-/// Calls whose time differs by design, so they anchor nothing: the PC's `_ms_out` blocks until the segment's reveal
-/// ends, so its `_ms_pause` and `_ms_page` come after the reveal, marie's in the frame of its `_ms_out` (text-offset;
-/// window-fade-8: anchoring on `_ms_page` laid the PC's shown page over marie's window show at 47.0 s). A page's frames
-/// keep anchoring on its `_ms_out`.
+/// The PC's `_ms_out` blocks until the reveal ends, so these calls come later there than in marie.
 const UNANCHORED: [&str; 2] = ["_ms_pause", "_ms_page"];
 
-/// The calls both sides made, matched as their longest common subsequence by name, less [`UNANCHORED`], with the window
-/// fades and sweep starts between them ([`timed_anchors`]).
 fn anchors(pc_calls: &[PcCall], marie_calls: &[(String, i64, String)]) -> Vec<Anchor> {
     let anchoring =
         |name: &String| !UNANCHORED.contains(&name.as_str()) && !TIMED.contains(&name.as_str());
@@ -2344,16 +2078,9 @@ fn anchors(pc_calls: &[PcCall], marie_calls: &[(String, i64, String)]) -> Vec<An
     timed_anchors(pc_calls, marie_calls, out)
 }
 
-/// The anchors paired by time rather than by name ([`timed_anchors`]): window fades and sweep starts.
+/// The two sides trace these in a different order among the calls of a frame, so they pair by time.
 const TIMED: [&str; 2] = [WINDOW, SWEEP];
 
-/// `calls`, the PC's call indices with their anchors, with the window fades and sweep starts added between them. A PC
-/// window fade or sweep start pairs with marie's of its kind between the same two call anchors, the one nearest the
-/// time the anchor before gives it, and in order. Both stay out of the name match: marie traces a show after the
-/// frame's later calls (`_ms_page`), the PC before them, and the shifted match moved every later anchor (window-fade-7:
-/// 6,010 spans to 13,165); the PC logs a 0 ms `<cg>`'s sweep before the calls of its frame that are timed after the
-/// tick, marie after them, and the match paired the PC's masked change after it with marie's 0 ms sweep
-/// (layer-camera-20: 92 and 131 spans in `r_6_6_i`'s 53,800-54,600 and 148,150-148,900).
 fn timed_anchors(
     pc: &[PcCall],
     marie: &[(String, i64, String)],
@@ -2399,15 +2126,10 @@ fn timed_anchors(
     out
 }
 
-/// For each PC frame inside marie's time range: its index, the marie time in us it aligns to, and the label of the anchor
-/// it aligns on. With anchors, a frame keeps the time since the latest anchor whose call came before it in the trace
-/// (the first anchor for frames before any), but stays before the next anchor's marie time: a PC stall between two
-/// calls must not set a frame from before a call against marie after it (ef-16: the PC took 1,660 ms between the two
-/// calls before effect2's second tag, marie 800 ms). Without anchors, both sides are anchored at their first drawn quad
-/// or at `offset` (us). PC frames in a row at one script time are a stall, not behaviour: only the last pairs. A stall
-/// clamped onto the next anchor is a load: the PC holds the old scene while script time waits, so none of it pairs
-/// (mask-fix-22: frames 659-665 clamp onto the window hide's 11,533.333 while the cg loads; 666 shows it at 11,539.333).
-/// Frames presented during a resource cache wait are load too ([`RESOURCE_WAIT`]) and none of them pairs.
+/// For each PC frame: its index, the marie time in us it aligns to, and its anchor's label.
+///
+/// A PC stall must not set a frame from before a call against marie after it, so a frame stays before the next
+/// anchor's marie time. Of a stall's frames only the last pairs, and none does when the stall is a load.
 fn aligned(
     pc: &[Frame],
     marie: &[Frame],
@@ -2498,28 +2220,22 @@ fn channels(a: u32, b: u32) -> String {
     )
 }
 
-/// A `movie:<file>@<frame>` name's file and frame.
 fn movie_frame(name: &str) -> Option<(&str, i64)> {
     let (file, frame) = name.strip_prefix("movie:")?.rsplit_once('@')?;
     Some((file, frame.parse().ok()?))
 }
 
-/// The part of a quad a finding is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Field {
     Dest,
     Fill,
     Edge,
-    /// A masked change's sweep byte ([`MaskSweep`]).
     Sweep,
     Other,
 }
 
-/// What differs between a PC quad and marie's, as findings with their texts (marie minus PC).
-/// The PC draws a screen (`INVDESTCOLOR`, `ONE`: `src * (1 - dst) + dst`) where marie writes `ONE`, `INVSRCCOLOR`
-/// (`src + dst * (1 - src)`): the same colour for the same premultiplied source. Every PC draw with that blend
-/// premultiplies its source in texture stage 1 (`BLENDCURRENTALPHA` against a black `TFACTOR`; logo-fix-24, 2,867 draws
-/// in two traces), so both compare as marie's form.
+/// The PC draws a screen blend as `INVDESTCOLOR`, `ONE` and marie as `ONE`, `INVSRCCOLOR`: the same colour for a
+/// premultiplied source.
 const fn canonical_blend(blend: [i64; 4]) -> [i64; 4] {
     match blend {
         [1, 10, 2, op] => [1, 2, 4, op],
@@ -2534,7 +2250,7 @@ fn compare(pc: &Quad, marie: &Quad) -> Vec<(Field, String)> {
             .zip(b)
             .all(|(a, b)| (a - b).abs() <= POSITION_TOLERANCE)
     };
-    // A fill shows only inside the screen: two fills over the whole screen are the same however far past it they reach.
+    // A fill shows only inside the screen.
     let shown = |dest: Option<[f64; 4]>| {
         dest.map(|dest| {
             if pc.kind == Kind::Fill {
@@ -2622,7 +2338,6 @@ fn compare(pc: &Quad, marie: &Quad) -> Vec<(Field, String)> {
     out
 }
 
-/// A masked change's sweep and mask file, marie's against the PC's.
 fn compare_masks(pc: Option<&MaskSweep>, marie: Option<&MaskSweep>) -> Vec<(Field, String)> {
     let mut out = Vec::new();
     match (pc, marie) {
@@ -2661,7 +2376,7 @@ fn compare_masks(pc: Option<&MaskSweep>, marie: Option<&MaskSweep>) -> Vec<(Fiel
     out
 }
 
-/// A quad's texture and box; a movie's frame number is dropped so one movie's frames read as one span.
+/// Drops a movie's frame number, so one movie's frames read as one span.
 fn describe(quad: &Quad) -> String {
     let texture = quad.texture.as_deref().map(|name| {
         movie_frame(name).map_or(name, |_| {
@@ -2676,8 +2391,6 @@ fn describe(quad: &Quad) -> String {
     }
 }
 
-/// The PC quad a marie quad pairs with: the same texture name when both have one, else the nearest box (sum of the
-/// four edges' distances), else the first left in draw order.
 fn nearest(candidates: &[(usize, &Quad)], quad: &Quad) -> Option<usize> {
     if let Some(name) = &quad.texture
         && let Some(at) = candidates
@@ -2699,14 +2412,11 @@ fn nearest(candidates: &[(usize, &Quad)], quad: &Quad) -> Option<usize> {
     closest.or_else(|| (!candidates.is_empty()).then_some(0))
 }
 
-/// A frame's pairing: a PC quad and marie's it pairs with, named by kind and the PC quad's index within that kind, or
-/// a finding about quads that do not pair.
 enum Paired<'a> {
     Quads(String, &'a Quad, &'a Quad),
     Unpaired(String),
 }
 
-/// Pairs a PC frame's quads with marie's record's, in finding order.
 fn pair_frame<'a>(pc: &'a Frame, marie: &'a Frame) -> Vec<Paired<'a>> {
     let mut out = Vec::new();
     let kinds = |frame: &Frame| -> Vec<Kind> { frame.quads.iter().map(|quad| quad.kind).collect() };
@@ -2763,7 +2473,6 @@ fn pair_frame<'a>(pc: &'a Frame, marie: &'a Frame) -> Vec<Paired<'a>> {
     out
 }
 
-/// Per-frame finding texts, each keyed by the quad it is about (kind and index within its kind).
 #[cfg(test)]
 fn diff_frame(pc: &Frame, marie: &Frame) -> Vec<String> {
     pair_frame(pc, marie)
@@ -2778,16 +2487,12 @@ fn diff_frame(pc: &Frame, marie: &Frame) -> Vec<String> {
         .collect()
 }
 
-/// Marie's record shown at `us`.
 fn record_at(marie: &[Frame], us: i64) -> Option<&Frame> {
     let at = marie.partition_point(|frame| frame.us <= us);
     at.checked_sub(1).and_then(|at| marie.get(at))
 }
 
-/// The marie time the PC frame at `index`, aligned to `us`, shows its scene pictures at: `us` plus its picture shift
-/// ([`Frame::picture_shift`]), before the next anchor's marie time, as [`aligned`] keeps frames: the next call starts
-/// the scene on the page's clock (window-fade-17: after a `_ms_out` that held a 509 ms wait, frames at 11,038-11,141 ms
-/// took marie's records past the `<cg>` tag at 11,533 ms, its transition over the PC's still scene).
+/// Stays before the next anchor's marie time, since the next call starts the scene on the page's clock.
 fn picture_us(pc: &[Frame], anchors: &[Anchor], index: usize, us: i64) -> Option<i64> {
     let shifted = us + pc[index].picture_shift?;
     let next = anchors.partition_point(|anchor| anchor.pc_frame <= index);
@@ -2798,7 +2503,6 @@ fn picture_us(pc: &[Frame], anchors: &[Anchor], index: usize, us: i64) -> Option
     Some(before_next)
 }
 
-/// Marie's quads in `record` by the name of the PC quad in `pc` each pairs with ([`pair_frame`]).
 fn named(pc: &Frame, record: Option<Frame>) -> BTreeMap<String, Quad> {
     record.map_or_else(BTreeMap::new, |record| {
         pair_frame(pc, &record)
@@ -2811,17 +2515,14 @@ fn named(pc: &Frame, record: Option<Frame>) -> BTreeMap<String, Quad> {
     })
 }
 
-/// One tick of the PC's clock, in us: it reads whole ms.
+/// One tick of the PC's clock, in us.
 const CLOCK_TICK: i64 = 1000;
 
-/// Marie's time for the effect clock of the PC frame `frame`, aligned to `us` ([`Frame::effect_us`]).
 fn effect_us(frame: &Frame, us: i64) -> Option<i64> {
     Some(us - (frame.us - frame.effect_us?))
 }
 
-/// Marie's record the PC frame `pc` aligned to `us` is compared with: the record shown at `us`, its scene quads taken
-/// from the record at `picture_us` ([`picture_us`]) and its transitions from the record at its effect clock's time
-/// ([`effect_us`]). With `exact` only records written at exactly those times count.
+/// With `exact` only records written at exactly those times count.
 fn shown(
     marie: &[Frame],
     pc: &Frame,
@@ -2849,7 +2550,6 @@ fn shown(
     })
 }
 
-/// A field's values to weigh against a clock tick: a dest's four edges, a colour's four channels.
 fn values(field: Field, quad: &Quad) -> Option<Vec<f64>> {
     let channels = |colour: u32| {
         [24, 16, 8, 0]
@@ -2869,9 +2569,7 @@ fn values(field: Field, quad: &Quad) -> Option<Vec<f64>> {
     }
 }
 
-/// Where the PC's value of a field sits within marie's one clock tick before and after the frame: `Some(lead)` when
-/// every value lies between the two, both included, `lead` +1 where the PC is on the after side of marie's value at
-/// the frame, -1 on the before side.
+/// The lead is +1 where the PC is on the after side of marie's value, -1 on the before side.
 fn within_a_tick(field: Field, pc: &Quad, quads: [&Quad; 3]) -> Option<i8> {
     let slack = if field == Field::Dest {
         POSITION_TOLERANCE
@@ -2892,11 +2590,7 @@ fn within_a_tick(field: Field, pc: &Quad, quads: [&Quad; 3]) -> Option<i8> {
     Some(if toward_after > 0.0 { 1 } else { -1 })
 }
 
-/// The PC reads its camera's clock once a frame, between its previous `Present` and its tween pass, not at the pass
-/// the frame is timed by (layer-camera-9: 0-5 ms behind the pass on all 161 frames of `r_6_6_i`'s turn, zoom and turn
-/// agreeing to 0.00 ms). The time in the frame's [`Frame::camera_window`], on whole ms before `us`, at which marie's
-/// record puts every camera-drawn quad of the frame (marie's [`scene_clocked`] quads) where the PC drew it; `None`
-/// when no one time does, or marie has no record at those times (`--times` names them).
+/// One time must put every camera-drawn quad where the PC drew it.
 fn camera_time(pc: &Frame, marie: &[Frame], us: i64, picture_us: Option<i64>) -> Option<i64> {
     let window = pc.camera_window?;
     (1..=window / CLOCK_TICK)
@@ -2917,8 +2611,6 @@ fn camera_time(pc: &Frame, marie: &[Frame], us: i64, picture_us: Option<i64>) ->
         })
 }
 
-/// What a finding reads as: an ordinary difference, a value within the PC clock's tick ([`within_a_tick`]), or a
-/// camera-drawn quad the PC drew at one time in its camera's window ([`camera_time`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Class {
     Ordinary,
@@ -2936,7 +2628,6 @@ impl Class {
     }
 }
 
-/// A finding on one compared frame.
 struct Finding {
     position: usize,
     us: i64,
@@ -2944,17 +2635,12 @@ struct Finding {
     class: Class,
 }
 
-/// A frame of a quad's field while marie's value moves: the PC's value is the same, a finding within the PC clock's
-/// tick with its lead, or another finding.
 enum Step {
     Same,
     Within(usize, i8),
     Other,
 }
 
-/// A quad's field over consecutive compared frames: the last frame seen, marie's value there, and the steps of the
-/// tween it is in. A frame is in a tween while marie's value moves: since the frame before, or within its own clock
-/// tick, as every finding within the tick does.
 struct Tween {
     last: usize,
     values: Option<Vec<f64>>,
@@ -2962,8 +2648,6 @@ struct Tween {
 }
 
 impl Tween {
-    /// Adds the frame at `position` to the tween when marie's value moves on from the tween's last frame, else
-    /// settles the tween and starts the next one.
     fn track(
         &mut self,
         position: usize,
@@ -2985,8 +2669,7 @@ impl Tween {
     }
 }
 
-/// A tween whose every frame is a finding within the clock tick, all with one lead, is not the PC's clock reading
-/// 1 ms off: its findings are ordinary.
+/// A tween whose every frame leads one way is a steady lead, not the clock's rounding.
 fn settle(steps: &[Step], findings: &mut [Finding]) {
     let leads: Vec<(usize, i8)> = steps
         .iter()
@@ -3005,9 +2688,6 @@ fn settle(steps: &[Step], findings: &mut [Finding]) {
     }
 }
 
-/// The findings of every compared pair, in order, each weighed against marie's records one clock tick before and
-/// after ([`within_a_tick`], [`settle`]); with the time gaps to marie's records, the quad counts and how many frames
-/// differ.
 struct Compared {
     findings: Vec<Finding>,
     gaps: Vec<i64>,
@@ -3123,8 +2803,7 @@ fn findings(
     out
 }
 
-/// Whether a quad runs on the scene's picture clock: a picture or movie of the scene's (`data/picture`), or a
-/// transition. The message window's art (`data/screen`) and the glyphs run on the page's.
+/// The message window's art (`data/screen`) and the glyphs run on the page's clock.
 fn scene_clocked(quad: &Quad) -> bool {
     match quad.kind {
         Kind::Transition | Kind::Crossfade => true,
@@ -3136,12 +2815,8 @@ fn scene_clocked(quad: &Quad) -> bool {
     }
 }
 
-/// The directory of the scene's pictures and movies in marie's texture names.
 const SCENE_DIR: &str = ":data/picture/";
 
-/// `page`, the record at the frame's anchored time, with its quads on another clock (`clocked`) taken from `pictures`,
-/// the record at that clock's time (the PC's picture clock, [`Frame::picture_shift`], or its effect clock,
-/// [`Frame::effect_us`]), in their places.
 fn on_picture_clock(page: &Frame, pictures: &Frame, clocked: fn(&Quad) -> bool) -> Frame {
     let mut scene = pictures.quads.iter().filter(|quad| clocked(quad));
     let mut quads: Vec<Quad> = page
@@ -3185,11 +2860,9 @@ struct Span {
     first_us: i64,
     last_us: i64,
     frames: usize,
-    /// The position in the compared pairs of the span's last frame.
     last: usize,
 }
 
-/// The PC's frames, marie's records, and the anchors between them (none without marie's `trace.jsonl`).
 #[derive(Default)]
 struct Loaded {
     pc: Vec<Frame>,
@@ -3318,7 +2991,6 @@ fn run(
     }
 }
 
-/// Lists the difference spans by first time, every one with `all`, else the first [`SHOWN`]; returns how many there are.
 fn write_spans(
     report: &mut String,
     heading: &str,
@@ -3412,9 +3084,7 @@ pub fn main(args: &[String]) -> Result<(), String> {
     }
 }
 
-/// Prints the marie times the PC frames align to, as one `--at-ms` list in ms with their fractions, each after `@`
-/// with the times of the PC's two tween passes before it, kept at the PC's own gaps: the message window's elements
-/// land two passes late.
+/// The message window's elements land two passes late, so each time comes with those of the two passes before it.
 fn times(
     pc_path: &Path,
     marie_path: &Path,
@@ -3451,9 +3121,7 @@ fn times(
     Ok(())
 }
 
-/// Whether a quad that may be camera-drawn sits elsewhere in `frame` than in `previous`, the PC frame before: only
-/// then can the time the PC read its camera at ([`camera_time`]) show. The PC's pictures carry no stable name, so
-/// every picture, movie and transition counts.
+/// The PC's pictures carry no stable name, so every picture, movie and transition counts.
 fn scene_moves(previous: &Frame, frame: &Frame) -> bool {
     let places = |frame: &Frame| -> Vec<Option<Vec<f64>>> {
         frame
@@ -3471,15 +3139,8 @@ fn scene_moves(previous: &Frame, frame: &Frame) -> bool {
     places(previous) != places(frame)
 }
 
-/// Each aligned time once, ascending, as `ms@prev@prevprev` with the PC's two frames before it, fewer where the PC
-/// has fewer, then `@reveal`, the frame's reveal clock, when it has both and the trace logs the clock. A frame whose
-/// pictures run ahead after a resource cache wait names its picture clock's time ([`picture_us`]) too, and a frame
-/// that ticks a scene change its effect clock's time ([`effect_us`]), in `picture_times`, alone: only its scene quads
-/// are compared, and a frame's own time wins where the two meet. Each time is named again one PC clock tick before and
-/// after, its passes moved with it ([`within_a_tick`]); a frame's own time wins where a tick's lands on it. A picture time only needs marie's scene at that time, which no pass or reveal
-/// moves, so a frame's tick wins where it lands on one (window-fade-20: glyphs 56 at 49,424.333 and 25 at 58,107.333
-/// were weighed against a bare picture time's record 1 ms before, its page revealed at another time). The whole ms
-/// in a moving frame's camera window, `camera_times` ([`camera_time`]), are named bare and give way to every other time.
+/// `ms@prev@prevprev@reveal`, ascending. Where two times meet, a frame's own wins, then a tick's, then a picture's,
+/// then a camera's.
 fn paired_times(
     pc: &[Frame],
     aligned: &[(usize, i64, String)],
@@ -3536,7 +3197,6 @@ mod tests {
         path
     }
 
-    /// A PC picture fading in under a glyph, against marie's same frame with the glyph 28 px lower and a lighter fill.
     #[test]
     fn pairs_by_kind_and_folds_glyph_edges() {
         let pc = write(
@@ -3576,8 +3236,6 @@ mod tests {
         assert_eq!(pairs, [(1, 0, String::new())]);
     }
 
-    /// A glyph 2 px wide (pages-7: `r_1_1_d` message 604) has the next glyph's first edge copy within the spread of
-    /// its fill: the fill, red after black copies, still ends its glyph, so both glyphs are counted.
     #[test]
     fn a_thin_glyphs_fill_ends_it_though_the_next_copy_is_near() {
         let quad = |order: usize, x: f64, fill: &str| {
@@ -3603,9 +3261,6 @@ mod tests {
         );
     }
 
-    /// A letter drawn twice in a row ("ee") is two glyphs on one texture: marie's fill of the first is followed by the
-    /// second's edge copies, 13 px on, and is a glyph of its own (window-fade-13: 87 lines "only on the PC" were the
-    /// second letter folded away). With the second letter really missing, the PC's is still reported.
     #[test]
     fn a_doubled_letter_is_two_glyphs() {
         let pc = write(
@@ -3655,8 +3310,6 @@ mod tests {
         );
     }
 
-    /// The PC logs a glyph's rect before `0x513c20` moves the fill one pixel right and down; marie logs the moved
-    /// fill. The same glyph placed the same way is no difference (diff-triage: +1 px on every glyph was this).
     #[test]
     fn glyph_rect_compares_with_the_fill_moved_back() {
         let pc = write(
@@ -3686,8 +3339,6 @@ mod tests {
         );
     }
 
-    /// A backlog entry's glyph: the PC logs its rect in the entry window's units, and the draw's transform (world
-    /// 0.8 and the entry's place, 1024x576 logical) puts it on screen (backlog-12, run4 f3112 xform 8650).
     #[test]
     fn glyph_rect_goes_through_its_window_transform() {
         let pc = write(
@@ -3718,9 +3369,6 @@ mod tests {
         );
     }
 
-    /// An italic glyph: the PC shears its world matrix about the glyph's bottom (`0x513c87`), so its rect's four
-    /// corners are projected one by one and compared with marie's leaned corners. An upright glyph of marie's is a
-    /// difference.
     #[test]
     fn a_sheared_glyph_compares_by_its_corners() {
         let pc = write(
@@ -3763,8 +3411,6 @@ mod tests {
         assert_eq!(diff_frame(&pc_frames[1], &upright[0]).len(), 1);
     }
 
-    /// A picture under a later opaque full-screen fill cannot show: marie drawing it where the PC does not is no
-    /// difference. A fill at partial alpha, or one that leaves an edge of the picture out, hides nothing.
     #[test]
     fn quads_a_later_opaque_quad_covers_are_not_differences() {
         let pc = write(
@@ -3806,7 +3452,6 @@ mod tests {
         assert!(findings(&marie("marie-short.jsonl", "0xff000000", 1000)).contains(&only_in_marie));
     }
 
-    /// A frame of the PC's movie, with its frame clear and a capture clear, against marie's same movie one frame on.
     #[test]
     fn movie_frames_and_clears() {
         let pc = write(
@@ -3841,9 +3486,6 @@ mod tests {
         );
     }
 
-    /// A `<cg>` with no mask (`r_6_6_i` at 111,633 ms): `EFFECT_overlap`'s create clears its capture and paints the old
-    /// screen into it, then the frame draws the new scene and the capture over it through the sprite path. The capture's
-    /// draws are left out, and the capture's quad is a transition, as marie's `capture:0`.
     #[test]
     fn an_unmasked_change_pairs_its_capture_with_marie_s_transition() {
         let pc = write(
@@ -3876,9 +3518,6 @@ mod tests {
         );
     }
 
-    /// A masked change (`r_6_6_i` at 102,200 ms, PC frame 5673): the PC's two `EFFECT_overlap` draws add their
-    /// `TFACTOR` byte in texture stage 1 over the mask in stage 0; marie's draws name the sweep in their program, and the
-    /// mask its capture pass drew on an earlier frame. Both compare: sweep and mask file.
     #[test]
     fn a_masked_change_compares_its_sweep_and_mask() {
         let pc = write(
@@ -3930,9 +3569,6 @@ mod tests {
         );
     }
 
-    /// `r_6_6_i`'s change at 126,066 ms (frame 3782) under times that start at 126,302: marie's list holds no capture
-    /// of that change, only the one an earlier change took (54,250 ms, `rotate2`). The draw's mask is unknown, not the
-    /// earlier change's.
     #[test]
     fn a_change_whose_capture_is_not_recorded_has_an_unknown_mask() {
         let marie = write(
@@ -3976,10 +3612,6 @@ mod tests {
         );
     }
 
-    /// A logo at window alpha 0.01 under the PC's later clock, anchored on the script calls both runs made: the
-    /// picture's colour comes from its window, and the frames after the dialog's `setFocus`, `showLogo` and
-    /// `_ms_clear` keep their distance from those calls, from the exact time of the call's frame (frame 226's
-    /// 7,533.333 ms, not the trace's whole 7533). The close's `setFocus NULL` is no anchor.
     #[test]
     fn a_transition_compares_at_its_frame_s_effect_clock() {
         let pc = write(
@@ -4084,10 +3716,6 @@ mod tests {
         assert_eq!(ms_text(-40_000), "-40");
     }
 
-    /// A picture's difference names marie's texture, its DZI tiles merged to the file and level: an index alone does
-    /// not say which picture differs.
-    /// PC frames in a row at one script time are a stall: the PC's clock runs on while the script waits (frames 1 and 2
-    /// both clamp just before `_ms_clear`'s marie time). A stall clamped onto an anchor is a load: none of it pairs.
     #[test]
     fn stalls_clamped_onto_an_anchor_do_not_pair() {
         let pc = write(
@@ -4129,9 +3757,6 @@ mod tests {
         );
     }
 
-    /// Frames the PC presents while `_ms_message` waits for its text textures are load: marie runs `_ms_message` and
-    /// `_ms_out` at one time, and the waiting frames, set after `_ms_message`, would lie over marie's window fading in.
-    /// A wait the PC does not log as a resource wait is behaviour: marie missing it still pairs those frames.
     #[test]
     fn frames_during_a_resource_wait_do_not_pair() {
         let pc_lines = |wait: &'static str| {
@@ -4198,10 +3823,6 @@ mod tests {
         );
     }
 
-    /// window-fade-15: the PC presents frames 1630-1633 inside `<layer ... src='cut01'>` while it decodes cut01, before
-    /// cut01's `dl_picture`; those are load and never pair. Frames after the picture's load inside the tag pair, and
-    /// so do a `<layer>` whose native builds a tween before its picture and a `<cg>` whose native fades and sweeps
-    /// (window-fade-16), so a difference there is still reported.
     #[test]
     fn frames_inside_a_tag_before_its_picture_loads_do_not_pair() {
         let marie = write(
@@ -4292,8 +3913,6 @@ mod tests {
         );
     }
 
-    /// layer-camera-17: a `<cg>`'s PC frames from its apply to its first mask tick are load (the new picture's tiles
-    /// decode), but for those after its window hide's tween build, and never pair.
     #[test]
     fn a_cg_s_frames_before_its_first_tick_are_load_but_its_hide() {
         let marie = write(
@@ -4358,10 +3977,6 @@ mod tests {
         );
     }
 
-    /// window-fade-16: `_ms_message` waits 48 ms for its page's text (`ResourceCache_wait`) while the PC presents
-    /// frames and cut01's slide runs on; `_ms_out` then anchors the page. The PC's picture compares with marie's record
-    /// 48 ms on, its glyph with the record at the anchor. Without the logged wait, a picture 48 ms behind is reported;
-    /// with it, a picture 20 ms off the shifted record is reported too.
     #[test]
     fn pictures_keep_their_clock_across_a_resource_wait() {
         let pc_lines = |wait: &'static str| {
@@ -4534,9 +4149,6 @@ mod tests {
         );
     }
 
-    /// The `<ef>` tag is an anchor of its own: the PC's frames after `<ef src='effect2'>` (logged twice, `native` and
-    /// `log`) keep their distance from marie's `ef` tag frame, not from the script call before it. A tag of another
-    /// effect does not pair with it.
     #[test]
     fn ef_tags_are_anchors() {
         let pc = write(
@@ -4586,9 +4198,6 @@ mod tests {
         );
     }
 
-    /// A `<layer>` tag anchors its tween at its own time on each side: the PC holds the script 150 ms on the first tag
-    /// while it decodes the picture, marie runs both in one frame, and the frames after the second keep their time
-    /// since it. The PC's `<layer>` a `<char>` makes pairs with nothing.
     #[test]
     fn layer_tags_anchor_their_tweens() {
         let pc = write(
@@ -4652,8 +4261,6 @@ mod tests {
         );
     }
 
-    /// A `<layer>` tween starts at the `now` of the frame presented before its tag, not at that frame's `clock`: behind
-    /// a picture load the frame latches `now` 17 ms after `clock`. A `<layer>` tag with no `time` keeps the `clock`.
     #[test]
     fn layer_tweens_start_at_the_last_frames_now() {
         let pc = write(
@@ -4681,8 +4288,6 @@ mod tests {
         );
     }
 
-    /// Two DZI files drawn as tiles: one tiles its rect edge to edge and is compared as the PC's single quad; the
-    /// other leaves a gap, so it stays per tile and is reported.
     #[test]
     fn seamless_dzi_tiles_merge_into_one_quad() {
         let tile = |name: &str, dest: &str| {
@@ -4731,9 +4336,6 @@ mod tests {
         );
     }
 
-    /// marie's tiles of a picture turned 30 degrees, its bottom 100 texel rows transparent (no tile): they join into the
-    /// whole picture's corners and pair with the PC's one turned quad; a PC corner 1 px off is a corners finding, and a
-    /// tile off the picture's map does not merge.
     #[test]
     fn turned_tiles_join_into_the_whole_picture_and_compare_by_corners() {
         let (sin, cos) = 30f64.to_radians().sin_cos();
@@ -4818,8 +4420,6 @@ mod tests {
         );
     }
 
-    /// An upright picture whose bottom rows are fully transparent, so marie draws no tile there: the joined quad still
-    /// reaches the picture's full height, as the PC's does.
     #[test]
     fn tiles_join_to_the_pictures_full_size() {
         let marie = write(
@@ -4835,9 +4435,6 @@ mod tests {
         assert_eq!(quad.dest, Some([0.0, 0.0, 204.800_781_25, 358.398_437_5]));
     }
 
-    /// A 2x2-cell picture whose bottom-right cell is empty in the source: marie drawing the other three cells matches the
-    /// PC's one quad; marie leaving out the bottom-left cell too, which is not empty, is a finding though the joined
-    /// quad still spans the whole picture. Moved down so that cell lies below the display, marie culls it: no finding.
     #[test]
     fn a_missing_cell_that_is_not_empty_is_a_finding() {
         let tile_at = |column: u32, row: u32, down: u32| {
@@ -4887,8 +4484,6 @@ mod tests {
         assert_eq!(marie[2].missing, []);
     }
 
-    /// A character's base and expression tiles with its transparent cells missing, then one file's two pictures
-    /// drawn back to back: each merges into its picture's quad. An expression tile shifted 3 px off the grid does not.
     #[test]
     fn dzi_pictures_with_missing_cells_merge_and_a_shifted_tile_does_not() {
         let tile = |name: &str, dest: [f64; 4]| {
@@ -4967,8 +4562,6 @@ mod tests {
         assert_eq!(shifted.quads.len(), 8 + 2);
     }
 
-    /// The PC's logo call starts its tweens, and its tween pass runs a few ms before each `Present`: the call is
-    /// anchored at the tweens' base, and each frame at its pass's update time.
     #[test]
     fn pc_frames_take_their_tween_update_time() {
         let pc = write(
@@ -5008,8 +4601,6 @@ mod tests {
         );
     }
 
-    /// A sweep that started before a call timed earlier in its frame goes before that call; a later call of the frame
-    /// stays after it, and one sweep's ticks add it once.
     #[test]
     fn a_sweep_start_goes_before_its_frames_later_calls() {
         let pc = write(
@@ -5033,9 +4624,6 @@ mod tests {
         assert_eq!(names, [(SWEEP, 1), ("_hide", 1), ("_cg", 1)]);
     }
 
-    /// cut01's fade after the PC's tween passes stop logging (window-fade-17, frame 1695: `clock` 127291333, Present
-    /// 127291353, alpha fits the clock plus the pass lag): a frame with no tween pass is at its clock plus the lag
-    /// (3 ms, from frame 1), not its Present ms.
     #[test]
     fn frames_without_a_tween_pass_take_their_clock() {
         let pc = write(
@@ -5051,9 +4639,6 @@ mod tests {
         assert_eq!(times, [1_003_000, 1_023_000]);
     }
 
-    /// effect2's two tags (ef-12 run 1): the first builds on an idle tweener, which takes the build's ms as its base;
-    /// the second builds while the tweener runs, after a stalled frame, so its tweens start at the last pass, 75 ms
-    /// before the tag.
     #[test]
     fn calls_that_build_tweens_take_the_tweeners_time() {
         let pc = write(
@@ -5080,11 +4665,6 @@ mod tests {
         assert_eq!(calls, [call(119_824_329_000, 0), call(119_829_098_000, 2)]);
     }
 
-    /// A `_ms_out` after a frame, before a frame stalled 100 ms (window-fade-10, frames 2132-2134): the PC starts the
-    /// segment at the clock the last frame latched, so the call is at that frame's clock plus the pass lag (3 ms, from
-    /// frame 1). Each frame's reveal time is its `now` on the median origin around it, the lag added: frame 3's `now`
-    /// latched 2 ms off its clock, and `--times` names it as the fourth value. Frames 2 and 3 have no tween pass, so
-    /// each is at its clock plus the lag.
     #[test]
     fn calls_after_a_present_take_the_last_frames_clock() {
         let pc = write(
@@ -5133,9 +4713,6 @@ mod tests {
         );
     }
 
-    /// The prologue's cut01 page (mask-fix-6 run 2, frames 3409-3410): `_ms_out` runs after frame 3409's pass, whose
-    /// update is 120057432, and before the next pass at 120057454. The script ran on the last pass's clock, as cut01's
-    /// fade shows, so the call is at 120057432.
     #[test]
     fn calls_before_a_tween_pass_take_the_last_pass_time() {
         let pc = write(
@@ -5159,11 +4736,6 @@ mod tests {
         );
     }
 
-    /// The page at 47.32 s (window-fade-11 run 1, frames 1541-1577): the window's show fade ends at 127289484 + 301,
-    /// frame 1576's pass is the first past it, and the segment starts at that frame's `now`, 66697, 7 ms after the fade
-    /// ends. Frame 1577's reveal is 11 ms after the fade's end, where marie starts the segment, not 11 ms after the
-    /// frame's clock. Frame 1576 latched the segment's start and draws none of its glyphs: its reveal is the fade's end,
-    /// not its clock's 47,310 where marie is 10 ms into the segment (window-fade-17 run d: glyph 34 at a 0x32).
     #[test]
     fn a_segment_after_a_window_show_reveals_from_the_fades_end() {
         let pc = write(
@@ -5186,11 +4758,6 @@ mod tests {
         assert_eq!(reveals[2..], [Some(127_289_785_000), Some(127_289_796_000)]);
     }
 
-    /// A window show's fade end starts only the segment after it (page-reveal-3, choice-4 run 1 frames 4062-4064,
-    /// clock scale 4): page 531 latched its start on frame 4063, whose pass was past a show fade that ended 307 s
-    /// before, and frame 4062 had no pass, so the stale end started the segment there; marie's records drew none of
-    /// pages 527 and 531 (`r_1_1_b`: 364 glyph lines only on the PC). The segment starts at its `_ms_out`, and a marie
-    /// page a glyph behind there is still reported.
     #[test]
     fn a_window_shows_fade_end_starts_only_the_next_segment() {
         let pc = write(
@@ -5233,10 +4800,6 @@ mod tests {
         assert_eq!(ordinary.len(), 1, "{ordinary:?}");
     }
 
-    /// The page at 57.33 s (window-fade-20, window-fade-11 run 1 frames 2055-2059): frame 2057 is inside the window
-    /// show fade (pass `now` 299 of 300) and draws no glyph, its `now` 79932 7 ms before the segment's start 79939,
-    /// which frame 2058 latches. Its reveal is the fade's end less those 7 ms, before marie's page starts, not the
-    /// median origin's 1 ms into the page. A glyph marie draws there is still reported.
     #[test]
     fn frames_in_a_window_show_reveal_before_the_segment() {
         let pc = write(
@@ -5272,10 +4835,6 @@ mod tests {
         assert_eq!(ordinary.len(), 1, "{ordinary:?}");
     }
 
-    /// The page at 52.4 s (window-fade-11 run 1, frames 1796-1798): frame 1797 stalls on the page's glyph uploads and
-    /// latches `now` 8 ms off its `clock` (`clock - now` 127223087 against 127223095 around it). `_ms_out` runs after
-    /// its Present, timed at its clock, and the segment starts at its `now`, so frame 1798's reveal is that call plus
-    /// `now - start`, 74 ms, not frame 1798's `now` on the median origin (127296611).
     #[test]
     fn a_segment_reveals_from_its_call_plus_the_pcs_elapsed_now() {
         let pc = write(
@@ -5298,12 +4857,6 @@ mod tests {
         assert_eq!(frames[2].reveal_us, Some(127_296_605_000));
     }
 
-    /// A page with a speaker (page-reveal, choice-4 run 1 frames 3993-3996, clock scale 4): frame 3994 latches `now`
-    /// 736556, the segment's start; `_ms_message` and `_ms_out` run after its Present, and the name plate's fade
-    /// builds a fresh tweener at 3329577, 36 ms after that frame's clock, which times both calls there. Frame 3995's
-    /// reveal is that call plus `now - start`, 36 ms, where marie, anchored on the call, is 36 ms into her page; on
-    /// frame 3994's clock it was 33 ms early, and marie read a glyph behind (`r_1_1_b`: 416 glyph lines). A marie page
-    /// truly a glyph behind at that reveal is still reported.
     #[test]
     fn a_segment_whose_call_a_tween_build_times_reveals_from_that_call() {
         let pc = write(
@@ -5344,9 +4897,6 @@ mod tests {
         assert_eq!(ordinary.len(), 1, "{ordinary:?}");
     }
 
-    /// As the page at 47.63 s (window-fade-11 run 1, frames 1637-1638) has it: `_ms_out` runs after frame 3's Present,
-    /// before frame 4's pass on the same tweener, so it is timed at frame 3's pass, 1 ms after its clock where the
-    /// run's pass lag is 3 ms. Frame 4's reveal is that pass plus `now - start`, 10 ms.
     #[test]
     fn a_segment_after_a_tween_pass_reveals_from_that_pass() {
         let pc = write(
@@ -5369,10 +4919,6 @@ mod tests {
         assert_eq!(frames[3].reveal_us, Some(1_031_000));
     }
 
-    /// `250_a` at its first tag (ef-4 run 1, frame 500): the picture's raw 1600x2400 vertices go through its window's
-    /// world matrix (page -400,-1500), the page view and the projection to page x1.6, y x1.6-120 in 1280x720, as
-    /// tall-pc-2 placed it by hand. Its colour is stage 0's texture times TFACTOR; a fill's is its black diffuse times
-    /// TFACTOR. An `EFFECT_ef` draw is an effect pass.
     #[test]
     fn xyz_draws_project_through_their_transforms() {
         let pc = write(
@@ -5414,7 +4960,6 @@ mod tests {
         );
     }
 
-    /// marie's `<ef>` pass samples capture slot 1: it pairs with the PC's `EFFECT_ef` draw; slot 0 stays a transition.
     #[test]
     fn effect_passes_pair_with_capture_slot_one() {
         let pc = write(
@@ -5444,8 +4989,6 @@ mod tests {
         assert_eq!(marie_kind("capture:0"), Kind::Transition);
     }
 
-    /// One PC frame of a character's change: old drawn onto the screen, new into `OL3D_0$`, the slot's quad at p 0x7a;
-    /// `old` None leaves the old out (a leave of `new` None, an entrance of `old` None).
     fn pc_crossfade(name: &str, old: bool, new: bool) -> Frame {
         let mut lines = vec![
             r#"{"ev":"dl_picture","frame":0,"tex":"0x1","name":"data\\picture\\chara\\a.dzi"}"#,
@@ -5466,8 +5009,6 @@ mod tests {
         frames.remove(0)
     }
 
-    /// Marie's frame of the change: slot 2 filled with `old` then `new` (each `None` to leave it out), slot 2's quad
-    /// over the display at `area`.
     fn marie_crossfade_frame(
         name: &str,
         old: Option<&str>,
@@ -5493,8 +5034,6 @@ mod tests {
             .remove(0)
     }
 
-    /// The PC's `OL3D` change reads as one crossfade of its old and new pictures at p over its area, as marie's slot 2
-    /// does; a wrong p, a missing old picture and a wrong place are each reported.
     #[test]
     fn crossfades_compare_p_pictures_and_area() {
         let pc = pc_crossfade("pc-crossfade.jsonl", true, true);
@@ -5543,8 +5082,6 @@ mod tests {
         assert_eq!(old_only.quads[0].kind, Kind::Picture);
     }
 
-    /// A change with one side is that picture at its weight on both sides: the PC's leave shows the old at 1 - p, its
-    /// entrance the new at p.
     #[test]
     fn a_one_sided_crossfade_is_its_picture_at_its_weight() {
         let leave = pc_crossfade("pc-leave.jsonl", true, false);
@@ -5562,7 +5099,6 @@ mod tests {
         assert_eq!(diff_frame(&leave, &marie), Vec::<String>::new());
     }
 
-    /// A dest edge the PC projects to -0 is marie's 0: no finding.
     #[test]
     fn negative_zero_is_zero() {
         let quad = |top: f64| Quad {
@@ -5585,8 +5121,6 @@ mod tests {
         assert_eq!(compare(&quad(-0.5), &quad(0.0)).len(), 1);
     }
 
-    /// ef-15's effect edge: marie's -8.906006 against the PC's -8.90625, snapped to 1/256 px, is the same edge; an edge
-    /// more than one step off is a finding.
     #[test]
     fn edges_within_one_subpixel_step_are_equal() {
         let quad = |left: f64| Quad {
@@ -5614,7 +5148,6 @@ mod tests {
         assert_eq!(compare(&pc, &quad(-8.906_25 + 2.0 / 256.0)).len(), 1);
     }
 
-    /// A whole-screen fill the PC projects past the screen's edges is marie's fill over the screen.
     #[test]
     fn fills_compare_inside_the_screen() {
         let quad = |dest: [f64; 4]| Quad {
@@ -5638,9 +5171,6 @@ mod tests {
         assert_eq!(compare(&pc, &quad([0.0, 10.0, 1280.0, 720.0])).len(), 1);
     }
 
-    /// A masked change whose sweep starts after a window hide: the PC's frames in the sweep keep their time since its
-    /// `mask_tick` start, not since the `<cg>`'s call, so each pairs with marie's frame at the same progress however
-    /// long the hide took on either side (mask-fix-11: the first story mask's sweep starts at clock 122,457,177).
     #[test]
     fn mask_frames_align_on_the_sweep_start() {
         let pc = write(
@@ -5685,9 +5215,6 @@ mod tests {
         );
     }
 
-    /// marie's VM runs on past `<msgframe visibility=false>` in the hide's frame; the calls after the tag take effect,
-    /// and anchor, where the hide's fade ends, as the PC's script resumes there. A call before the tag and one in a later
-    /// frame keep their times.
     #[test]
     fn calls_held_through_a_window_hide_anchor_where_they_apply() {
         let marie = write(
@@ -5719,9 +5246,6 @@ mod tests {
         );
     }
 
-    /// A 0 ms `<cg>` and the masked one after it (layer-camera-20, `r_6_6_i` at 53,900): the PC logs the first's sweep
-    /// before its frame's `_ms_clear`, timed at the pass after the tick, and marie after it. Each PC sweep pairs with
-    /// marie's in order, the masked change's with marie's masked one.
     #[test]
     fn two_sweeps_in_a_row_pair_in_order() {
         let pc = write(
@@ -5768,9 +5292,6 @@ mod tests {
         assert_eq!(sweeps, [(1_020_000, 33_333), (1_367_000, 383_333)]);
     }
 
-    /// A window hide the PC builds after loading the next pictures (window-fade-6: 118 ms after the anchor before it,
-    /// a picture's tiles under Wine): its frames keep their time since the hide's `tween_build`, and the load's frames
-    /// clamp onto marie's hide start, which marie's call before shares: a load stall, so none of them pairs.
     #[test]
     fn window_fades_align_on_the_windows_tween_build() {
         let pc = write(
@@ -5814,8 +5335,6 @@ mod tests {
         );
     }
 
-    /// A call marie delays to its next frame (logo-fix-14: `showLogo` on the PC step at 1,016.7 ms, drawn on frame 31)
-    /// carries that step as `start_us`, and anchors there, not at its frame.
     #[test]
     fn call_anchors_on_its_step() {
         let marie = write(
@@ -5835,9 +5354,6 @@ mod tests {
         );
     }
 
-    /// effect2's second tag (ef-12 run 1): the PC frame drawn at the pass the tag's tweens start from came before the
-    /// tag, so it keeps its distance from the call before; stalled PC frames still before the tag clamp just before
-    /// marie's tag frame, a load stall, so none of them pairs.
     #[test]
     fn frames_align_on_the_calls_before_them_in_the_trace() {
         let frame = |us| Frame {
@@ -5870,9 +5386,6 @@ mod tests {
         assert_eq!(times, [5_000_000, 5_883_000]);
     }
 
-    /// The PC calls `_ms_pause` and `_ms_page` after the segment's reveal and marie in its `_ms_out` frame: the PC's
-    /// frames after them keep their distance from `_ms_out` (text-offset, window-fade-8: re-anchoring on them set the
-    /// PC's shown page against marie's fade).
     #[test]
     fn ms_pause_and_ms_page_anchor_nothing() {
         let call = |name: &str, us, frame| PcCall {
@@ -5908,8 +5421,6 @@ mod tests {
         );
     }
 
-    /// A marie trace from a save against a PC run from a label (ef-19's late diff), or from another label, is refused
-    /// with both start points named; `--partial` compares it anyway, and runs from one label anchor as before.
     #[test]
     fn runs_from_different_start_points_are_refused() {
         let pc = write(
@@ -5962,7 +5473,6 @@ mod tests {
         assert_eq!(partial.anchors.len(), 1);
     }
 
-    /// A glyph whose fill alpha is `alpha`, for the clock tick tests.
     fn glyph(alpha: u32) -> Quad {
         Quad {
             kind: Kind::Glyph,
@@ -5987,8 +5497,6 @@ mod tests {
         }
     }
 
-    /// Marie's records one tick before, at and after each time, a glyph fading in by 2 alpha per ms from 0x10 at
-    /// 100 ms, with a record at 102 ms too.
     fn fading(times: &[i64]) -> Vec<Frame> {
         let mut records: Vec<i64> = times
             .iter()
@@ -6017,8 +5525,6 @@ mod tests {
         (texts(within), texts(ordinary))
     }
 
-    /// The PC's clock reads whole ms: a fade's value between marie's 1 ms before and 1 ms after is its own class, a
-    /// value 2 ms on is an ordinary difference.
     #[test]
     fn a_value_within_the_pcs_clock_tick_is_its_own_class() {
         let marie = fading(&[100_000]);
@@ -6040,7 +5546,6 @@ mod tests {
         );
     }
 
-    /// An alpha that rounds one step off while marie's value holds still is no clock reading: ordinary.
     #[test]
     fn a_rounding_error_no_tick_explains_is_ordinary() {
         let marie = [99_000, 100_000, 101_000].map(|us| frame(us, glyph(0xff)));
@@ -6054,8 +5559,6 @@ mod tests {
         );
     }
 
-    /// A PC 1 ms ahead on every frame of a tween is a steady lead, not its clock: ordinary. One frame of the tween on
-    /// marie's value keeps the others in the class.
     #[test]
     fn a_steady_lead_across_a_tween_is_ordinary() {
         let times = [100_000, 133_000, 166_000];
@@ -6074,7 +5577,6 @@ mod tests {
         assert_eq!((within.len(), ordinary.len()), (2, 0));
     }
 
-    /// A tick's time that lands on a frame's own time gives way to it.
     #[test]
     fn a_frames_own_time_wins_over_a_tick() {
         let frames = [0, 1_000].map(|us| Frame {
@@ -6088,8 +5590,6 @@ mod tests {
         );
     }
 
-    /// A picture time needs only marie's scene, so a frame's tick that lands on it keeps its passes and reveal
-    /// (window-fade-20, glyph 56 at 49,424.333: the bare picture time 49,423.333 took the place of its tick before).
     #[test]
     fn a_frames_tick_wins_over_a_picture_time() {
         let frames = [0, 1_000, 2_000].map(|us| Frame {
@@ -6108,8 +5608,6 @@ mod tests {
         );
     }
 
-    /// The title's focus glow: the PC's screen (`INVDESTCOLOR`, `ONE`) and marie's (`ONE`, `INVSRCCOLOR`) are one blend;
-    /// marie's alpha blend in its place is a finding.
     #[test]
     fn the_two_screen_blends_compare_equal() {
         let pc = write(
@@ -6141,7 +5639,6 @@ mod tests {
         );
     }
 
-    /// A scene picture panned by the camera 1 px right per ms from x 0 at 90 ms, `width` wide.
     fn panned(name: &str, at_ms: f64, width: f64) -> Quad {
         let x = at_ms - 90.0;
         Quad {
@@ -6159,7 +5656,6 @@ mod tests {
         }
     }
 
-    /// Marie's records on every whole ms from 90 to 101 ms: two pictures on one camera.
     fn panning() -> Vec<Frame> {
         (90..=101)
             .map(|ms: i32| Frame {
@@ -6173,8 +5669,6 @@ mod tests {
             .collect()
     }
 
-    /// The classes of the findings for a PC frame at 100 ms whose previous `Present` was 5 ms before, the camera moving
-    /// since the PC's frame before.
     fn camera_classes(a_ms: f64, b_ms: f64) -> Vec<Class> {
         let at = |a_ms: f64, b_ms: f64| vec![panned("a", a_ms, 50.0), panned("b", b_ms, 80.0)];
         let pc = [
@@ -6195,10 +5689,6 @@ mod tests {
         findings.into_iter().map(|finding| finding.class).collect()
     }
 
-    /// The PC reads its camera's clock between its previous `Present` and its tween pass (layer-camera-9): a quad the
-    /// PC drew 3 ms behind, with the rest of its camera, is in the camera's window. A value between two whole ms (a
-    /// wrong curve, though inside the window's size), two quads needing two times, or a lag past the window stay
-    /// ordinary.
     #[test]
     fn one_time_in_the_cameras_window_must_place_every_camera_quad() {
         assert_eq!(camera_classes(97.0, 97.0), [Class::Camera, Class::Camera]);
@@ -6216,7 +5706,6 @@ mod tests {
         );
     }
 
-    /// `--times` names the whole ms of a moving frame's camera window, after every other time there.
     #[test]
     fn a_moving_frames_camera_window_is_named() {
         let frames = [0, 1_000].map(|us| Frame {

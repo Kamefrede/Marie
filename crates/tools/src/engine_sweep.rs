@@ -1,19 +1,7 @@
-//! `tools engine-sweep <data-dir> <out.txt> [<part>/<parts>]`: runs marie's engine itself, headless, from every named label of the
-//! script (with `2/6`, every sixth from the second), and counts what goes wrong; each run's ending goes to `<out>.runs.tsv`. Labels, kinds, counts, ids, hashes and frame numbers only, never game text.
+//! Runs marie's engine headless from every named label of the script, over each option of its choices, and counts what
+//! goes wrong. Pictures are measured from their headers, never decoded.
 //!
-//! Each label runs in its own [`Engine`] as `marie --play --label <label>` does, with the route-clear flag `g_ex` set,
-//! `SkipMode` `all`, `SkipSpeedHigh` and the skip held, until the code crosses into another label, the script ends, a
-//! stall ([`STALL_FRAMES`] frames with no script event) or the cap ([`CAP_FRAMES`]). Each choice's enabled options are
-//! each taken once, by running the label again with the earlier picks replayed. A panic, a debug assertion or an
-//! `Err` ends that run, is counted by kind and message, and the next run goes on.
-//!
-//! Pictures are resolved and measured, never decoded: [`Measure`] finds each name as the desktop's loader does and
-//! reads only its header for its size, so the peak bytes are the 4-bytes-a-texel bytes of the pictures each frame
-//! draws, without lookahead or eviction.
-//!
-//! Last, a save check per label: a run without the skip stops at its first page wait, saves, reads the bytes back
-//! into a fresh engine, and compares [`SAVE_FRAMES`] frames' draw lists with the unbroken run's, after the load's own
-//! fade-in ([`SAVE_SETTLE`] frames).
+//! A save check per label loads a save into a fresh engine and compares its draw lists with the unbroken run's.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
@@ -33,46 +21,32 @@ use trace::{Event, Sink};
 
 use crate::archives::Archives;
 
-/// Frames one run may take before it is cut.
 const CAP_FRAMES: u64 = 30_000;
 /// Frames with no script event that count as a stall.
 const STALL_FRAMES: u64 = 1_800;
-/// Runs one label may fork into by its choices.
 const LABEL_RUNS: usize = 32;
-/// Frames the save check compares after the load.
 const SAVE_FRAMES: usize = 30;
-/// Frames the load's own fade-in takes before the lists are compared: the window fades in and the page shows whole
-/// after a load (`Engine::load`), which the unbroken run does not do.
+/// The window fades in after a load, which the unbroken run does not do.
 const SAVE_SETTLE: usize = 60;
-/// Frames one save-check walk may take.
 const SAVE_RUN_FRAMES: u64 = 30_000;
-/// Frames a save-check walk holds at each stop: the load's settle and the compared frames.
 const SAVE_HOLD: usize = SAVE_SETTLE + SAVE_FRAMES;
-/// The save check saves at every this many stops.
 const SAVE_EVERY: usize = 10;
-/// Stops after a load at which the save check compares what a save holds.
 const SAVE_PAGES: usize = 10;
-/// The end of the engine's error for a character whose dress no command has set yet.
 const NO_DRESS: &str = ": no dress yet";
-/// The save check's answer for a run with no page to save on.
 pub const NO_PAGE_WAIT: &str = "no page wait";
 /// The label a finished route returns to.
 const TITLE: &str = "main@title";
-/// The Vita's picture budget.
 const BUDGET: usize = 192 << 20;
-/// The display's own size, the size an SVG or movie is counted at.
+/// The size an SVG or movie is counted at.
 const SCREEN: [u32; 2] = [1280, 720];
 
-/// Pictures found and measured from their headers, each a texture whose id is its key's hash, so two engines that load
-/// the same pictures in another order draw the same lists.
+/// A texture's id is its key's hash, so two engines that load the same pictures in another order draw the same lists.
 pub struct Measure<'a> {
     archives: &'a Archives,
     bytes: HashMap<TextureId, usize>,
-    /// A picture's bytes on the Vita with exact copies on: its BC tiles, each as BC3, beside their RGBA8 copies, both
-    /// levels of power-of-two tiles (`codec::tiles::cut`). Pictures with no tiles (masks, uploads, SVGs, movies) cost
-    /// their [`Measure::bytes`].
+    /// With the BC tiles beside their RGBA8 copies.
     exact: HashMap<TextureId, usize>,
-    /// How long a film holds the script; at 0 it is one picture and holds nothing.
+    /// How long a film holds the script. At 0 it is one picture and holds nothing.
     pub film: scene::Micros,
 }
 
@@ -114,7 +88,6 @@ impl<'a> Measure<'a> {
         }
     }
 
-    /// The layer for picture `path`, placed by `place` from its size: on the page, or scaled into the unit square.
     fn layer(&mut self, path: &str, kind: Kind, place: Place) -> Result<Option<Layer>, String> {
         let size = self.size(path, kind)?;
         let texture = self.texture(path, size);
@@ -166,8 +139,7 @@ impl<'a> Measure<'a> {
     }
 }
 
-/// The Vita's bytes for a `width` x `height` picture with its exact copy shown beside its BC copy, every tile as
-/// BC3 (an upper bound: opaque tiles are BC1, half as large).
+/// An upper bound: every tile counts as BC3, though opaque tiles are BC1, half as large.
 fn exact_bytes([width, height]: [u32; 2]) -> usize {
     let sides = |extent: u32| {
         (0..extent)
@@ -201,7 +173,7 @@ fn exact_bytes([width, height]: [u32; 2]) -> usize {
     bytes
 }
 
-/// Where a picture of a size goes, as `(scale, offset)`.
+/// `(scale, offset)`.
 type Place = fn([u32; 2]) -> ([f32; 2], [f32; 2]);
 
 fn on_page([width, _]: [u32; 2]) -> ([f32; 2], [f32; 2]) {
@@ -236,7 +208,7 @@ impl Pictures for Measure<'_> {
         let (sharp, _) = scene::filter::unblurred(name);
         let (path, kind) = picture::find(sharp, |path| self.archives.exists(path))
             .ok_or_else(|| format!("picture {name} not found"))?;
-        // A picture `.svg` wraps the `.dzi` of its stem: its size is that picture's (pages-2, place or size).
+        // A picture `.svg` wraps the `.dzi` of its stem and has that picture's size.
         let wrapped = path
             .strip_suffix(".svg")
             .map(|stem| format!("{stem}.dzi"))
@@ -330,7 +302,6 @@ impl Pictures for Measure<'_> {
     }
 }
 
-/// What one run's script did, from its events.
 #[derive(Default)]
 pub struct Log {
     pub target: String,
@@ -341,18 +312,14 @@ pub struct Log {
     last: &'static str,
     unknown: BTreeMap<(String, String), u64>,
     missing: BTreeMap<(String, String), u64>,
-    /// Prints each tag's name and attribute names, and each wait, to stderr: labels and names only.
     pub debug: bool,
-    /// Whether a run goes on through other labels to the title, not only to the next label.
     pub through: bool,
-    /// The labels entered after the target, in order.
     pub labels: Vec<String>,
-    /// FNV-1a over each message's hash, each tag and each wait, in order: two runs that show the same thing agree.
+    /// Two runs that show the same thing agree.
     pub digest: u64,
 }
 
 impl Log {
-    /// The log of a run from `target` on through the labels after it.
     pub fn onward(target: &str) -> Self {
         Self {
             target: target.to_owned(),
@@ -361,7 +328,6 @@ impl Log {
         }
     }
 
-    /// The names and pictures the run asked for and did not get.
     pub fn faults(&self) -> Vec<String> {
         let names = self.unknown.keys().chain(self.missing.keys());
         names.map(|(kind, name)| format!("{kind} {name}")).collect()
@@ -435,14 +401,12 @@ impl Sink for Log {
     }
 }
 
-/// How a run ended.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Ending {
     Crossed,
     End,
     NeverEntered,
     Cap,
-    /// No script event for [`STALL_FRAMES`]: the last event's kind.
     Stall(String),
     Err(String),
     Panic(String),
@@ -473,36 +437,28 @@ impl Ending {
     }
 }
 
-/// One run of a label with its picks.
 struct Outcome {
     ending: Ending,
     frames: u64,
     crossed: Option<String>,
-    /// Each choice met past the replayed picks: its key and enabled options.
     choices: Vec<(u64, Vec<u32>)>,
     unknown: BTreeMap<(String, String), u64>,
     missing: BTreeMap<(String, String), u64>,
     late_starts: usize,
     late_layers: usize,
     peak_bytes: usize,
-    /// The peak of [`Measure::exact`]'s bytes over the frames.
     peak_exact: usize,
-    /// Frames whose [`Measure::exact`] bytes pass [`BUDGET`].
     frames_over_exact: u64,
     peak_quads: usize,
     peak_layers: usize,
     longest_page: usize,
-    /// Sound files the run asked for that the archives lack.
     sounds_missing: BTreeSet<String>,
     sounds: usize,
     digest: u64,
-    /// The labels a run to the title entered on its way.
     labels: Vec<String>,
-    /// Text pages shown before the run ended: how long a PC run of the label takes.
     pages: usize,
 }
 
-/// The engine as `marie --play --label <label>` starts it, with `g_ex` 1 and the skip's settings.
 pub fn fonts(archives: &Archives) -> Result<scene::story::Fonts, String> {
     let (symbols, pictures) = font_files(archives)?;
     scene::story::Fonts::new(symbols, pictures).map_err(|error| error.to_string())
@@ -513,7 +469,6 @@ type FontFiles = (
     std::sync::Arc<[Option<scene::text::Picture>]>,
 );
 
-/// The game's own font and the pictures its messages draw inline.
 pub fn font_files(archives: &Archives) -> Result<FontFiles, String> {
     let symbols: std::sync::Arc<[u8]> = archives.read(scene::text::FONT)?.into();
     let pictures = scene::text::pictures(|path| {
@@ -552,7 +507,6 @@ pub fn start<'a>(
     Ok(engine)
 }
 
-/// [`start`] with the global flags of a run to the title set.
 fn start_with<'a>(
     exec: &'a Exec,
     archives: &Archives,
@@ -565,13 +519,12 @@ fn start_with<'a>(
     Ok(engine)
 }
 
-/// Whether `SWEEP_DEBUG`, a comma-separated label list, names `label`.
+/// `SWEEP_DEBUG` is a comma-separated label list.
 fn debugged(label: &str) -> bool {
     std::env::var("SWEEP_DEBUG").is_ok_and(|labels| labels.split(',').any(|debug| debug == label))
 }
 
-/// Under `SWEEP_DEBUG`, the standing commands of each checked save with their start times: only stop
-/// `SWEEP_DEBUG_STOP`'s when that is set.
+/// `SWEEP_DEBUG_STOP` limits the output to one stop.
 fn print_standing(label: &str, stop: usize, save: &saves::Save) {
     if !debugged(label)
         || std::env::var("SWEEP_DEBUG_STOP").is_ok_and(|debug| debug != stop.to_string())
@@ -583,7 +536,6 @@ fn print_standing(label: &str, stop: usize, save: &saves::Save) {
     }
 }
 
-/// The first quad two draw lists differ at: pass, index, and each side's source, corners and colour.
 pub fn first_quad_difference(loaded: &DrawList, unbroken: &DrawList) -> String {
     let quads = |list: &DrawList| -> Vec<(usize, gfx::Quad)> {
         list.passes
@@ -805,7 +757,6 @@ fn step_label(
     Ok(ending)
 }
 
-/// The save check: `None` when the draw lists after the load equal the unbroken run's, else why not.
 fn check_save(
     exec: &Exec,
     archives: &Archives,
@@ -823,18 +774,15 @@ fn check_save(
     }
 }
 
-/// Where a run rests: a page wait or a choice, seen through what a save there holds.
 struct Rest {
     memory: Vec<u8>,
     log: Vec<saves::LogEntry>,
-    /// The standing music and effect, one a channel: the order the save lists them in plays no part.
+    /// One a channel: the order the save lists them in plays no part.
     sound: [Option<natives::Command>; 2],
     playing: Playing,
 }
 
-/// What the mixer plays, folded from the engine's [`engine::Audio`] requests: the music track and the volume it
-/// heads for, and the looping effect. The volume is printed, not compared: the PC's load plays the track at 100
-/// whatever the save holds (`0x6268f0`), and its rise is the PC's rule too.
+/// The volume is not compared: the PC's load plays the track at 100 whatever the save holds.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Playing {
     music: Option<String>,
@@ -872,8 +820,7 @@ impl Playing {
 }
 
 impl Rest {
-    /// The script memory without the globals (class 3): the PC's load keeps the session's, and the sweep's loading
-    /// engine never ran the boot that sets them.
+    /// Leaves out the globals (class 3): the PC's load keeps the session's.
     fn of(save: &saves::Save, exec: &Exec, playing: &Playing) -> Self {
         let mut memory = save.vm.memory.clone();
         for global in exec
@@ -905,7 +852,6 @@ impl Rest {
         }
     }
 
-    /// The first part that differs, the screen's worst first.
     fn differs(&self, other: &Self) -> Option<&'static str> {
         if self.memory != other.memory {
             return Some("script memory");
@@ -923,8 +869,6 @@ impl Rest {
     }
 }
 
-/// One engine walking a label without the skip: at each stop it holds [`SAVE_HOLD`] frames, then turns the page or
-/// takes a choice's first option.
 struct Walk<'a> {
     engine: Engine<'a>,
     pictures: Measure<'a>,
@@ -935,9 +879,7 @@ struct Walk<'a> {
     playing: Playing,
 }
 
-/// What one frame of a [`Walk`] met.
 enum Step {
-    /// A stop reached for the first time, with the save there.
     Stop(Box<saves::Save>),
     Moving,
     Over,
@@ -976,7 +918,6 @@ impl Walk<'_> {
     }
 }
 
-/// A load at one stop of the unbroken walk, walked on beside it.
 struct Check<'a> {
     stop: usize,
     walk: Walk<'a>,
@@ -985,9 +926,7 @@ struct Check<'a> {
     rests: Vec<Rest>,
 }
 
-/// The save check: at every [`SAVE_EVERY`]th stop and at every choice, save, read the bytes back into a fresh engine
-/// and walk both on: their draw lists over [`SAVE_FRAMES`] after the load's settle, then what a save holds at each of
-/// the next [`SAVE_PAGES`] stops. `None` when all agree, else the first difference.
+/// `None` when all agree, else the first difference.
 #[allow(clippy::too_many_lines, reason = "one walk with its checks")]
 pub fn save_lists(
     exec: &Exec,
@@ -1060,7 +999,7 @@ pub fn save_lists(
                 continue;
             }
             let (met, list) = check.walk.step(&mut store)?;
-            // A load stands the story SVGs, as the PC's does (saves-6); the unbroken walk's still move.
+            // A load stands the story SVGs, as the PC's does. The unbroken walk's still move.
             check.walk.engine.stand_story_svgs(None);
             if check.frame >= SAVE_SETTLE
                 && let Some(expected) = check.expected.get(check.frame)
@@ -1099,7 +1038,6 @@ pub fn save_lists(
     Ok(differs)
 }
 
-/// The first stop after a load at which what a save holds differs from the unbroken walk's.
 fn rests_differ(exec: &Exec, label: &str, checks: &[Check<'_>], rests: &[Rest]) -> Option<String> {
     for check in checks {
         for (index, rest) in check.rests.iter().enumerate() {
@@ -1156,7 +1094,6 @@ fn rests_differ(exec: &Exec, label: &str, checks: &[Check<'_>], rests: &[Rest]) 
     None
 }
 
-/// Every run of one label: its first-pick run, then one run per other enabled option of each choice met.
 struct Label {
     runs: Vec<(Vec<u32>, Outcome)>,
     capped: bool,
@@ -1191,9 +1128,7 @@ fn sweep_label(exec: &Exec, archives: &Archives, label: &str) -> Label {
     Label { runs, capped, save }
 }
 
-/// `tools engine-sweep --through <data-dir> <flags> <label>...`: runs each label with the skip held on to the title,
-/// the comma-separated global flags set (`-` for none), and prints how it ended, the labels it entered, what it
-/// missed, its digest and its save check.
+/// `flags` are comma-separated global flags, `-` for none.
 pub fn run_through(data_dir: &Path, flags: &str, labels: &[String]) -> Result<(), String> {
     let archives = Archives::open(data_dir)?;
     let exec = archives.script()?;
@@ -1232,7 +1167,6 @@ fn parse_part(text: &str) -> Result<(usize, usize), String> {
         .ok_or_else(|| format!("not a part, as 2/6: {text}"))
 }
 
-/// With `all_ages`, every run plays the versions of the 18+ switch turned off.
 pub fn run(data_dir: &Path, out: &Path, part: Option<&str>, all_ages: bool) -> Result<(), String> {
     let started = Instant::now();
     let (part, parts) = parse_part(part.unwrap_or("1/1"))?;

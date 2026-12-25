@@ -1,7 +1,4 @@
-//! marie's side of the shared draw-list record (research/drawlist.md).
-//!
-//! Per pass, one `dl_clear` line then one `dl_quad` line per quad (its corners, and a picture tile's place in its
-//! picture); a `dl_frame` line after them, in the PC's 1280x720 back-buffer pixels, colours as ARGB words, blends as D3D9 render states.
+//! The draw-list record, in the PC's 1280x720 back-buffer pixels, with blends as D3D9 render states.
 
 use std::fmt::Write as _;
 
@@ -9,11 +6,9 @@ use gfx::{Blend, DrawList, Filter, Program, Quad, Source, Target};
 
 /// PC pixels per display pixel: the 960x540 picture area is the PC's 1280x720 back buffer.
 const PC_SCALE: f32 = 4.0 / 3.0;
-/// The picture area's top on the display (architecture §2.5): the PC's row 0.
 const AREA_TOP: f32 = 2.0;
 const AREA_HEIGHT: f32 = 540.0;
 
-/// The display's left, top, right and bottom edges in the record's pixels: marie draws no quad wholly past one of them.
 #[must_use]
 pub fn display() -> [f64; 4] {
     let scale = f64::from(PC_SCALE);
@@ -26,11 +21,8 @@ pub fn display() -> [f64; 4] {
     ]
 }
 
-/// Where a picture tile sits in its picture.
-///
-/// The texels it shows, left, top, right, bottom, and the picture's width and height. The PC draws a picture as one quad, so the diff joins the tiles into the whole picture's quad, including the
-/// fully transparent cells marie draws no tile for. `empty` names those cells, row-major in the picture's grid of
-/// `pitch`-texel cells, so the diff can tell a transparent cell from a tile marie failed to draw.
+/// `texels` is left, top, right, bottom. `empty` names the transparent cells, row-major in a grid of `pitch`-texel
+/// cells.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Cell {
     pub texels: [u32; 4],
@@ -39,18 +31,13 @@ pub struct Cell {
     pub empty: std::sync::Arc<[u32]>,
 }
 
-/// A textured quad's stable name, and its [`Cell`] when it is a picture tile.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Named {
     pub texture: String,
     pub cell: Option<Cell>,
 }
 
-/// Appends frame `frame`'s records at engine time `time` in us to `out`; the record carries it as ms, with the
-/// fraction where there is one.
-///
-/// `name` gives each textured quad's stable name (picture
-/// file, DZI level and tile; glyph; movie and its frame; mask); a texture it does not know is written as `tex:<id>`.
+/// `time` is in us and is written as ms. A texture `name` does not know is written as `tex:<id>`.
 pub fn write(
     out: &mut String,
     frame: u64,
@@ -150,7 +137,7 @@ fn write_quad(
     );
 }
 
-/// A display capture's `v` as the PC's: its captures are the back buffer, the picture area alone.
+/// The PC captures the back buffer, which is the picture area alone.
 fn pc_capture_v(v: f32) -> f32 {
     #[allow(
         clippy::cast_possible_truncation,
@@ -160,8 +147,7 @@ fn pc_capture_v(v: f32) -> f32 {
     (row - AREA_TOP) / AREA_HEIGHT
 }
 
-/// `ALPHABLENDENABLE`, `SRCBLEND`, `DESTBLEND`, `BLENDOP`. [`Blend::ReplaceAlpha`] keeps the colour (`ZERO`, `ONE`);
-/// its alpha write has no D3D9 blend-state equivalent and reads as that.
+/// `ALPHABLENDENABLE`, `SRCBLEND`, `DESTBLEND`, `BLENDOP`.
 const fn d3d_blend(blend: Blend) -> [u8; 4] {
     const ZERO: u8 = 1;
     const ONE: u8 = 2;
@@ -183,7 +169,6 @@ const fn d3d_blend(blend: Blend) -> [u8; 4] {
     }
 }
 
-/// The colour factor as a D3D9 ARGB word, each channel rounded to 1/255.
 fn argb(colour: [f32; 4]) -> u32 {
     let [red, green, blue, alpha] = colour.map(|channel| {
         let scaled = (channel.clamp(0.0, 1.0) * 255.0).round();

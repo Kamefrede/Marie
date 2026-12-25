@@ -1,7 +1,4 @@
-//! `tools chapter-sweep <trace.jsonl> --from <label> --to <label>`: what a `marie` run met between two script labels,
-//! from its trace and the `frames.csv` beside it: frames, messages, page clears, picture changes, choices, the tags,
-//! message codes and natives not taken yet, missing pictures by reason, fallbacks by name, late starts and the peak resident Vita picture
-//! bytes. Labels, names, codes and counts only, never message text. It fails when either label is not reached.
+//! Counts what a `marie` run met between two script labels, from its trace and the `frames.csv` beside it.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -11,7 +8,7 @@ use std::path::Path;
 use serde_json::Value;
 
 const SEND_MESSAGE: &str = "FrameLayer_SendMessage";
-/// `_ms_clear`: the window's page empties.
+/// `_ms_clear`.
 const MESSAGE_CLEAR: u64 = 222;
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -23,20 +20,14 @@ struct Sweep {
     picture_changes: usize,
     /// `(frame, options, picked)`.
     choices: Vec<(u64, u64, u64)>,
-    /// `(kind, name)` to count.
     unknown: BTreeMap<(String, String), usize>,
-    /// `(kind, reason)` to count.
     missing: BTreeMap<(String, &'static str), usize>,
-    /// `(kind, name)` no archive holds, drawn as the PC draws the absence, to count.
     fallbacks: BTreeMap<(String, String), usize>,
-    /// Late starts: count and the most frames one waited.
     late_starts: usize,
     latest_start: u64,
-    /// The highest `vita_bytes` in `frames.csv` over the range, when the file is there.
     peak_picture_bytes: Option<u64>,
 }
 
-/// The cause of a missing picture, from the error the platform gave.
 fn reason(error: &str) -> &'static str {
     if error.contains("SVG shape not read") {
         "multi-image SVG"
@@ -135,7 +126,7 @@ fn sweep(trace: &str, frames: Option<&str>, from: &str, to: &str) -> Result<Swee
     Ok(sweep)
 }
 
-/// The highest `vita_bytes` over `range` in `frames.csv` (`frame,step_us,vita_bytes`).
+/// `frame,step_us,vita_bytes`.
 fn peak(frames: &str, range: std::ops::Range<u64>) -> Result<u64, String> {
     let mut peak = 0;
     for row in frames.lines().skip(1) {
@@ -196,8 +187,6 @@ fn report(sweep: &Sweep, from: &str, to: &str) -> String {
     out
 }
 
-/// # Errors
-/// An unreadable trace or `frames.csv`, or a label not reached.
 pub fn run(trace_path: &Path, from: &str, to: &str) -> Result<(), String> {
     let trace = fs::read_to_string(trace_path)
         .map_err(|error| format!("{}: {error}", trace_path.display()))?;

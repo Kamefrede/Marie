@@ -1,17 +1,12 @@
-//! Finds the game's folder in the player's Steam libraries.
-
 use std::path::{Path, PathBuf};
 
-/// The folder Steam gives the game in a library.
 const GAME: &str = "steamapps/common/Dies irae ~Amantes amentes~";
 
-/// The game's folder, from the Steam this PC has.
 #[must_use]
 pub fn find() -> Option<PathBuf> {
     find_in(&installs())
 }
 
-/// The game's folder in the first library that holds it, of those the Steam folders `installs` list.
 #[must_use]
 pub fn find_in(installs: &[PathBuf]) -> Option<PathBuf> {
     installs
@@ -21,7 +16,6 @@ pub fn find_in(installs: &[PathBuf]) -> Option<PathBuf> {
         .find(|game| game.join("data1.dat").is_file())
 }
 
-/// The Steam folder itself and every library its `libraryfolders.vdf` names, on any drive.
 fn libraries(steam: &Path) -> Vec<PathBuf> {
     let list = std::fs::read_to_string(steam.join("steamapps/libraryfolders.vdf"));
     let mut libraries = vec![steam.to_owned()];
@@ -29,14 +23,13 @@ fn libraries(steam: &Path) -> Vec<PathBuf> {
     libraries
 }
 
-/// The folder in a `"path"  "D:\\SteamLibrary"` line; the file doubles each backslash.
+/// The file doubles each backslash.
 fn library(line: &str) -> Option<PathBuf> {
     let value = line.trim().strip_prefix("\"path\"")?.trim();
     let path = value.strip_prefix('"')?.strip_suffix('"')?;
     Some(PathBuf::from(path.replace("\\\\", "\\")))
 }
 
-/// The folder Steam wrote into the registry, then its default one.
 #[cfg(windows)]
 fn installs() -> Vec<PathBuf> {
     let query = std::process::Command::new("reg")
@@ -51,7 +44,6 @@ fn installs() -> Vec<PathBuf> {
     registered.into_iter().chain(default).collect()
 }
 
-/// The folders of Steam's own package, Flatpak's and Snap's.
 #[cfg(not(windows))]
 fn installs() -> Vec<PathBuf> {
     let Some(home) = std::env::var_os("HOME") else {
@@ -72,7 +64,6 @@ fn installs() -> Vec<PathBuf> {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    /// A PC with Steam on one drive and a library on a second one; returns both.
     fn pc(name: &str) -> [PathBuf; 2] {
         let pc = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../target/test-scratch/converter-steam")

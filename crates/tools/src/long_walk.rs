@@ -1,10 +1,7 @@
-//! `tools long-walk <data-dir> <pages> [<start-label>]`: hours of play, headless and unpaced. Plays from
-//! `start-label` (`r_1` by default) as `marie --play --label` does, skip held, to the scenario's end, then again with
-//! the system file the run wrote, each route taking another enabled option at every choice (route `k` takes the
-//! `k`-th enabled option, wrapping, and a choice met again in the same route the next one, so a hub's loop moves on), until `pages` pages have shown. Every 1,000 pages it prints the process's
-//! resident and peak memory, its open files and the engine's own lists. Counts and sizes only, never game text.
+//! Hours of play, headless and unpaced, reporting the process's memory, open files and the engine's own lists.
+//! Pictures are measured, never decoded.
 //!
-//! Pictures are measured, never decoded ([`Measure`]), so the GPU side is not in these numbers.
+//! A choice met again takes its next option, so a hub's loop moves on.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -16,15 +13,12 @@ use trace::{Event, Sink};
 use crate::archives::Archives;
 use crate::engine_sweep::Measure;
 
-/// Pages between two reports.
 const EVERY: u64 = 1_000;
-/// Frames one route may take before the walk calls it stuck.
 const ROUTE_FRAMES: u64 = 2_000_000;
 
 struct Count {
     pages: u64,
     start: String,
-    /// Whether this route has entered the start label.
     entered: bool,
     label: String,
     last_msg: u32,
@@ -46,7 +40,7 @@ impl Sink for Count {
     }
 }
 
-/// The `/proc/self/status` field `name`, in KiB.
+/// In KiB.
 fn status_kib(status: &str, name: &str) -> u64 {
     status
         .lines()

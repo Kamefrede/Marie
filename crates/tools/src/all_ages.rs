@@ -1,6 +1,4 @@
-//! `tools all-ages-check <data-dir> [<label>...]`: plays every run of 18+ code [`format::splice::ALL_AGES`] passes, both ways, in
-//! marie's engine, and compares what a save holds at each page after it. Then the save check inside the version played
-//! instead, and the switch turned at a page inside each way. Labels, counts and command names only, never game text.
+//! Plays every run of 18+ code both ways and compares what a save holds at each page after it.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -15,22 +13,16 @@ use format::splice::{ALL_AGES, Edition, Editions};
 use crate::archives::Archives;
 use crate::engine_sweep::{Log, Measure, NO_PAGE_WAIT, Playing, save_lists, start};
 
-/// Pages compared after a cut.
 const PAGES_AFTER: usize = 40;
-/// Cases run at once; the machine is shared.
 const WORKERS: usize = 6;
 const CAP_FRAMES: u64 = 400_000;
-/// The stop inside a cut the switch is turned at.
 const TURN_AT: usize = 2;
 
-/// One cut: the label a run starts at, the options it takes, and the label its 18+ way starts at when that is another.
 struct Case {
     start: &'static str,
     picks: &'static [usize],
     adult_start: Option<&'static str>,
-    /// Where the cut starts.
     at: u32,
-    /// Where both ways meet again: any page the 18+ script itself shows from here on is compared.
     resume: u32,
     /// Where the pages compared end: the code after it is another scene's.
     until: u32,
@@ -78,24 +70,20 @@ const CASES: [Case; 19] = [
     case("re_11_11_b", 0x0019_7F0E, 0x0019_991C, 0x0019_B000),
 ];
 
-/// What a save holds at one page: each standing command, the script's variables, and what the mixer plays.
 struct Page {
     scene: Vec<String>,
     memory: BTreeMap<String, Vec<u8>>,
     playing: Playing,
 }
 
-/// Which way a run goes through its cut.
 #[derive(Clone, Copy, PartialEq)]
 enum Way {
     Adult,
     AllAges,
-    /// Starts one way and turns the switch at page [`TURN_AT`] of the cut.
     AdultTurned,
     AllAgesTurned,
 }
 
-/// Where each message's first page is in the code.
 fn message_places(exec: &Exec, end: usize) -> BTreeMap<u32, u32> {
     let show = exec.function("_ms_message").map(|function| function.id);
     let mut places = BTreeMap::new();
@@ -131,7 +119,6 @@ fn message_places(exec: &Exec, end: usize) -> BTreeMap<u32, u32> {
 
 struct Run {
     pages: BTreeMap<u32, Page>,
-    /// Pages only the all-ages version has, up to where the ways meet again.
     copied: usize,
     faults: Vec<String>,
 }
@@ -233,7 +220,6 @@ fn run(
     Ok(out)
 }
 
-/// What differs between two pages: whole commands only one side has, variables, sound.
 fn differences(adult: &Page, other: &Page) -> Vec<String> {
     let mut found = Vec::new();
     for (side, from, against) in [("18+", adult, other), ("all-ages", other, adult)] {
@@ -260,8 +246,7 @@ fn differences(adult: &Page, other: &Page) -> Vec<String> {
     found
 }
 
-/// The script with the switch's tests reversed, so that a run with no flag set plays the all-ages versions: the save
-/// check starts its engines so.
+/// The script with the switch's tests reversed: a run with no flag set plays the all-ages versions.
 pub fn reversed(exec: &Exec) -> Result<Exec, String> {
     let address = exec.variable(ALL_AGES).ok_or("no switch")?.address;
     let mut test = vec![0x0D];
@@ -276,11 +261,8 @@ pub fn reversed(exec: &Exec) -> Result<Exec, String> {
     Ok(exec)
 }
 
-/// The kinds every run meets that the engine takes no part in (docs/scoreboard.md's sweep).
 const KNOWN: [&str; 3] = ["message 109", "message 500", "native out_debug"];
 
-/// The report on `case`, and whether it is free of faults: no unknown kind, a page both ways reach again, the same end
-/// with the switch turned inside a cut, and a clean save check where the run has a page to save on.
 fn check(
     exec: &Exec,
     archives: &Archives,
@@ -347,7 +329,7 @@ fn check(
     Ok((text, sound))
 }
 
-/// Where the code the splice appended starts: the first label past the script's own last function.
+/// The appended code starts at the first label past the script's own last function.
 fn first_copied(exec: &Exec) -> Result<usize, String> {
     exec.labels
         .iter()
@@ -356,7 +338,6 @@ fn first_copied(exec: &Exec) -> Result<usize, String> {
         .ok_or_else(|| "no r_we".to_owned())
 }
 
-/// Each label a cut's messages stand in, with its counts of 18+, all-ages and shared messages.
 fn labels_of_cuts(exec: &Exec) -> Result<String, String> {
     let mut labels: BTreeMap<&str, [usize; 3]> = BTreeMap::new();
     let editions = Editions::of(exec);
@@ -422,8 +403,6 @@ pub fn run_all(data_dir: &Path, only: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// `tools all-ages-files <data-dir> <dir without data4.dat> <name>...`: the files of each named picture, and how many of
-/// them `data4.dat` replaces by other bytes. Paths and counts only.
 pub fn files(data_dir: &Path, amantes_dir: &Path, names: &[String]) -> Result<(), String> {
     let [merged, amantes] = [Archives::open(data_dir)?, Archives::open(amantes_dir)?];
     for name in names {

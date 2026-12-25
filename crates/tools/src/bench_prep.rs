@@ -1,9 +1,4 @@
-//! Writes the art benchmark's inputs and a quality report, one JSON object per line in `quality.jsonl`:
-//! a `source` line per original file (its desktop decode time) and a `converted` line per derived file (its size,
-//! PSNR and maximum error against the decoded original).
-//!
-//! `ImageMagick` encodes the JPEGs and texpresso the BC1/BC3 tiles, ffmpeg the rest and every decode back except BC's;
-//! the originals decode through the `codec` crate, as the engine does.
+//! Writes the art benchmark's inputs and a quality report.
 
 use std::fs;
 use std::io::Write as _;
@@ -15,15 +10,13 @@ use codec::tiles::swizzle_blocks;
 use install::movie::{AAC_ARGS, H264_ARGS};
 use serde_json::json;
 
-/// libjpeg qualities, encoded by `ImageMagick`: ffmpeg's MJPEG encoder writes the MPEG-1 intra matrix times a scale,
-/// never libjpeg's quality tables.
+/// Encoded by `ImageMagick`: ffmpeg's MJPEG encoder never writes libjpeg's quality tables.
 const JPEG_QUALITIES: [u32; 2] = [90, 95];
-/// ffmpeg's colour conversions: bilinear chroma resampling with exact rounding. Its default conversion of a WebP
-/// tile to RGBA lands 43 dB from libwebp's; this one lands 56 dB away, so it barely colours the JPEG figures.
+/// ffmpeg's default conversion of a `WebP` tile to RGBA differs visibly from libwebp's. This one barely does.
 pub const SWS_FLAGS: &str = "bilinear+accurate_rnd+full_chroma_int+full_chroma_inp";
-/// AAC and MP3 bitrate per channel, in kbit/s.
+/// In kbit/s.
 const KBPS_PER_CHANNEL: u32 = 96;
-/// How far a decoded AAC or MP3 stream may lag the original: encoder delay plus decoder priming.
+/// In frames: encoder delay plus decoder priming.
 const MAX_AUDIO_LAG: usize = 4096;
 
 pub fn run(out: &Path, inputs: &[PathBuf]) -> Result<(), String> {
@@ -54,7 +47,7 @@ fn picture(out: &Path, dzi: &Path) -> Result<Vec<serde_json::Value>, String> {
     let name = stem(dzi);
     let mut lines = Vec::new();
     for (level, tile) in tile_names(&text).map_err(|error| format!("{}: {error}", dzi.display()))? {
-        // A DZI lists every grid cell; cells left empty in the picture have no file.
+        // A DZI lists every grid cell. Empty cells have no file.
         let Some(source) = ["webp", "png"]
             .iter()
             .map(|extension| {
@@ -130,8 +123,7 @@ fn picture(out: &Path, dzi: &Path) -> Result<Vec<serde_json::Value>, String> {
     Ok(lines)
 }
 
-/// Writes `<tile>.q<quality>.jpg` from the decoded tile with `ImageMagick`, at 4:2:0 (sceJpeg takes up to 4:2:2) and
-/// alpha dropped, and measures it decoded back through ffmpeg.
+/// 4:2:0, since sceJpeg takes up to 4:2:2.
 fn jpeg(
     raw: &Path,
     tile_dir: &Path,
@@ -180,7 +172,7 @@ fn jpeg(
     }))
 }
 
-/// The first eight entries, in file (zigzag) order, of the 8-bit DQT table 0, or `None` when there is none.
+/// In file (zigzag) order.
 fn luma_dqt_first8(jpeg: &[u8]) -> Option<Vec<u8>> {
     let mut at = 2;
     while at + 4 <= jpeg.len() && jpeg[at] == 0xFF {
@@ -198,9 +190,7 @@ fn luma_dqt_first8(jpeg: &[u8]) -> Option<Vec<u8>> {
     None
 }
 
-/// Writes `<tile>.bc`: the width and height as little-endian u16s, then the tile as BC3 when it has any translucent
-/// texel and BC1 otherwise, its blocks swizzled by [`swizzle_blocks`], so the block count and the file size give the
-/// format. Measures it decoded back.
+/// The width and height as little-endian u16s, then the swizzled blocks. The file size tells BC3 from BC1.
 fn block_compressed(
     tile_dir: &Path,
     tile_stem: &str,
@@ -256,8 +246,8 @@ fn block_compressed(
     }))
 }
 
-/// Each tile path in a DZI, with its level: `DZI`, `width,height`, the level count, then per level its
-/// `columns,rows` line followed by one line of comma-separated tile paths per row.
+/// A DZI is `DZI`, `width,height`, the level count, then per level a `columns,rows` line and one line of
+/// comma-separated tile paths per row.
 fn tile_names(text: &str) -> Result<Vec<(usize, String)>, String> {
     let mut lines = text.lines().map(str::trim);
     if lines.next() != Some("DZI") {
@@ -325,7 +315,7 @@ fn audio(out: &Path, ogg: &Path) -> Result<Vec<serde_json::Value>, String> {
     }));
 
     let bitrate = format!("{}k", KBPS_PER_CHANNEL * u32::from(format.channels));
-    // ADTS AAC and tagless MP3: SceAudiodec takes bare frames, and a Xing or ID3 header is not one.
+    // ADTS AAC and tagless MP3: `SceAudiodec` takes bare frames, and a Xing or ID3 header is not one.
     for (extension, encoder_args) in [
         ("aac", ["-c:a", "aac", "-f", "adts"].as_slice()),
         (
@@ -371,8 +361,8 @@ fn audio(out: &Path, ogg: &Path) -> Result<Vec<serde_json::Value>, String> {
     Ok(lines)
 }
 
-/// Converts a `WebM` to H.264 MP4. A movie with audio keeps it as AAC. A silent movie gets two files: video only,
-/// and with a silent AAC track, because whether `SceAvPlayer` plays a video-only MP4 is what the benchmark asks.
+/// A silent movie gets two files, video only and with a silent AAC track, to test whether `SceAvPlayer` plays a
+/// video-only MP4.
 fn movie(out: &Path, webm: &Path) -> Result<Vec<serde_json::Value>, String> {
     let movie_dir = out.join("movies");
     fs::create_dir_all(&movie_dir).map_err(|error| format!("{}: {error}", movie_dir.display()))?;
@@ -429,7 +419,6 @@ fn movie(out: &Path, webm: &Path) -> Result<Vec<serde_json::Value>, String> {
     Ok(lines)
 }
 
-/// Runs ffprobe with plain, keyless output and returns its standard output.
 pub fn ffprobe(args: &[&str]) -> Result<String, String> {
     let output = Command::new("ffprobe")
         .args(["-v", "error", "-of", "default=noprint_wrappers=1:nokey=1"])
@@ -455,7 +444,6 @@ fn s16(bytes: &[u8]) -> Vec<i16> {
         .collect()
 }
 
-/// The lag, in frames, at which `decoded` best matches `original` over their first second.
 fn best_lag(original: &[i16], decoded: &[i16], channels: usize) -> usize {
     let window = (44_100 * channels).min(original.len());
     (0..=MAX_AUDIO_LAG)
@@ -471,7 +459,7 @@ fn best_lag(original: &[i16], decoded: &[i16], channels: usize) -> usize {
         .unwrap_or(0)
 }
 
-/// PSNR in dB (peak 32767) and the largest sample difference over the frames both streams hold.
+/// PSNR in dB (peak 32767) and the largest sample difference.
 fn pcm_error(original: &[i16], decoded: &[i16]) -> (f64, u32) {
     let pairs = original
         .iter()
@@ -480,7 +468,7 @@ fn pcm_error(original: &[i16], decoded: &[i16]) -> (f64, u32) {
     error_stats(pairs, 32_767.0)
 }
 
-/// PSNR in dB (peak 255) and the largest channel difference over the colour channels, alpha ignored.
+/// PSNR in dB (peak 255) and the largest channel difference, alpha ignored.
 fn rgb_error(original: &[u8], decoded: &[u8]) -> Result<(f64, u32), String> {
     if original.len() != decoded.len() {
         return Err(format!(
@@ -509,14 +497,12 @@ fn error_stats(differences: impl Iterator<Item = u32>, peak: f64) -> (f64, u32) 
     (10.0 * (peak * peak / mse).log10(), max_error)
 }
 
-/// Runs ffmpeg quietly, overwriting outputs, and returns its standard output.
 pub fn ffmpeg(args: &[&str]) -> Result<Vec<u8>, String> {
     let mut quiet = vec!["-v", "error", "-nostdin", "-y"];
     quiet.extend_from_slice(args);
     run_quietly("ffmpeg", &quiet)
 }
 
-/// Runs a host command and returns its standard output, or its standard error when it fails.
 fn run_quietly(program: &str, args: &[&str]) -> Result<Vec<u8>, String> {
     let output = Command::new(program)
         .args(args)

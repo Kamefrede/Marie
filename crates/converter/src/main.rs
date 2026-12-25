@@ -1,7 +1,4 @@
 //! `marie-converter`: the program a player runs on a PC to make the folder their Vita plays from.
-//!
-//! Started with no option, as by a double-click, it finds the game in Steam, asks for what it cannot find in windows,
-//! and waits for Enter before its own window closes. With options it opens no window. The work is `install`'s.
 
 mod art;
 mod card;
@@ -36,10 +33,8 @@ Options, for running it without windows:
   --licences        Shows the licences of this program and of what it carries.
   --help            Shows this text.";
 
-/// The game's own folder on the memory card, under `ux0:` as under the folder the player picks.
 const ON_CARD: &str = "data/marie/dies-irae";
 
-/// What the player installs, written beside [`ON_CARD`]'s `data`.
 const VPK: &str = "Dies irae.vpk";
 
 fn game_folder(out: &Path) -> PathBuf {
@@ -50,13 +45,11 @@ fn vpk_file(out: &Path) -> PathBuf {
     out.join(VPK)
 }
 
-/// The `LiveArea`'s layout: the background, and the gate with its picture.
 const LIVE_AREA: (&str, &[u8]) = (
     "sce_sys/livearea/contents/template.xml",
     include_bytes!("template.xml"),
 );
 
-/// Said once, with the closing steps: the window stays open on them, and no player waits on it. Nothing checks the DLC.
 const BUY_THE_ROUTES: &str = "The common part of the game is free on Steam. The heroines' routes are sold there as DLC: \
      buy them to support the people who made the game.\nhttps://store.steampowered.com/app/644540/";
 
@@ -110,8 +103,7 @@ fn licences() -> String {
     )
 }
 
-/// Keeps the last message in sight: a double-clicked program's window closes as it ends, and on Linux it may have had
-/// none.
+/// A double-clicked program's window closes as it ends.
 fn wait_to_close(message: &str) {
     if std::io::stdin().is_terminal() {
         println!("\nPress Enter to close this window.");
@@ -128,11 +120,9 @@ struct Choices {
     steam: PathBuf,
     patch: PathBuf,
     out: PathBuf,
-    /// Whether `out` is the memory card itself.
     is_card: bool,
 }
 
-/// Runs the converter and returns what to tell the player at the end.
 fn run(args: &[String]) -> Result<String, String> {
     let options = Options::parse(args)?;
     let unpacked = own_encoder()?;
@@ -159,8 +149,7 @@ struct Options {
     steam: Option<PathBuf>,
     patch: Option<PathBuf>,
     out: Option<PathBuf>,
-    /// The only pictures and movies to convert, from a file with one archive path per line: for tests, so not in
-    /// [`HELP`].
+    /// For tests, so not in [`HELP`]: a file with one archive path per line.
     pictures: Vec<String>,
 }
 
@@ -223,7 +212,7 @@ fn patch_in(steam: &Path) -> Option<PathBuf> {
     Some(steam.join("data4.dat")).filter(|path| path.is_file())
 }
 
-/// Finds the inputs and asks for the rest in windows; `None` when the player closes one.
+/// `None` when the player closes a window.
 fn ask() -> Result<Option<Choices>, String> {
     if !windows_open() {
         return Err(NO_WINDOWS.to_owned());
@@ -238,7 +227,6 @@ fn ask() -> Result<Option<Choices>, String> {
     println!("The 18+ patch: {}", patch.display());
     install::check_inputs(&steam, &patch)?;
 
-    // With two cards the player picks the drive in the folder window.
     let card = match card::mounted().as_slice() {
         [card] if confirm_card(card) => Some(card.clone()),
         _ => None,
@@ -297,8 +285,7 @@ fn pick_out() -> Option<PathBuf> {
         .pick_folder()
 }
 
-/// Whether windows can open. On Linux rfd falls back to zenity and takes a failure for a closed window, so this looks
-/// first.
+/// On Linux rfd falls back to zenity and takes a failure for a closed window, so this looks first.
 #[cfg(not(windows))]
 fn windows_open() -> bool {
     let display = ["DISPLAY", "WAYLAND_DISPLAY"]
@@ -319,8 +306,7 @@ fn on_path(program: &str) -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
-/// The `FFmpeg` programs this one carries, unpacked; `None` when it carries none or they do not start here, as where
-/// the temporary folder may hold no programs.
+/// `None` when this program carries none or they do not start here: the temporary folder may hold no programs.
 fn own_encoder() -> Result<Option<Unpacked>, String> {
     let (Some(ffmpeg), Some(ffprobe)) = (embedded::FFMPEG, embedded::FFPROBE) else {
         return Ok(None);
@@ -329,7 +315,6 @@ fn own_encoder() -> Result<Option<Unpacked>, String> {
     Ok(Some(unpacked).filter(|unpacked| unpacked.encoder.works()))
 }
 
-/// `FFmpeg`'s programs beside this one, else those on `PATH`.
 fn found_encoder() -> Encoder {
     let beside = std::env::current_exe()
         .ok()
@@ -375,7 +360,6 @@ fn convert(choices: &Choices, pictures: &[String], encoder: &Encoder) -> Result<
     ))
 }
 
-/// Writes the game's VPK into `out` and returns its path.
 fn write_vpk(own: &[u8], vfs: &Vfs<impl Storage>, out: &Path) -> Result<PathBuf, String> {
     let mut files = art::pictures(vfs)?;
     files.push((LIVE_AREA.0, LIVE_AREA.1.to_vec()));
@@ -385,7 +369,6 @@ fn write_vpk(own: &[u8], vfs: &Vfs<impl Storage>, out: &Path) -> Result<PathBuf,
     Ok(path)
 }
 
-/// What to tell the player at the end.
 fn done(choices: &Choices, vpk: Option<&Path>, card_bytes: u64, is_new: bool) -> String {
     let mut steps = Vec::new();
     let head = if choices.is_card {
@@ -437,7 +420,6 @@ fn gigabytes(bytes: u64) -> String {
     format!("{}.{} GB", tenths / 10, tenths % 10)
 }
 
-/// The line of progress on the screen, rewritten in place.
 #[derive(Default)]
 struct Line {
     step: Option<Step>,
@@ -455,7 +437,6 @@ impl Line {
         }
         self.step = Some(step);
         self.shown = Some(Instant::now());
-        // The spaces cover what a longer line left.
         print!("\r{:<78}", text(step, progress));
         if ends {
             println!();
@@ -485,7 +466,6 @@ mod tests {
 
     use install::{Progress, Step};
 
-    /// `convert` and `write_vpk` write to the same two paths.
     #[test]
     fn the_card_question_names_both_places_the_converter_writes() {
         let card = std::path::Path::new("card");

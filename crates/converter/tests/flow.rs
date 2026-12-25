@@ -1,4 +1,3 @@
-//! The converter as a player's PC runs it, on made-up folders, with a stand-in for `FFmpeg`.
 #![cfg(unix)]
 
 use std::os::unix::fs::PermissionsExt as _;
@@ -7,7 +6,6 @@ use std::process::Command;
 
 use format::cfi::RotateKey;
 
-/// A home with Steam, the game in a library on a second drive, and stand-ins for `FFmpeg`'s programs.
 struct Pc {
     home: PathBuf,
     game: PathBuf,
@@ -40,7 +38,6 @@ impl Pc {
         pc
     }
 
-    /// An archive that is a header alone: enough to be told apart, too little to convert.
     fn archive(&self, name: &str, key: RotateKey, records: u32) {
         let mut header = [0u8; 16];
         header[..4].copy_from_slice(b"LIBP");
@@ -49,12 +46,10 @@ impl Pc {
         std::fs::write(self.game.join(name).with_extension("dat"), header).unwrap();
     }
 
-    /// Runs the converter with no display and returns whether it succeeded and all it said.
     fn run(&self, args: &[&str]) -> (bool, String) {
         self.run_with(args, &[])
     }
 
-    /// As a double-click on a desktop whose windows `zenity`, a shell script, answers.
     fn double_click(&self, zenity: &str) -> (bool, String) {
         self.program("zenity", zenity);
         let no_portal = ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent");

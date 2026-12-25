@@ -4,7 +4,6 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
-# Host-only commands that prepare and check inputs for the Vita apps.
 [dependencies]
 art-bench = { path = "../art-bench" }
 audio = { path = "../audio" }

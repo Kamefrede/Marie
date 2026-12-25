@@ -1,20 +1,12 @@
-//! The home screen's pictures, made from the title screen of the player's own `data4.dat`: the bubble is the D of the
-//! title's logo on its sky, the `LiveArea` shows the title's background, and the gate and the picture shown while the
-//! game starts add the logo.
-
 use codec::tiles::Level;
 use install::Job;
 use res::{Storage, Vfs};
 
 const BACKGROUND: &str = "data/screen/title/frame.dzi";
 const LOGO: &str = "data/screen/title/title.dzi";
-/// Where `title.svg` puts the logo on the background.
 const LOGO_AT: [i32; 2] = [264, 12];
 
-/// The pictures by their names in a VPK, as 8-bit paletted PNGs: the home screen takes no other kind.
-///
-/// # Errors
-/// When a picture of the title is not in the archives or cannot be decoded.
+/// 8-bit paletted PNGs by their names in a VPK: the home screen takes no other kind.
 pub fn pictures(vfs: &Vfs<impl Storage>) -> Result<Vec<(&'static str, Vec<u8>)>, String> {
     let read = |dzi: &str| {
         install::source_picture(
@@ -94,7 +86,6 @@ impl Picture {
         }
     }
 
-    /// The part of `size` at `at`; what lies outside the picture is transparent.
     fn crop(&self, at: [usize; 2], size: [usize; 2]) -> Self {
         let mut part = Self::filled(size[0], size[1], [0.0; 4]);
         for (y, row) in part.texels.chunks_exact_mut(size[0]).enumerate() {
@@ -108,7 +99,6 @@ impl Picture {
         part
     }
 
-    /// This picture with `over` drawn on it at `at`.
     fn with(&self, over: &Self, at: [i32; 2]) -> Self {
         let mut drawn = self.clone();
         let inside = |start: i32, offset: usize, end: usize| {
@@ -134,7 +124,6 @@ impl Picture {
         drawn
     }
 
-    /// Fades the last `columns` out to the right edge, where a crop cuts through the next letter's flourish.
     fn fade_right(&mut self, columns: u16) {
         let width = self.width;
         for row in self.texels.chunks_exact_mut(width) {
@@ -145,7 +134,6 @@ impl Picture {
         }
     }
 
-    /// Scaled to fill `width` x `height`, the middle kept.
     fn cover(&self, width: usize, height: usize) -> Self {
         let by_width = self.height * width >= height * self.width;
         let (scaled_width, scaled_height) = if by_width {
@@ -176,8 +164,6 @@ impl Picture {
         turned
     }
 
-    /// Scales each row to `width` through a Lanczos window of three lobes, widened when it shrinks.
-    // A picture's side is far below f32's 24 bits.
     #[allow(
         clippy::cast_precision_loss,
         clippy::cast_possible_truncation,
@@ -217,8 +203,6 @@ impl Picture {
         scaled
     }
 
-    /// The picture on black as an 8-bit PNG of 256 colours at most, its error spread over the neighbours
-    /// (Floyd-Steinberg) so the sky shows no bands.
     fn paletted_png(&self) -> Result<Vec<u8>, String> {
         let palette = self.palette();
         let mut indices = Vec::with_capacity(self.texels.len());
@@ -256,8 +240,6 @@ impl Picture {
         Ok(file)
     }
 
-    /// 256 colours at most: the box of colours that spreads widest is cut at its middle texel until there are enough,
-    /// and each box gives its mean.
     fn palette(&self) -> Vec<[f32; 3]> {
         let colours = self
             .texels
@@ -283,13 +265,11 @@ impl Picture {
 struct ColourBox {
     colours: Vec<[f32; 3]>,
     mean: [f32; 3],
-    /// The channel that varies most, and the sum of its squared distances to the mean.
     channel: usize,
     spread: f32,
 }
 
 impl ColourBox {
-    // A picture holds far fewer texels than f32's 24 bits count.
     #[allow(clippy::cast_precision_loss)]
     fn new(colours: Vec<[f32; 3]>) -> Self {
         let mean = std::array::from_fn(|channel| {
@@ -302,7 +282,6 @@ impl ColourBox {
             let distance = |colour: &[f32; 3]| (colour[channel] - mean[channel]).powi(2);
             colours.iter().map(distance).sum()
         });
-        // A mean's rounding leaves a flat box a little spread.
         let same = colours.iter().all(|colour| {
             let first = colours[0].map(f32::to_bits);
             colour.map(f32::to_bits) == first
@@ -350,7 +329,6 @@ fn lanczos(x: f32) -> f32 {
     }
 }
 
-// Clamped to a byte's range first.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn byte(channel: f32) -> u8 {
     (channel.clamp(0.0, 1.0) * 255.0).round() as u8
@@ -380,7 +358,6 @@ mod tests {
         (image, rgba)
     }
 
-    /// A blue-to-red sky and a green logo, whose D is all of its first 212 columns.
     #[test]
     fn each_picture_has_its_size_its_palette_and_its_part_of_the_title() {
         let sky = level(1280, 720, |x, _| {
@@ -404,7 +381,6 @@ mod tests {
             let (_, file) = art.iter().find(|(path, _)| path.ends_with(name)).unwrap();
             let (image, _) = decoded(file);
             assert_eq!((image.width, image.height), (width, height), "{name}");
-            // IHDR's bit depth and colour type: 8 bits, indexed.
             assert_eq!(file[24..26], [8, 3], "{name}");
         }
         let green = [0, 255, 0, 255];

@@ -1,21 +1,6 @@
-//! `tools page-diff <pc.jsonl> <ours.jsonl>`: compares settled pages, the recorder's `page` records
-//! (`recorder/proxy/src/drawlist/page.rs`) against the same records from our engine.
+//! Compares settled pages, the recorder's `page` records against marie's.
 //!
-//! A page is paired by its label, message id and segment when both records carry them, else by its ordinal among
-//! the shown pages (records with a `frame`) of each run: both runs start at one place and take the same picks.
-//! Pictures pair by file hash, in order within one file. A rect edge 1 px or less apart and an alpha 1 of 255 or
-//! less apart pass. Alpha compares as the vertex alpha times the texture-factor alpha: our engine has one colour
-//! alpha and writes a factor of 255. A record whose `glyphs` is null (ours, before glyphs are laid out) has no glyph
-//! findings. Our pages in labels the PC never reached, or past its last page, are counted, not findings: the PC's run
-//! stops earlier. A key
-//! ours records more than once is its own finding. Findings are counted by kind; each kind lists its labels and its
-//! first three pages, the pages the PC marks still first: on a page the PC marks `moving` a fade or pan runs under it,
-//! so what stays there is a tween's phase within a PC frame or two.
-//!
-//! Pictures also compare by order: two that overlap and that both pages draw, in the other order, are a `picture
-//! order` finding ([`reordered`]). A glyph page whose count and box agree compares its rect hash (`glyph rects`). The
-//! fields moving-9 added, each picture's tint, the glyph fill and edge colours and the display clear, compare where
-//! both records carry them, so older records still read.
+//! Fields only one record carries are not compared. Pages past the PC's run are counted, not findings.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -27,10 +12,9 @@ use serde_json::Value;
 const PIXEL: i64 = 256;
 const ALPHA_TOLERANCE: i64 = 1;
 const SHOWN: usize = 3;
-/// Pictures pair for their order by their top-left to 2 px (512 in 1/256 px).
+/// 2 px.
 const ORDER_GRID: i64 = 512;
 
-/// A picture's file, its top-left on the order grid and its count there.
 type OrderKey = (String, i64, i64, usize);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,42 +24,32 @@ struct Picture {
     alpha: i64,
     factor: i64,
     blend: [i64; 2],
-    /// The vertex RGB, `rrggbb`; `None` in records before moving-9.
+    /// `rrggbb`. `None` in older records.
     tint: Option<String>,
-    /// From moving-10 on, `None` before and where a side does not know it: the texture part shown in texels to
-    /// 1/256, the turn and mirror (0 upright), stage 0's sampling and the blend op, alpha test, colour write, alpha reference and alpha function.
+    /// The part shown, in 1/256 texel. `None` in older records.
     uv: Option<[i64; 4]>,
     turn: Option<i64>,
     sampling: Option<[i64; 3]>,
     states: Option<[i64; 5]>,
 }
 
-/// One line of glyphs: its rects' hash, its box and its glyph count.
 type GlyphLine = (String, [f64; 4], i64);
 
 #[derive(Debug, Clone, PartialEq)]
 struct Page {
-    /// Label, message id and segment, when the record carries them.
     key: Option<(String, i64, i64)>,
     ordinal: usize,
     pictures: Vec<Picture>,
-    /// `None` where the record lays out no glyphs.
     glyphs: Option<i64>,
     glyph_box: Option<[f64; 4]>,
-    /// A hash of every glyph rect in draw order.
     glyph_hash: Option<String>,
-    /// A count per glyph fill and edge ARGB pair; `None` in records before moving-9.
     glyph_colours: Option<BTreeMap<String, i64>>,
-    /// The display clear's ARGB; `None` in records before moving-9 and where no clear ran.
     clear: Option<String>,
-    /// `None` in records before moving-10.
     glyph_lines: Option<Vec<GlyphLine>>,
-    /// Each capture target drawn into: its draw count and their box. Ours counts tiles where the PC draws one quad
-    /// per picture, so only the targets and their boxes compare. `None` before moving-10.
+    /// Ours counts tiles where the PC draws one quad per picture, so the draw counts do not compare.
     captures: Option<Vec<[i64; 5]>>,
-    /// The PC's record marks the frame after it folded differently: a fade or pan was running under the page.
+    /// A fade or pan was running under the PC's page.
     moving: bool,
-    /// The frame the record folded.
     frame: Option<i64>,
 }
 
@@ -94,13 +68,12 @@ impl Page {
     }
 }
 
-/// The recorder's names of an untextured quad, `colour:rrggbb` (FNV-1a 64): black, white and red. Ours draws one
-/// clipped to the display, the PC a page-size quad, so both clip before a place compares (pages-10's `causes.py`).
+/// FNV-1a 64 of `colour:rrggbb` for black, white and red. The PC draws such a quad page-size, ours clipped to the
+/// display.
 const COLOURS: [&str; 3] = ["8ac7b3f360f0ee5d", "4cc02a2422b9b97d", "372f24a74887663d"];
 const DISPLAY: [i64; 2] = [1280 * PIXEL, 720 * PIXEL];
 
-/// A picture wholly outside the display shows nothing: the PC draws some (moving-11: `r_6_6_h` 8423-8425 past the
-/// left edge, `ka_9_ka_09_d` 16799.1 past the right), ours culls them.
+/// The PC draws some pictures wholly outside the display. Ours culls them.
 fn on_display(picture: &Picture) -> bool {
     let [left, top, right, bottom] = picture.rect;
     left.min(right) < DISPLAY[0]
@@ -214,7 +187,6 @@ fn parse(text: &str) -> Vec<Page> {
         .collect()
 }
 
-/// One of ours' frames, `tools page-fold --frames`'s `frame` record: its number, time in ms and pictures.
 struct Frame {
     number: i64,
     ms: f64,
@@ -242,25 +214,21 @@ fn frames(text: &str) -> Vec<Frame> {
         .collect()
 }
 
-/// What a picture finding holds for the clock to test: the PC's picture, or the PC's count of a file's copies.
 #[derive(Debug, Clone)]
 enum Probe {
     Value(Box<Picture>),
     Count(String, usize),
 }
 
-/// One finding: its kind, the page it was found on, and for a picture finding its probe and ours' page frame.
 type Finding = (&'static str, Page, Option<(Probe, Option<i64>)>);
-/// A page's label, message and segment.
 type Key = (String, i64, i64);
 
-/// A PC frame at 60 Hz and the PC's largest load (pages-12 item 3, 999 ms), in ms.
+/// A PC frame at 60 Hz.
 const PC_FRAME_MS: f64 = 17.0;
 const LOAD_MS: f64 = 1000.0;
 
-/// moving-1's clock (`classify.py`, moved here in moving-11): a picture finding is the clock when ours' own frames
-/// hold the PC's value at a time d from ours' page with -17 <= d <= 1000 ms, the PC's phase later by its load. A
-/// place or alpha may lie between two of ours' frames, at one fraction for every edge that moves.
+/// A picture finding is the clock's when ours' own frames hold the PC's value from one PC frame before ours' page to
+/// [`LOAD_MS`] after it.
 fn is_clock(kind: &str, probe: &Probe, page_frame: i64, frames: &[Frame]) -> bool {
     let Some(at) = frames.iter().position(|frame| frame.number == page_frame) else {
         return false;
@@ -308,8 +276,7 @@ fn is_clock(kind: &str, probe: &Probe, page_frame: i64, frames: &[Frame]) -> boo
             } else {
                 PIXEL
             };
-            // A fade's copies pair across frames by rect too: when copies come and go between frames, the n-th
-            // copy of one frame is not the n-th of the next (moving-11: a white quad's staggered fade, 13 to 22).
+            // When copies come and go between frames, the n-th copy of one frame is not the n-th of the next.
             let near = |a: &Picture, b: &Picture| {
                 a.rect
                     .iter()
@@ -334,7 +301,6 @@ fn is_clock(kind: &str, probe: &Probe, page_frame: i64, frames: &[Frame]) -> boo
     }
 }
 
-/// A story SVG's image names as the page records hash them: one SVG a line of `--svg`'s file.
 type Svg = BTreeSet<String>;
 
 fn svgs(text: &str) -> Vec<Svg> {
@@ -343,9 +309,7 @@ fn svgs(text: &str) -> Vec<Svg> {
         .collect()
 }
 
-/// A page's SVG instances: each run of two or more consecutive pictures whose files all belong to one SVG, as the
-/// indexes of its parts. The page records carry no layer, so a run in draw order stands for one layer's instance,
-/// and its first file drawn again starts the next instance of that SVG.
+/// The records carry no layer, so a run's first file drawn again starts the next instance.
 fn instances(pictures: &[Picture], svgs: &[Svg]) -> Vec<Vec<usize>> {
     let mut found = Vec::new();
     let mut at = 0;
@@ -372,10 +336,7 @@ fn instances(pictures: &[Picture], svgs: &[Svg]) -> Vec<Vec<usize>> {
     found
 }
 
-/// main-38: every story SVG instance runs its own clock from its own start (a host that loads six starts six), so
-/// an instance's parts are phase only when ONE time in ours' frames, -17 to 1000 ms from ours' page, gives every
-/// part the PC's alpha and turn at once. Between two frames a part's alpha moves linearly; where its turn flips is
-/// unknown, so either frame's turn holds anywhere between them.
+/// Every SVG instance runs its own clock, so one time must give every part the PC's alpha and turn at once.
 fn is_instance_clock(parts: &[&Picture], page_frame: i64, frames: &[Frame]) -> bool {
     let Some(at) = frames.iter().position(|frame| frame.number == page_frame) else {
         return false;
@@ -422,8 +383,6 @@ fn is_instance_clock(parts: &[&Picture], page_frame: i64, frames: &[Frame]) -> b
     })
 }
 
-/// The fractions of the way from `from` to `to` at which ours' copy shows `pc`'s alpha, within `ALPHA_TOLERANCE`,
-/// and a turn of either end equals `pc`'s; `None` when there are none.
 #[allow(clippy::cast_precision_loss, reason = "alphas are far below 2^52")]
 fn part_times(pc: &Picture, from: &Picture, to: &Picture) -> Option<(f64, f64)> {
     if pc.turn.is_some() && from.turn != pc.turn && to.turn != pc.turn {
@@ -440,8 +399,7 @@ fn part_times(pc: &Picture, from: &Picture, to: &Picture) -> Option<(f64, f64)> 
     (first <= last).then_some((first, last))
 }
 
-/// The fraction of the way from `a` to `b` at which every value of `p` lies, within `tolerance`; `None` when a value
-/// lies outside or the edges that move disagree by over a quarter.
+/// `None` when a value lies outside or the edges that move disagree by over a quarter.
 #[allow(
     clippy::cast_precision_loss,
     reason = "rects in 1/256 px and alphas are far below 2^52"
@@ -467,7 +425,6 @@ fn on_segment(p: &[i64], a: &[i64], b: &[i64], tolerance: i64) -> Option<f64> {
     Some((fractions.iter().sum::<f64>() / fractions.len() as f64).clamp(0.0, 1.0))
 }
 
-/// Pairs each file's copies by place and judges every field both records carry.
 fn compare_pictures(pc: &Page, ours: &Page, found: &mut impl FnMut(&'static str, Option<Probe>)) {
     let mut by_file: BTreeMap<&str, (Vec<&Picture>, Vec<&Picture>)> = BTreeMap::new();
     for picture in &pc.pictures {
@@ -587,9 +544,7 @@ fn compare(pc: &Page, ours: &Page, findings: &mut Vec<Finding>) {
     }
 }
 
-/// Whether two pages' glyph colours (`fill/edge` ARGB to a count) differ past one alpha step a colour: the PC
-/// records some pages with the last glyph's fade at 0xfe where ours holds 0xff (pages-last: 76 of 76 glyph colour
-/// findings on g-078, g-079, g-083, `glyph-fe.py`), as pictures pass within `ALPHA_TOLERANCE`.
+/// The PC records some pages with the last glyph's fade at 0xfe where ours holds 0xff, so one alpha step passes.
 fn colours_apart(pc: &BTreeMap<String, i64>, ours: &BTreeMap<String, i64>) -> bool {
     let glyphs = |counts: &BTreeMap<String, i64>| -> Option<Vec<[u32; 2]>> {
         let mut glyphs = Vec::new();
@@ -617,9 +572,8 @@ fn colours_apart(pc: &BTreeMap<String, i64>, ours: &BTreeMap<String, i64>) -> bo
             .any(|(x, y)| apart(x[0], y[0]) || apart(x[1], y[1]))
 }
 
-/// A picture's states as they draw: under a source-alpha blend (D3D9 `SRCALPHA`, 5) a texel of alpha 0 adds nothing,
-/// so the PC's alpha test that drops only those (on, reference 1, `GREATEREQUAL` 7: moving-11 row 125) draws as no
-/// test (off, reference 0, `ALWAYS` 8), as ours draws (pages-last: every picture of g-083 on both sides).
+/// Under a source-alpha blend (`SRCALPHA`, 5) a texel of alpha 0 adds nothing, so an alpha test that drops only those
+/// (reference 1, `GREATEREQUAL` 7) draws as no test.
 fn drawn_states(picture: &Picture) -> Option<[i64; 5]> {
     let [op, test, write, reference, function] = picture.states?;
     let drops_only_clear = test == 1 && reference == 1 && function == 7;
@@ -629,8 +583,7 @@ fn drawn_states(picture: &Picture) -> Option<[i64; 5]> {
     picture.states
 }
 
-/// A file's copies pair by place: the nearest pair of rects first, ties in draw order. Paired in draw order, one
-/// file drawn several times a page reads its copies' fields crossed (moving-11: l-061's 20 turn findings).
+/// Draw order alone would cross the fields of a file drawn several times.
 fn by_place<'a>(pc: &[&'a Picture], ours: &[&'a Picture]) -> Vec<(&'a Picture, &'a Picture)> {
     let distance = |a: &Picture, b: &Picture| -> i64 {
         a.rect.iter().zip(&b.rect).map(|(x, y)| (x - y).abs()).sum()
@@ -659,7 +612,6 @@ fn by_place<'a>(pc: &[&'a Picture], ours: &[&'a Picture]) -> Vec<(&'a Picture, &
     pairs
 }
 
-/// Lines of the same count whose rects differ, or whose boxes sit over a pixel apart; or a different count of lines.
 fn lines_apart(pc: &[GlyphLine], ours: &[GlyphLine]) -> bool {
     pc.len() != ours.len()
         || pc.iter().zip(ours).any(|(a, b)| {
@@ -667,9 +619,7 @@ fn lines_apart(pc: &[GlyphLine], ours: &[GlyphLine]) -> bool {
         })
 }
 
-/// Two pictures both pages draw, overlapping, in the other order. A picture is keyed by its file, its top-left to
-/// 2 px and its count at that key, so a file drawn on more items on one side still pairs by place (moving-8's
-/// `order2.py`: keyed by file alone, 73 of 296 pages read as reordered).
+/// A picture is keyed by place too, since one side can draw a file more often.
 fn reordered(pc: &Page, ours: &Page) -> bool {
     let keyed = |page: &Page| -> Vec<(OrderKey, [i64; 4])> {
         let mut counts: BTreeMap<(String, i64, i64), usize> = BTreeMap::new();
@@ -706,11 +656,7 @@ fn reordered(pc: &Page, ours: &Page) -> bool {
     })
 }
 
-/// Ours' pages by key and visit (0 the first), and how many pages lie past ours' run. The run ends at the PC's last
-/// page, at the visit the PC ended on: a hub label that ours goes on to visit again (pages-last l-053: `r_3_3_f`'s
-/// choices came back to its page twice after the PC stopped) is past it, and one the PC ended on at its fourth visit
-/// (l-057) is not past it before the fourth. A key shown within the run more often than the PC
-/// shows it is a finding; a hub the PC also comes back to pairs visit by visit (main-40: l-108's `r_3_3_f`).
+/// The PC's run ends on some visit of its last page, and a hub label is visited more than once.
 fn visits<'a>(
     ours: &'a [Page],
     pc: &[Page],
@@ -735,7 +681,6 @@ fn visits<'a>(
 
 type Visit = (Option<Key>, usize);
 
-/// Each page with its key and how many times that key came before it.
 fn numbered(pages: &[Page]) -> Vec<(Visit, &Page)> {
     let mut seen: BTreeMap<&Option<Key>, usize> = BTreeMap::new();
     pages
@@ -749,8 +694,6 @@ fn numbered(pages: &[Page]) -> Vec<(Visit, &Page)> {
         .collect()
 }
 
-/// Splits the findings the clock explains from the rest: a part of a story SVG instance by the instance's one clock
-/// ([`is_instance_clock`]), any other picture finding by its own ([`is_clock`]).
 fn split_clock(
     findings: Vec<Finding>,
     frames: &[Frame],
@@ -791,7 +734,7 @@ fn split_clock(
 
 fn report(pc: &[Page], ours: &[Page], frames: &[Frame], svgs: &[Svg]) -> String {
     let mut findings = Vec::new();
-    // A page before the label's first message has no key (l-001's first). It pairs as its own key, and the rest keep theirs.
+    // A page before the label's first message has no key. It pairs as its own key.
     let keyed = [pc, ours]
         .iter()
         .all(|pages| pages.iter().any(|page| page.key.is_some()));
@@ -1077,8 +1020,6 @@ mod tests {
         assert!(still < moved);
     }
 
-    /// Two overlapping pictures drawn the other way round are found; apart, or with one file drawn twice on one side,
-    /// they are not (moving-8: 223 pages drew two pictures the wrong way round and no tool said so).
     #[test]
     fn overlapping_pictures_in_the_other_order_are_found() {
         let back = r#"["00000000000000aa",0,0,327680,184320,255,255,5,6]"#;
@@ -1108,7 +1049,6 @@ mod tests {
         assert!(!more.contains("picture order"));
     }
 
-    /// Fields moving-9 added: each is judged when both records carry it, and an older record without them is read.
     #[test]
     fn glyph_rects_and_colours_tint_and_the_clear_are_judged() {
         let new = PAGE.replace("255,5,6]", r#"255,5,6,"ffffff"]"#).replace(
@@ -1134,7 +1074,6 @@ mod tests {
         }
     }
 
-    /// A colour quad compares on the display only: the PC's page-size black quad and ours clipped to the display agree.
     #[test]
     fn a_colour_quad_compares_clipped_to_the_display() {
         let black = |rect: &str| {
@@ -1239,9 +1178,6 @@ mod tests {
         assert!(report(&pc, &turned, &[], &[]).contains("picture turn\t2"));
     }
 
-    /// moving-11: the clock class from moving-1's `classify.py`. A PC alpha that ours' own picture reaches 200 ms
-    /// after ours' page is the clock, counted apart; one that ours never shows in the second after is a finding, and
-    /// so is a turn ours never shows; a turn ours shows 100 ms on (a cycling SVG's flip) is the clock.
     #[test]
     fn a_value_ours_reaches_after_its_page_is_the_clock() {
         let at = |alpha: i64, turn: i64| {
@@ -1283,7 +1219,6 @@ mod tests {
         assert!(report(&mirrored, &ours, &ours_frames, &[]).contains("picture turn\t1"));
     }
 
-    /// moving-11: a fading copy that moves to another index between frames still pairs by its rect.
     #[test]
     fn a_fading_copy_pairs_across_frames_by_rect() {
         let quad = |x: i64, alpha: i64| {
@@ -1334,9 +1269,6 @@ mod tests {
         assert!(report(&edge, &parse(PAGE), &[], &[]).contains("picture only on the PC\t1"));
     }
 
-    /// main-38: one clock per SVG instance. Six instances of one two-part SVG, each ours' frames show at the PC's
-    /// alphas at its own time, are phase; one instance whose two parts reach the PC's alphas only at two different
-    /// times is a finding, though each part alone is the clock.
     #[test]
     fn an_svg_instance_is_phase_only_when_one_time_gives_every_part() {
         let part = |file: &str, slot: i64, alpha: i64| {
@@ -1370,7 +1302,6 @@ mod tests {
                 .collect()
         };
         let svg = svgs("00000000000000aa 00000000000000bb\n");
-        // Instance k shows the PC's (100, 50) on ours' frame k + 1 only.
         let at = |frame_index: i64| {
             move |k: i64| {
                 if k + 1 == frame_index {
@@ -1395,7 +1326,6 @@ mod tests {
             "{found}"
         );
 
-        // One instance: part aa reaches 100 only on frame 1, part bb 50 only on frame 3.
         let split = |n: i64| {
             let a = if n == 1 { 100 } else { 10 };
             let b = if n == 3 { 50 } else { 200 };

@@ -1,7 +1,5 @@
-//! `tools choice-check <data-dir> [<label>...]`: every choice of the script, reached by reading, by a normal, a high and a held skip,
-//! by the jump to the next choice and by a load of a save at it, with pictures that load as slowly as the Vita's. By the
-//! layers drawn: no option's text without its plate, none over a scene that is not the choice's, and none under a
-//! message window once the choice stands. Labels, frames and counts only, never game text.
+//! Checks every choice of the script, however it is reached: no option's text is drawn without its plate, over another
+//! scene or under a message window.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
@@ -19,19 +17,16 @@ use vm::{Stop, Vm};
 use crate::archives::Archives;
 use crate::engine_sweep::{Measure, start};
 
-/// Frames one picture takes, one after the other, as `marie --vita-pace` has them.
+/// Frames one picture takes, as `marie --vita-pace` has them.
 const LOAD_FRAMES: u64 = 4;
-/// Frames a picture nothing asks for stays in.
 const KEPT_FRAMES: u64 = 90;
-/// Frames a choice stands before its settled frame is read: past its fade in and the window's fade out.
+/// Past the choice's fade in and the window's fade out.
 const STANDS: u64 = 60;
-/// Frames between a reader's presses.
 const READ_FRAMES: u64 = 8;
 const CAP_FRAMES: u64 = 60_000;
-/// Frames the jump may take: `auto` asks for it on a label's first page or not at all.
+/// `auto` asks for the jump on a label's first page or not at all.
 const JUMP_FRAMES: u64 = 3_000;
 const THREADS: usize = 8;
-/// Waits and instructions a label may take to its choice.
 const WAITS: u32 = 100_000;
 const BUDGET: u32 = 10_000_000;
 
@@ -52,12 +47,10 @@ const WAYS: [Way; 5] = [
     Way::Jump,
 ];
 
-/// [`Measure`]'s pictures, in one after another.
 struct Slow<'a> {
     inner: Measure<'a>,
     frame: u64,
     last: u64,
-    /// The frame each picture is in on and was last asked for on.
     due: HashMap<String, [u64; 2]>,
 }
 
@@ -133,11 +126,10 @@ impl Pictures for Slow<'_> {
     }
 }
 
-/// The labels a run entered from its own on.
 struct Labels {
     target: String,
     entered: Vec<String>,
-    /// The script passed the title's label: `g_pro` set before it would open the title.
+    /// `g_pro` is set before the script would open the title.
     past_title: bool,
 }
 
@@ -153,14 +145,11 @@ impl Sink for Labels {
     }
 }
 
-/// What the frames of one choice drew.
 #[derive(Debug, Default)]
 struct Seen {
-    /// Frames the open choice waited for its options.
     waited: u64,
     bare: u64,
     kept: u64,
-    /// Frames with options and the window's art over one of them.
     going: u64,
     settled_overlap: bool,
 }
@@ -186,7 +175,6 @@ const fn to_f32(value: u32) -> f32 {
     value as f32
 }
 
-/// Whether the window's art or its text stands over an option.
 fn overlaps(engine: &Engine<'_>, count: usize) -> bool {
     let options = engine.choice_screen.tap_targets(count);
     engine.scene.window.iter().any(|layer| {
@@ -205,7 +193,6 @@ fn overlaps(engine: &Engine<'_>, count: usize) -> bool {
     }) || (engine.text_alpha() > 0.0 && !engine.page.is_empty())
 }
 
-/// Steps `engine` while its choice of `count` stands to settle.
 fn watch(
     engine: &mut Engine<'_>,
     pictures: &mut Slow<'_>,
@@ -250,7 +237,6 @@ fn watch(
     Ok(seen)
 }
 
-/// Every choice from `label` to the next label, reached by `way`, and by a load at it after a read one.
 fn walk(
     exec: &Exec,
     archives: &Archives,
@@ -329,7 +315,6 @@ fn walk(
     Ok(found)
 }
 
-/// Whether the script opens a choice between `label` and the next one, by its own calls alone.
 fn has_choice(exec: &Exec, label: &str) -> Result<bool, String> {
     let mut vm = Vm::new(exec);
     vm.start_label(label).map_err(|error| error.to_string())?;
@@ -358,7 +343,6 @@ fn has_choice(exec: &Exec, label: &str) -> Result<bool, String> {
     Ok(false)
 }
 
-/// Runs `job` on each of `items` over [`THREADS`] threads.
 fn each<T: Sync>(items: &[T], job: impl Fn(&T) + Sync) {
     let next = AtomicUsize::new(0);
     std::thread::scope(|scope| {

@@ -1,8 +1,8 @@
-//! Writes the Amantes amentes global save that `malie_fabula.exe`'s route-clear gate reads: one 4-byte record `g_ex`
-//! set to 1 (research/pc-data.md "Route-clear gate"), and with `--g-pro` a second, `g_pro` set to 1, which `title.nut`
-//! reads to skip the first-boot prologue. The layout is the engine's own writer's: a u32 record count,
-//! then per record a u32 name length in bytes with the top bit set (UTF-16), the UTF-16LE name with its NUL, a u32
-//! value size and the value, all little-endian.
+//! Writes the global save that `malie_fabula.exe`'s route-clear gate reads, with `g_ex` set to 1. `g_pro` set to 1
+//! makes `title.nut` skip the first-boot prologue. Never write it over the player's own save.
+//!
+//! The layout is a u32 record count, then per record a u32 name length in bytes with the top bit set (UTF-16), the
+//! UTF-16LE name with its NUL, a u32 value size and the value, all little-endian.
 
 use std::fs::OpenOptions;
 use std::io::{ErrorKind, Write};
@@ -31,7 +31,6 @@ fn record(name: &str, value: &[u8]) -> Vec<u8> {
 pub struct Options {
     pub replace_own: bool,
     pub g_pro: bool,
-    /// Further global flags to set, as `extra/story.csv` names them.
     pub flags: Vec<String>,
 }
 
@@ -62,13 +61,11 @@ fn own_flags(g_pro: bool) -> Vec<String> {
     names.iter().map(|&name| name.to_owned()).collect()
 }
 
-/// A global save with each of `names` set to 1.
 pub fn flags(names: &[impl AsRef<str>]) -> Vec<u8> {
     let ones: Vec<(&str, u32)> = names.iter().map(|name| (name.as_ref(), 1)).collect();
     flags_of(&ones)
 }
 
-/// [`flags`] with a value for each.
 pub fn flags_of(values: &[(&str, u32)]) -> Vec<u8> {
     let records: Vec<Vec<u8>> = values
         .iter()
@@ -78,8 +75,7 @@ pub fn flags_of(values: &[(&str, u32)]) -> Vec<u8> {
     [count.to_le_bytes().to_vec(), records.concat()].concat()
 }
 
-/// Creates `path` with the save. An existing file is never touched, except with `replace_own` when its bytes are
-/// exactly the save this tool writes with the same options; another file is refused either way.
+/// `replace_own` overwrites a file only when its bytes are exactly the save this tool writes with the same options.
 pub fn run(path: &Path, options: &Options) -> Result<(), String> {
     let save = flags(&[own_flags(options.g_pro), options.flags.clone()].concat());
     if options.replace_own {

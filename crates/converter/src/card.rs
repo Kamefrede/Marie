@@ -1,21 +1,15 @@
-//! Finds a Vita's memory card among the PC's drives, as `VitaShell`'s USB connection shows it: `ux0:` as a drive.
-
 use std::path::{Path, PathBuf};
 
-/// The drives that are a Vita's memory card: drive letters on Windows, and what is mounted under `/media/$USER`,
-/// `/run/media/$USER` and `/mnt` elsewhere.
 #[must_use]
 pub fn mounted() -> Vec<PathBuf> {
     among(drives())
 }
 
-/// The folders of `roots` that are a Vita's memory card.
 pub fn among(roots: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
     roots.into_iter().filter(|root| is_card(root)).collect()
 }
 
-/// Whether `root` holds an installed Vita program, `app/<title id>/sce_sys/param.sfo`. Every card that can run Marie
-/// has one: `VitaShell`, which connects it, is one itself.
+/// Every card that can run Marie has an installed program: `VitaShell`, which connects it, is one itself.
 fn is_card(root: &Path) -> bool {
     children(&root.join("app"))
         .iter()

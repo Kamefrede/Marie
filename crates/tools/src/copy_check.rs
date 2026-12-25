@@ -1,6 +1,4 @@
-//! `copy-check FILE...`: a Vita run's baked filter copy (`copy-<picture>.bin`, vita-app's `dump-copies.txt`) against
-//! its picture's texels decoded here and mapped as the PC maps them: inv per channel, col by `Filter::table` at the
-//! PC's luminance. Prints, per level, the texels compared and how many differ by 1 and by more.
+//! Compares a Vita run's baked filter copy with its picture's texels mapped as the PC maps them.
 
 use std::fs;
 
@@ -56,7 +54,7 @@ pub fn run(paths: &[String]) -> Result<(), String> {
             let source_bytes = stored_bytes(format, level_width, level_height);
             let copy_bytes = w * h * 4;
             let decoded = decode(format, &source[..source_bytes], w, h);
-            // Vita3K writes a swizzled colour surface back in rows; the Vita would write it swizzled.
+            // Vita3K writes a swizzled colour surface back in rows.
             let copied = if std::env::var_os("COPY_CHECK_SWIZZLED").is_some() {
                 unswizzle_blocks(&copy[..copy_bytes], 4, w, h)
             } else {
@@ -99,7 +97,7 @@ pub fn run(paths: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// The bytes a swizzled `width` x `height` level takes: its power-of-two grid of blocks or texels.
+/// A swizzled level is stored as a power-of-two grid of blocks or texels.
 fn stored_bytes(format: Option<Format>, width: u32, height: u32) -> usize {
     format.map_or_else(
         || width.next_power_of_two() as usize * height.next_power_of_two() as usize * 4,
@@ -126,8 +124,7 @@ fn decode(format: Option<Format>, stored: &[u8], width: usize, height: usize) ->
     rgba
 }
 
-/// Whether `baked` is `texel` mapped after a decoder rounding each channel one step otherwise (`Vita3K`'s BC
-/// decode against texpresso's).
+/// `Vita3K`'s BC decode and texpresso's can round a channel one step apart.
 fn decode_step(
     filter: Filter,
     table: &[gfx::Rgba; 256],
@@ -143,7 +140,6 @@ fn decode_step(
     })
 }
 
-/// The render-wgpu `filtered` program's sum, in integers.
 fn map(filter: Filter, table: &[gfx::Rgba; 256], texel: gfx::Rgba) -> gfx::Rgba {
     let [red, green, blue, alpha] = texel.map(i32::from);
     let colour = [red, green, blue];

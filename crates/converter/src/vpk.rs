@@ -1,21 +1,15 @@
-//! The VPK the player installs: the release's own, which this program carries, with the home screen's pictures added.
+//! The release's VPK with the home screen's pictures added.
 //!
-//! A VPK is a zip archive: its files one after another, then the central directory that lists them, then an end record.
-//! PNGs are compressed already, so the new files go in stored, after the last one there.
+//! A VPK is a zip archive. PNGs are compressed already, so the new files go in stored.
 
 const LOCAL_HEADER: u32 = 0x0403_4b50;
 const DIRECTORY_ENTRY: u32 = 0x0201_4b50;
 const END_RECORD: u32 = 0x0605_4b50;
 const END_LENGTH: usize = 22;
-/// Zip's format 2.0, which every reader takes.
 const VERSION: u16 = 20;
 /// 1 January 1980, the first day a zip can name: the same inputs give the same VPK.
 const DATE: u16 = 0x21;
 
-/// `vpk` with `files`, by their names in it, added.
-///
-/// # Errors
-/// When `vpk` is no plain zip archive, holds one of the names already, or grows past what a plain one holds.
 pub fn with_files(vpk: &[u8], files: &[(&str, Vec<u8>)]) -> Result<Vec<u8>, String> {
     let (directory, count) = directory(vpk).ok_or("the VPK this program carries is damaged")?;
     let mut zip = vpk[..directory.start].to_vec();
@@ -68,8 +62,7 @@ pub fn with_files(vpk: &[u8], files: &[(&str, Vec<u8>)]) -> Result<Vec<u8>, Stri
     Ok(zip)
 }
 
-/// Where the central directory lies and how many files it lists. `vita-pack-vpk` writes no comment, so the end record is
-/// the last thing in the file.
+/// `vita-pack-vpk` writes no comment, so the end record is the last thing in the file.
 fn directory(vpk: &[u8]) -> Option<(std::ops::Range<usize>, u16)> {
     let end_at = vpk.len().checked_sub(END_LENGTH)?;
     let end = &vpk[end_at..];
@@ -93,14 +86,12 @@ fn small(length: usize) -> Result<u32, String> {
 mod tests {
     use super::with_files;
 
-    /// A zip with no files.
     fn empty() -> Vec<u8> {
         let mut zip = super::END_RECORD.to_le_bytes().to_vec();
         zip.extend([0; 18]);
         zip
     }
 
-    /// Python's own reader lists and checks what was added, in one step and in two.
     #[test]
     fn another_zip_reader_takes_the_files_that_were_added() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

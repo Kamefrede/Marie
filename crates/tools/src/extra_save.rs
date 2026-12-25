@@ -1,9 +1,8 @@
-//! `tools extra-save <save tree>` marks every CG variant and movie seen in each `cgmode.dat` under a save tree the
-//! recorder made, so a PC run shows Extra with everything unlocked (research/screens.md, "Extra, read for the build").
-//! The file's layout is the exe's own (`0x67f060` reads it, `0x67f150` writes it): a u32 `SaveDataCode`, a u32 entry
-//! count, then per entry a u32 byte length with the top bit set (UTF-16), the UTF-16LE name with its NUL, and a u32
-//! seen word. The code is the tree's own and is kept; only the seen words change. A file that does not parse to its
-//! last byte is left alone.
+//! Marks every CG variant and movie seen in each `cgmode.dat` under a recorder's save tree. Never run it on the
+//! player's own saves.
+//!
+//! The file is a u32 `SaveDataCode`, a u32 entry count, then per entry a u32 byte length with the top bit set
+//! (UTF-16), the UTF-16LE name with its NUL, and a u32 seen word.
 
 use std::path::{Path, PathBuf};
 
@@ -14,7 +13,6 @@ fn u32_at(data: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(bytes.try_into().ok()?))
 }
 
-/// The offsets of every entry's seen word, when `data` is a whole `cgmode.dat`.
 fn seen_words(data: &[u8]) -> Option<Vec<usize>> {
     let count = u32_at(data, 4)?;
     let mut at = 8usize;
@@ -33,7 +31,6 @@ fn seen_words(data: &[u8]) -> Option<Vec<usize>> {
     (at == data.len()).then_some(words)
 }
 
-/// Sets every seen word to 1; returns the number of entries, or `None` when the bytes are not a whole `cgmode.dat`.
 fn unlock(data: &mut [u8]) -> Option<usize> {
     let words = seen_words(data)?;
     for &at in &words {

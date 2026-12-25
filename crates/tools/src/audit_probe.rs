@@ -1,5 +1,4 @@
-//! `tools audit-probe <data-dir> <label>...`: what a reader can do on a split page's screens, each compared with an
-//! unbroken read. Labels, ids and counts only.
+//! Compares what a reader can do on a split page's screens with an unbroken read.
 
 use std::path::Path;
 
@@ -9,15 +8,12 @@ use format::exec::Exec;
 use crate::archives::Archives;
 use crate::engine_sweep::{Log, Measure, start};
 
-/// Frames a voice is taken to sound for.
 const VOICE: u64 = 90;
-/// Waits compared after each act.
 const TRAIL: usize = 6;
 
-/// A page wait: the last message, the page's length, the letters on show and whether the text shows.
+/// The last message, the page's length, the letters on show and whether the text shows.
 type Wait = (u32, usize, Option<std::ops::Range<usize>>, bool);
 
-/// A store whose saves succeed: its thumbnail is a black frame.
 pub fn store() -> saves::slot::Memory {
     saves::slot::Memory {
         frame: Some(saves::slot::Thumbnail::scaled(
@@ -59,7 +55,6 @@ impl<'a> Probe<'a> {
         let mut probe = Self::new(self.exec, self.archives, "r_1")?;
         probe.step()?;
         probe.engine.load(save.clone(), &mut probe.pictures)?;
-        // Its black and its fades over.
         probe.steps(90)?;
         Ok(probe)
     }
@@ -103,14 +98,13 @@ impl<'a> Probe<'a> {
             .is_ok_and(|save| save.reveal[0] < save.reveal[1])
     }
 
-    /// Runs to the next settled page wait: false at a choice, the title or after too long.
+    /// False at a choice, the title or after too long.
     fn settle(&mut self) -> Result<bool, String> {
         for _ in 0..3_000 {
             if self.engine.choice().is_some() || self.engine.title.is_some() {
                 return Ok(false);
             }
             if self.engine.save().is_ok() && !self.engine.shown().messages.is_empty() {
-                // Its window fade over.
                 self.steps(12)?;
                 return Ok(self.engine.save().is_ok());
             }
@@ -196,7 +190,6 @@ fn show_backlog(engine: &mut Engine) {
     );
 }
 
-/// The skip tapped on, left `frames`, tapped off: where the read then stands.
 fn skipped(
     probe: &Probe,
     save: &saves::Save,
@@ -236,7 +229,6 @@ fn skipped(
     Ok(())
 }
 
-/// Auto with Config's `autovoice` off, stopped in the middle of the page.
 fn voice_only(exec: &Exec, archives: &Archives, label: &str) -> Result<(), String> {
     for (key, nth) in [Input::Cancel, Input::Auto]
         .into_iter()
@@ -270,7 +262,6 @@ fn voice_only(exec: &Exec, archives: &Archives, label: &str) -> Result<(), Strin
     Ok(())
 }
 
-/// Reads on from `label` by Confirm or by auto, taking each choice's first option: every wait it stood at.
 fn read_on(
     exec: &Exec,
     archives: &Archives,
@@ -378,7 +369,7 @@ pub fn reads(data_dir: &Path, labels: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// The Vita's R tapped twice in the story, with the inputs `vita-app`'s `inputs` sends for it, and with `Skip` alone.
+/// `vita-app` sends both inputs for a tap of R.
 fn skip_button(exec: &Exec, archives: &Archives) -> Result<(), String> {
     for inputs in [&[Input::Skip, Input::PageNext][..], &[Input::Skip][..]] {
         for high in ["FALSE", "TRUE"] {
@@ -407,7 +398,6 @@ fn skip_button(exec: &Exec, archives: &Archives) -> Result<(), String> {
     Ok(())
 }
 
-/// The d-pad's Right pressed and held, its repeats coming every `every` frames after `first`.
 fn right_held(exec: &Exec, archives: &Archives) -> Result<(), String> {
     let mut probe = Probe::new(exec, archives, "r_1")?;
     probe.engine.pad = engine::Pad::Vita;
@@ -423,7 +413,6 @@ fn right_held(exec: &Exec, archives: &Archives) -> Result<(), String> {
     Ok(())
 }
 
-/// Extra opened from the title, a movie played from its tab and left, Extra closed: the sounds before and after.
 fn extra_movie(exec: &Exec, archives: &Archives) -> Result<(), String> {
     for (leave, frames) in [
         (Input::Cancel, 5),
@@ -506,7 +495,6 @@ fn extra_movie(exec: &Exec, archives: &Archives) -> Result<(), String> {
     Ok(())
 }
 
-/// `r_3v2` played with each route picked at New Game and each of its options: the route labels it then enters.
 fn kasumi_lock(exec: &Exec, archives: &Archives) -> Result<(), String> {
     let route_at = exec
         .variables
@@ -572,7 +560,6 @@ fn kasumi_lock(exec: &Exec, archives: &Archives) -> Result<(), String> {
     Ok(())
 }
 
-/// A quick save on `save`'s page, a high skip, the menu's quick load at once: where the read then stands.
 fn quick_load(probe: &Probe, save: &saves::Save, want: &[Wait]) -> Result<(), String> {
     for frames in [1, 3, 10] {
         let mut probe = probe.loaded(save)?;

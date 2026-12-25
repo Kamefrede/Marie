@@ -1,8 +1,4 @@
-//! `tools extra-lists <data dir>` counts what Extra's lists hold, no names printed: `cg.csv`'s rows with an empty
-//! variant before a later one and their repeated variants (the PC's `0x647e00` skips empty names), the CG tab's rows,
-//! pages and variants as built from both editions and those with no file, where each of
-//! `movie.csv`'s movies resolves in the archives, and how many of `music.csv`'s tracks resolve as `bgm/<nn>.ogg`.
-//! `scene.csv`'s rows are printed past their first field (a word the same in every row, counted): ids and the order.
+//! Counts what Extra's lists hold and which of their files the archives lack. Prints no names.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;

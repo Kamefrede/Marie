@@ -1,11 +1,7 @@
-//! `tools frame-work <data-dir> <pages> <label>...`: the most work one frame does, over `pages` pages read from each label
-//! and over as many skipped: letters laid out, glyphs baked, commands applied and those with pictures. Fails past
-//! [`BUDGETS`]. Counts only, never game text.
+//! The most work one frame does over pages read and pages skipped, in counts: they are the same on every machine,
+//! where a time is not.
 //!
-//! `--all-ages` before the labels turns the 18+ scenes off.
-//!
-//! Counts are the same on every machine, so a budget on them holds where a time would not. The frame a route starts on
-//! is left out: it lays out the first page with nothing ahead, under the boot's black.
+//! The frame a route starts on is left out: it lays out the first page under the boot's black.
 
 use std::path::Path;
 
@@ -20,9 +16,7 @@ use trace::{Event, Sink};
 use crate::archives::Archives;
 use crate::engine_sweep::{Measure, font_files, start};
 
-/// Frames a reader takes a page: half a second.
 const READ_FRAMES: u64 = 15;
-/// Frames a page may take on average before the walk counts as stuck.
 const PAGE_FRAMES: u64 = 3_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,8 +25,6 @@ enum Pace {
     Skip,
 }
 
-/// The most a frame may do: what 1,000 pages from each of `r_1`, `r_1_1_d`, `re_12_12_e` and `ma_13_13_r2`, and 160 from
-/// `ka_13_13_m` and `r_1_1_b`, whose choice stands on page 144, took on 2026-12-24. A glyph baked costs about a millisecond on the Vita (an estimate from counts).
 const BUDGETS: [(Pace, Work); 2] = [
     (
         Pace::Read,
@@ -56,7 +48,6 @@ const BUDGETS: [(Pace, Work); 2] = [
     ),
 ];
 
-/// Work done, a frame's or the most any frame did of each kind.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Work {
     letters: usize,
@@ -80,7 +71,6 @@ impl Work {
     }
 }
 
-/// Counts pages.
 #[derive(Default)]
 struct Pages(u64);
 
@@ -90,7 +80,6 @@ impl Sink for Pages {
     }
 }
 
-/// A renderer that holds nothing.
 struct Nowhere;
 
 impl gfx::Renderer for Nowhere {
@@ -121,7 +110,6 @@ impl gfx::Renderer for Nowhere {
     }
 }
 
-/// The letters and glyphs `story` and the engine's own page splits did so far.
 fn text_work(story: &Story, engine: &Engine<'_>) -> [usize; 3] {
     let split = engine
         .run
@@ -136,7 +124,6 @@ fn text_work(story: &Story, engine: &Engine<'_>) -> [usize; 3] {
     ]
 }
 
-/// The most of each kind a frame does over `pages` pages from `label`.
 fn walk(
     exec: &Exec,
     archives: &Archives,

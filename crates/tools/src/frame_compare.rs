@@ -1,6 +1,5 @@
-//! `tools frame-compare`: two 960x544 frames, each a binary PPM, compared per channel. With an edge band (a PGM of
-//! the same size, non-zero on the band, as `tools replay` writes), pixels on the band are counted apart, because two
-//! rasterisers may cover a quad's edge pixels differently. Passes at a maximum difference of 1 outside the band.
+//! Compares two 960x544 binary PPM frames. Pixels on the edge band, a PGM, are counted apart, because two rasterisers
+//! may cover a quad's edge differently.
 
 use std::fs;
 use std::path::Path;
@@ -63,7 +62,6 @@ pub fn run(a: &Path, b: &Path, edges: Option<&Path>) -> Result<(), String> {
     Ok(())
 }
 
-/// The pixel bytes of a binary PPM or PGM with exactly the header `magic`, 960x544 and maximum 255.
 fn read(path: &Path, magic: &str, len: usize) -> Result<Vec<u8>, String> {
     let bytes = fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
     let header = format!("{magic}\n{WIDTH} {HEIGHT}\n255\n");

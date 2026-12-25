@@ -1,5 +1,3 @@
-//! The converter's own `FFmpeg` programs, unpacked into a private temporary folder for as long as they are needed.
-
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::path::{Path, PathBuf};
 
@@ -7,10 +5,8 @@ use flate2::read::GzDecoder;
 use install::movie::Encoder;
 
 const PREFIX: &str = "marie-converter-";
-/// The file a running converter holds locked in its folder.
 const LOCK: &str = "lock";
 
-/// The folder and the programs in it, removed on drop.
 pub struct Unpacked {
     pub encoder: Encoder,
     folder: PathBuf,
@@ -18,11 +14,6 @@ pub struct Unpacked {
 }
 
 impl Unpacked {
-    /// Unpacks the gzipped `ffmpeg` and `ffprobe` into a new folder in `temporary`, after removing the folders of
-    /// converters that were stopped before they could.
-    ///
-    /// # Errors
-    /// When the folder or a program cannot be written.
     pub fn new(temporary: &Path, ffmpeg: &[u8], ffprobe: &[u8]) -> Result<Self, String> {
         remove_abandoned(temporary);
         let folder = new_folder(temporary)?;
@@ -53,8 +44,7 @@ impl Drop for Unpacked {
     }
 }
 
-/// Removes the folders whose converter no longer runs: a player who stops one closes its window, and nothing runs after
-/// that. One without a lock file is being made.
+/// A converter stopped by closing its window cannot clean up. A folder without a lock file is being made.
 fn remove_abandoned(temporary: &Path) {
     let Ok(entries) = fs::read_dir(temporary) else {
         return;
@@ -75,7 +65,6 @@ fn remove_abandoned(temporary: &Path) {
     }
 }
 
-/// Makes a folder only this user can open. A name already taken, by whoever, is not used.
 fn new_folder(temporary: &Path) -> Result<PathBuf, String> {
     let builder = private_folder();
     let mut number = 0;
@@ -156,7 +145,6 @@ mod tests {
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
     }
 
-    /// Another running converter keeps its folder; one that was stopped loses it at the next start.
     #[test]
     fn a_stopped_converters_folder_goes_at_the_next_start() {
         let dir = temporary("stopped");

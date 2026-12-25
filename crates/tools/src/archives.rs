@@ -1,5 +1,3 @@
-//! The game archives in a directory, mounted in order into one merged index.
-
 use std::fs::File;
 use std::path::Path;
 
@@ -7,7 +5,7 @@ use format::cfi::RotateKey;
 use format::exec::Exec;
 use res::{Source as _, Storage, Vfs};
 
-/// Dies irae's archives with their rotate keys: `data1`-`data3` are Amantes amentes, `data4` Acta est Fabula.
+/// `data1`-`data3` are Amantes amentes, `data4` Acta est Fabula.
 const ARCHIVES: [(&str, RotateKey); 4] = [
     ("data1.dat", RotateKey::AMANTES_AMENTES),
     ("data2.dat", RotateKey::AMANTES_AMENTES),
@@ -26,12 +24,10 @@ impl Storage for Files {
 
 pub struct Archives {
     vfs: Vfs<Files>,
-    /// The archive names found and mounted, in mount order.
     pub mounted: Vec<&'static str>,
 }
 
 impl Archives {
-    /// Mounts every Dies irae archive present in `dir`, skipping absent ones.
     pub fn open(dir: &Path) -> Result<Self, String> {
         let mut files = Vec::new();
         let mut keys = Vec::new();
@@ -52,22 +48,18 @@ impl Archives {
         Ok(Self { vfs, mounted })
     }
 
-    /// The script the game plays, the Amantes amentes scenes spliced in when `data3` is there too.
     pub fn script(&self) -> Result<Exec, String> {
         install::script(&self.vfs)
     }
 
-    /// Every path in the merged index.
     pub fn paths(&self) -> impl Iterator<Item = &str> {
         self.vfs.index().iter().map(|(path, _)| path)
     }
 
-    /// Whether the merged index holds `path`.
     pub fn exists(&self, path: &str) -> bool {
         self.vfs.lookup(path).is_some()
     }
 
-    /// The first `len` bytes of `path`, or all of it when shorter.
     pub fn read_head(&self, path: &str, len: usize) -> Result<Vec<u8>, String> {
         let entry = self
             .vfs
