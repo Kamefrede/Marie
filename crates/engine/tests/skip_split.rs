@@ -1,6 +1,3 @@
-//! A high skip splits no page it passes unseen into its screens, and a page it stops on stands on its first screen as
-//! the reader's own turn leaves it.
-
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -12,7 +9,6 @@ use test_script::Script;
 use trace::{Event, Sink};
 
 const PAGES: u32 = 30;
-/// The page each stop is tested on.
 const STOP: u32 = 18;
 
 struct Ignore;
@@ -21,7 +17,6 @@ impl Sink for Ignore {
     fn event(&mut self, _: &Event<'_>) {}
 }
 
-/// One tile for every name, in `delay` frames after it is first asked for.
 struct Slow {
     delay: u64,
     frame: u64,
@@ -79,7 +74,6 @@ impl Pictures for Slow {
     }
 }
 
-/// Pages of two screens, a picture before each, with `at_stop` behind page [`STOP`]'s text in place of its wait.
 fn exec(at_stop: impl Fn(&mut Script)) -> Exec {
     let text = "The jolly fjord keeps going by. ".repeat(12);
     let mut script = Script::new();
@@ -116,7 +110,6 @@ fn step(engine: &mut Engine<'_>, pictures: &mut Slow) {
     pictures.frame += 1;
 }
 
-/// What a page stands as: its messages, its screen, its reveal, the backlog's entries and the save's reveal.
 #[derive(Debug, PartialEq)]
 struct Stands {
     page: Vec<u32>,
@@ -139,7 +132,6 @@ fn stands(engine: &Engine<'_>) -> Stands {
     }
 }
 
-/// How page `page` stands when the reader turns to it: on its first screen, shown whole.
 fn read_to(exec: &Exec, page: u32) -> Stands {
     let mut engine = boot(exec, 0);
     let mut pictures = Slow::new(0);
@@ -157,7 +149,6 @@ fn read_to(exec: &Exec, page: u32) -> Stands {
     panic!("page {page} never came");
 }
 
-/// Skips with the button held `held` frames from page 0, then waits.
 fn skip(exec: &Exec, read: u32, held: usize, delay: u64) -> (Engine<'_>, Slow) {
     let mut engine = boot(exec, read);
     let mut pictures = Slow::new(delay);
@@ -232,7 +223,6 @@ fn a_skip_let_go_stands_on_the_pages_first_screen() {
     }
 }
 
-/// The page goes on from its first screen: a press shows the second, the next one turns the page and marks it read.
 #[test]
 fn an_unread_page_stops_a_skip_on_its_first_screen() {
     let exec = exec(|_| {});

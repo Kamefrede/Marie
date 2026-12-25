@@ -1,6 +1,3 @@
-//! The menu over a page wait in play mode: it opens only there, the script waits under it, and its buttons, Escape and
-//! a click under the bar close it without turning the page.
-
 use engine::file_screen::Mode as FileMode;
 use engine::{Audio, Engine, Input, MaskError, Mode, Pictures, SystemSe, Upload};
 use format::exec::Exec;
@@ -13,7 +10,6 @@ const G_PRO: u32 = 0;
 const FRAME_TEXTURE: u32 = 50;
 const SAVE_FOCUS_TEXTURE: u32 = 51;
 
-/// A made-up bar of two focusable buttons and Auto with the PC's shape: a focused button draws its `_o` picture, which pulses.
 const MENU_SVG: &str = "<svg width='640px' height='360px'><g transform='scale(0.8)'>
     <image id='frame' x='0' y='0' width='1282' height='79' xlink:href='./frame.png' opacity='1'/>
     <defs>
@@ -43,7 +39,6 @@ const YES_NO_SVG: &str = "<svg width='640px' height='360px'><g transform='scale(
     <ui:button tabstop='true' id='no_btn' x='647' y='295' width='310' height='69'/>
     </g></svg>";
 
-/// `mb_input.svg`'s buttons and field.
 const COMMENT_SVG: &str = "<svg width='640px' height='360px'><g transform='scale(0.8)'>
     <ui:button tabstop='true' id='yes_btn' x='325' y='295' width='310' height='69'/>
     <ui:button tabstop='true' id='no_btn' x='647' y='295' width='310' height='69'/>
@@ -73,14 +68,10 @@ const SOUND_SVG: &str = "<svg width='640px' height='360px'><g transform='scale(0
     <ui:custom id='moviepreview' x='851' y='331' width='192' height='109'/>
     <ui:scrollbar id='movie_vol' x='100' y='600' width='493' height='36' min='0' max='100' page='10' bar='29'/>
     </g></svg>";
-/// The preview's texture in [`Menu`].
 const PREVIEW_TEXTURE: TextureId = TextureId(70);
-/// The preview's length in [`Menu`], as the PC's `preview.webm`.
 const PREVIEW_US: u64 = 8_020_000;
 
-/// The story film's texture in [`Menu`].
 const FILM_TEXTURE: TextureId = TextureId(71);
-/// Its length: 60 frames.
 const FILM_US: u64 = 2_000_000;
 
 struct Menu;
@@ -178,12 +169,10 @@ impl Sink for Ignore {
     fn event(&mut self, _: &Event<'_>) {}
 }
 
-/// Message 7's page, then message 8's.
 fn exec() -> Exec {
     exec_of(&[7, 8])
 }
 
-/// A page of each of `messages`.
 fn exec_of(messages: &[u32]) -> Exec {
     let mut script = Script::new();
     for &message in messages {
@@ -206,7 +195,6 @@ fn input(engine: &mut Engine<'_>, input: Input) -> Vec<Audio> {
     std::mem::take(&mut engine.audio)
 }
 
-/// The slot files in `store`, beside the system file a save writes too.
 fn slots(store: &impl saves::slot::Store) -> usize {
     let list = store.list().unwrap();
     list.iter()
@@ -226,10 +214,8 @@ fn shows(engine: &Engine<'_>, texture: u32) -> bool {
 
 const NONE: Vec<Audio> = Vec::new();
 
-/// The file screen's cursor in [`WithFile`].
 const CURSOR_TEXTURE: TextureId = TextureId(60);
 
-/// The 300 ms close and the frame that acts on it.
 const CLOSE_FRAMES: u32 = 10;
 
 fn at_page_wait(exec: &Exec) -> Engine<'_> {
@@ -337,7 +323,6 @@ fn the_arrows_move_the_focus_and_save_opens_the_save_screen() {
     assert_eq!(engine.page, [7]);
 }
 
-/// `file.svg`'s hit rect and the thumbnail's rect, under its root scale.
 const FILE_SVG: &str = "<svg width='640px' height='360px'><g transform='scale(0.8)'>
     <image id='hit' x='124' y='172' width='508' height='148' xlink:href='./cursor.png'/>
     <defs><rect id='item_thumbnl' x='143' y='190' width='197' height='111' fill=''/></defs>
@@ -347,12 +332,10 @@ const FILE_SVG: &str = "<svg width='640px' height='360px'><g transform='scale(0.
     <ui:button id='page_auto_opt' x='224' y='673' width='214' height='47'/>
     </g></svg>";
 
-/// [`Menu`] with `file.svg` and its thumbnail uploads counted.
 #[derive(Default)]
 struct WithFile {
     uploads: u32,
     freed: u32,
-    /// The file screen's SVG and cursor asked for.
     asked: u32,
 }
 
@@ -399,9 +382,6 @@ impl Pictures for WithFile {
     }
 }
 
-/// The desktop's folder of slot files: the menu's Save writes slot 1 with the frame the menu opened over, a pick of the
-/// filled slot asks first, a page turn frees the thumbnail it uploaded, Back gives the page back, and the slot loads
-/// as the page stood.
 #[test]
 fn save_from_the_menu_asks_before_an_overwrite_and_loads_as_the_page_stood() {
     use saves::slot::{Slot, THUMB_HEIGHT, THUMB_WIDTH, Thumbnail};
@@ -493,9 +473,7 @@ fn save_from_the_menu_asks_before_an_overwrite_and_loads_as_the_page_stood() {
     std::fs::remove_dir_all(&store.path).unwrap();
 }
 
-/// With Config's comment item on, as at a fresh install: a pick of an empty slot opens the comment box, Confirm on its
-/// field asks the platform for a text, OK saves with it; over a filled slot the box opens after the overwrite's Yes,
-/// starts from the slot's comment, and Escape saves with that comment (`0x53d8c0` copies the field out only on OK).
+/// The PC copies the comment field out on OK alone, so Escape saves with the slot's own comment.
 #[test]
 fn the_comment_box_saves_its_text_and_escape_keeps_the_slots_own() {
     use saves::slot::{Slot, THUMB_HEIGHT, THUMB_WIDTH, Thumbnail};
@@ -559,8 +537,8 @@ fn the_comment_box_saves_its_text_and_escape_keeps_the_slots_own() {
     input(&mut engine, Input::Confirm);
     step(&mut engine, &mut store, &mut pictures, 16);
     input(&mut engine, Input::Confirm);
-    // Under the overwrite box the cursor eases to 1. The PC builds the slots' pulse and the comment box's ease on one
-    // frame clock after Yes, so the cursor never falls between the boxes (leftovers-20 i2, both tweens at 510).
+    // The PC runs the slots' pulse and the comment box's ease on one clock after Yes, so the cursor never falls
+    // between the boxes.
     let mut last = 0.0;
     for _ in 0..17 {
         step(&mut engine, &mut store, &mut pictures, 1);
@@ -595,8 +573,6 @@ fn the_comment_box_saves_its_text_and_escape_keeps_the_slots_own() {
     std::fs::remove_dir_all(&store.path).unwrap();
 }
 
-/// The texts the system's keyboard hands back go to the slot as typed: accents, a full field, and an emptied field,
-/// which clears the comment the slot had.
 #[test]
 fn a_typed_comment_is_kept_whole_with_its_accents_and_an_empty_one_clears_the_slots() {
     use saves::slot::Slot;
@@ -632,7 +608,6 @@ fn a_typed_comment_is_kept_whole_with_its_accents_and_an_empty_one_clears_the_sl
         input(&mut engine, Input::Confirm);
         step(&mut engine, &mut store, &mut pictures, 16);
         if !before.is_empty() {
-            // The slot is held: its overwrite is asked first.
             input(&mut engine, Input::Confirm);
             step(&mut engine, &mut store, &mut pictures, 17);
         }
@@ -648,8 +623,6 @@ fn a_typed_comment_is_kept_whole_with_its_accents_and_an_empty_one_clears_the_sl
     std::fs::remove_dir_all(&store.path).unwrap();
 }
 
-/// reader-13 `hover` run: the comment box plays `mouseover` as it opens under a pointer already standing on one of its
-/// buttons, once.
 #[test]
 fn the_comment_box_plays_mouseover_as_it_opens_under_the_pointer() {
     let exec = exec();
@@ -685,7 +658,6 @@ fn the_comment_box_plays_mouseover_as_it_opens_under_the_pointer() {
     std::fs::remove_dir_all(&store.path).ok();
 }
 
-/// Steps `frames` frames, the store read before and after each as a platform does.
 fn step(
     engine: &mut Engine<'_>,
     store: &mut impl saves::slot::Store,
@@ -699,12 +671,9 @@ fn step(
     }
 }
 
-/// In a scene's replay the menu's Save, Load, quick save and quick load each close the menu and do nothing: no
-/// screen, no box, no slot written (`0x64ec00`, `0x620280` and `0x64f370` refuse while the replay's flag is up).
 #[test]
 fn a_replay_refuses_save_load_and_the_quick_ones() {
     let exec = exec();
-    // Save, Load, quick save and quick load's middles on the display.
     for x in [153.0, 208.0, 281.0, 480.0] {
         let mut engine = at_page_wait(&exec);
         engine.replaying = Some(0);
@@ -726,8 +695,7 @@ fn a_replay_refuses_save_load_and_the_quick_ones() {
     }
 }
 
-/// The menu's Title asks with translation row 12, and inside a scene's replay with row 13, the second message of
-/// the PC's `0x7bd2d8`. The test's table is empty, so each key shows as the row it misses.
+/// The test's table is empty, so each key shows as the row it misses.
 #[test]
 fn title_in_a_replay_asks_with_the_replays_prompt() {
     let exec = exec();
@@ -760,7 +728,7 @@ fn title_in_a_replay_asks_with_the_replays_prompt() {
     }
 }
 
-/// The screen's 0.5 s mask sweep, in 30 fps frames, to the PC step after the one that draws its end: input waits for it.
+/// The screen's 0.5 s mask sweep in 30 fps frames, with the frames until input is taken.
 const MASK_FRAMES: u64 = 17;
 
 #[test]
@@ -792,7 +760,6 @@ fn a_save_under_the_menu_loads_as_the_page_without_it() {
     let save = engine.save().unwrap();
     engine.load(save, &mut Menu).unwrap();
     assert!(engine.menu.is_none(), "a load opens no menu");
-    // The scene fades in from black over the load's first 24 frames before the page takes an advance.
     steps(&mut engine, 30);
     assert_eq!(engine.page, [7], "the page stands");
     input(&mut engine, Input::Confirm);
@@ -800,7 +767,6 @@ fn a_save_under_the_menu_loads_as_the_page_without_it() {
     assert_eq!(engine.page, [8]);
 }
 
-/// Every box asks from the platform's prompt table, set once at boot: a load must not empty it.
 #[test]
 fn a_box_still_asks_after_a_load() {
     let exec = exec();
@@ -907,7 +873,6 @@ fn a_page_after_a_voice_cut_by_a_click_waits_the_letters_time() {
     assert!(engine.end.is_some());
 }
 
-/// Opens the menu, taps its quick button at `tap` and runs the menu's close out.
 fn quick(
     engine: &mut Engine<'_>,
     store: &mut saves::slot::Memory,
@@ -924,7 +889,6 @@ fn quick(
     assert!(engine.menu.is_none());
 }
 
-/// Without a quick save the button takes no tap, so the menu stays open; the first quick save brings it back.
 #[test]
 fn quick_load_is_dead_until_there_is_a_quick_save() {
     let exec = exec();
@@ -958,8 +922,6 @@ fn quick_load_is_dead_until_there_is_a_quick_save() {
     assert!(engine.yes_no.is_some(), "it asks now");
 }
 
-/// The newest quick save's file goes bad while the question stands, or before it is asked: either way the page stays
-/// and a box says so.
 #[test]
 fn a_quick_load_of_a_damaged_save_says_so_and_keeps_the_page() {
     let exec = exec();
@@ -1019,8 +981,6 @@ fn a_quick_load_of_a_damaged_save_says_so_and_keeps_the_page() {
     }
 }
 
-/// The newest quick save was made before the player converted again: quick load says so, the page stays, and the file is
-/// left alone.
 #[test]
 fn a_quick_load_of_another_scripts_save_says_so_and_keeps_the_page() {
     let earlier = exec_of(&[7, 8, 9]);
@@ -1061,10 +1021,6 @@ fn blank_thumbnail() -> saves::slot::Thumbnail {
     saves::slot::Thumbnail(vec![7; width * height * 4])
 }
 
-/// Quick load with no quick slot does nothing; quick save writes `Quick Save 1` and shows a notice a click closes, or
-/// that closes itself 2.5 s after it opened;
-/// quick load then asks, No keeps the page, and Yes fades to black over 500 ms and gives the page back as it stood at
-/// the save.
 #[test]
 fn quick_save_writes_the_quick_slot_with_a_notice_and_quick_load_asks_then_reads_it() {
     let exec = exec();
@@ -1155,8 +1111,6 @@ fn quick_save_writes_the_quick_slot_with_a_notice_and_quick_load_asks_then_reads
     assert_eq!(engine.page, [7], "Yes loads the quick slot's page");
 }
 
-/// A quick save over a card that stands still: frames run on, and "saved" is said once the file is on the card, so a
-/// power cut takes no save the player was told of. A write that fails there gets [`engine::UNWRITTEN`] in its place.
 #[test]
 fn a_quick_save_is_told_once_the_card_has_it() {
     use saves::slot::Store as _;
@@ -1210,8 +1164,7 @@ fn a_quick_save_is_told_once_the_card_has_it() {
     std::fs::remove_dir_all(path).unwrap();
 }
 
-/// A quick save on a full card opens our own notice instead of the PC's "saved" one (gaps-1: the PC shows its saved
-/// notice over a failed write); the notice waits for the player, and the quick slot keeps the earlier save.
+/// The PC shows its "saved" notice even when the write failed; ours says so.
 #[test]
 fn a_quick_save_on_a_full_card_says_so_and_keeps_the_earlier_save() {
     let exec = exec();
@@ -1262,8 +1215,6 @@ fn a_quick_save_on_a_full_card_says_so_and_keeps_the_earlier_save() {
     assert_eq!(store.files, before, "the earlier save stands whole");
 }
 
-/// A quick save asked while the platform still makes the menu's thumbnail (the Vita reads it frames later) waits for
-/// it: nothing is written meanwhile, and the save then holds the new thumbnail rather than the one before it.
 #[test]
 fn a_quick_save_waits_for_the_thumbnail_still_being_made() {
     let exec = exec();
@@ -1306,9 +1257,6 @@ fn a_quick_save_waits_for_the_thumbnail_still_being_made() {
     assert!(engine.yes_no.is_some(), "the notice opens after the save");
 }
 
-/// A quick save, then the menu's Load: it opens on page 1, prev turns to the auto page and then the quick page,
-/// whose slot 1 holds the save, and its pick gives the page back as it stood at the save (files-11 run 1: prev from
-/// the auto page shows the quick slots; files-10 run 2: Load opens on page 1).
 #[test]
 fn load_turns_to_the_quick_page_and_loads_the_quick_save() {
     let exec = exec();
@@ -1380,9 +1328,6 @@ fn load_turns_to_the_quick_page_and_loads_the_quick_save() {
     assert_eq!(page(&engine), Some(8), "a load keeps the page Load showed");
 }
 
-/// Load's Save tab, clicked on the quick page, turns the screen to Save's page 1 with no sound and no mask, and the
-/// Load tab turns it back to Load's page 1 (files-12 run 2, 35315 ms: the Save tab from the quick page shows slots
-/// 0-5 with no new dialog); from a page both modes have, the tab keeps it (files-15 run 1, 51982 ms).
 #[test]
 fn the_save_and_load_tabs_switch_the_screen_on_its_page_or_page_1() {
     let exec = exec();
@@ -1420,9 +1365,7 @@ fn the_save_and_load_tabs_switch_the_screen_on_its_page_or_page_1() {
     );
 }
 
-/// Load closed on page 2 opens again on page 2 at once, with no slide; the Save screen shares the page, and from Load's
-/// auto page, which Save lacks, Save opens on page 1 (files-18 run 4, 74249 ms: the PC reopens on its last page; the
-/// first open of a process shows page 1).
+/// Save and Load share the page. Save lacks Load's auto page, so it opens on page 1 from there.
 #[test]
 fn the_file_screen_opens_again_on_the_page_it_last_showed() {
     let exec = exec();
@@ -1487,14 +1430,11 @@ fn the_file_screen_opens_again_on_the_page_it_last_showed() {
     );
 }
 
-/// The display point at page point `x`, `y` of a file under `scale(0.8)`.
 fn at(x: f32, y: f32) -> Input {
     let [x, y] = engine::dialog::to_display([x * 0.8, y * 0.8]);
     Input::Tap { x, y }
 }
 
-/// Config from the menu opens over the page on the game page, as the PC's does, which waits under it; an option applies on its click with `check` and
-/// close gives the page back as it stood.
 #[test]
 fn config_opens_from_the_menu_an_option_applies_on_its_click_and_close_gives_the_page_back() {
     let exec = exec();
@@ -1530,8 +1470,7 @@ fn config_opens_from_the_menu_an_option_applies_on_its_click_and_close_gives_the
     assert_eq!(engine.page, [8], "the next advance turns it");
 }
 
-/// The sound page's voice speaker takes no pointer, as on the PC (reader-12 `box` run: no `mouseover`, no sound at
-/// its centre): a hover and a press play nothing and its button stays off. The system SE speaker beside it plays `ok`.
+/// The voice speaker takes no pointer on the PC.
 #[test]
 fn the_voice_speaker_takes_no_pointer_and_the_system_se_one_plays_ok() {
     let exec = exec();
@@ -1555,9 +1494,6 @@ fn the_voice_speaker_takes_no_pointer_and_the_system_se_one_plays_ok() {
     assert_eq!(input(&mut engine, at(1130.0, 410.0)), system(SystemSe::Ok));
 }
 
-/// Config's buttons play `mouseover` on each arrival of the pointer, as the PC's (reader-13 `hover` run): a tab, the lit
-/// one too, again after the pointer left it, and a speaker that takes the pointer; the inert voice speaker stays
-/// silent. A tab's click that turns the page plays `page`, the lit tab's nothing.
 #[test]
 fn configs_buttons_play_mouseover_on_each_arrival_and_a_page_turn_plays_page() {
     let exec = exec();
@@ -1621,8 +1557,6 @@ fn configs_buttons_play_mouseover_on_each_arrival_and_a_page_turn_plays_page() {
     assert_eq!(input(&mut engine, at(520.0, 40.0)), system(SystemSe::Page));
 }
 
-/// reader-13 `hover` run: a tab's click plays `page`, then `mouseover` once the new page draws, the pointer still on
-/// the tab. A touch's tap leaves nothing under the pointer: `page` alone.
 #[test]
 fn a_tab_switch_plays_mouseover_once_its_page_draws_with_the_pointer_still_on_the_tab() {
     let exec = exec();
@@ -1650,8 +1584,6 @@ fn a_tab_switch_plays_mouseover_once_its_page_draws_with_the_pointer_still_on_th
     );
 }
 
-/// The SE speaker (reader-10 and 11 on the PC): each press plays `SeTest`'s effect once, over one still sounding, with no
-/// click sound of its own; its button never shows on, and Config's close leaves it to its end.
 #[test]
 fn the_se_speaker_plays_its_test_at_every_press() {
     let exec = exec();
@@ -1673,7 +1605,6 @@ fn the_se_speaker_plays_its_test_at_every_press() {
     );
 }
 
-/// Config open on the sound page over a page wait, drawn once so the preview is resident.
 fn on_the_sound_page(exec: &Exec) -> Engine<'_> {
     let mut engine = at_page_wait(exec);
     engine.config = Some(engine::config_screen::ConfigScreen::new(
@@ -1698,7 +1629,6 @@ fn previewing(engine: &Engine<'_>) -> bool {
     screen.checked(&saves::system::System::default(), "playmovie_chk")
 }
 
-/// The preview's layer in the scene: its place on the display, its scale and its clock's start.
 fn preview_shown(engine: &Engine<'_>) -> Option<([f32; 2], [f32; 2], u64)> {
     engine
         .scene
@@ -1816,7 +1746,6 @@ fn the_movie_slider_reaches_the_playing_preview_without_stopping_it() {
     assert!(preview_shown(&engine).is_some());
 }
 
-/// The pointer's hiding after 2 s still (main-9) is not a move of what it holds: a slider held down keeps its value.
 #[test]
 fn a_slider_held_still_past_the_pointers_hiding_keeps_its_value() {
     let exec = exec();
@@ -1838,8 +1767,6 @@ fn a_slider_held_still_past_the_pointers_hiding_keeps_its_value() {
     assert!(slid(&dragged), "the knob is held");
 }
 
-/// A slider dragged over many steps writes nothing on the way: the file follows 2 s after the last one, at Config's
-/// close, or as the player leaves the app.
 #[test]
 fn config_writes_the_system_file_after_its_changes_not_at_each() {
     let exec = exec();
@@ -1903,7 +1830,6 @@ fn configs_close_stops_the_previews_sound_at_its_end_and_config_opened_again_pla
         "the sound outlives the picture"
     );
     assert!(engine.config.is_none());
-    // reader-16 `prev3`: the PC destroys the screen, and stops the sound, at the end of its 300 ms close.
     assert!(
         !steps(&mut engine, 8).contains(&Audio::PreviewStop),
         "sounding through the close"
@@ -1956,7 +1882,6 @@ fn the_menus_backlog_button_opens_the_backlog_after_the_menus_close() {
     assert_eq!(engine.page, [7], "the page stands");
 }
 
-/// Message 7's page with voice `v`, then message 8's silent one.
 fn voiced_exec() -> Exec {
     Script::new().voice("v").page(7).page(8).build()
 }
@@ -1970,8 +1895,6 @@ fn voice_button(engine: &mut Engine<'_>) -> Vec<Audio> {
     played
 }
 
-/// The menu's Voice button replays the page's voice at the page wait, at the voice's own volumes, and none once
-/// `_ms_clear` has emptied the slot.
 #[test]
 fn the_menus_voice_button_replays_the_pages_voice_until_the_page_clears() {
     let exec = voiced_exec();
@@ -2000,9 +1923,6 @@ fn the_menus_voice_button_replays_the_pages_voice_until_the_page_clears() {
     );
 }
 
-/// A time inside a frame shows Load's page slide at that time, as the PC's frames do: files-19 compared ours at 215 and
-/// 376 ms after the next arrow with files-15's grabs 1983 and 1984 (64 and 6 px of 1280), which the frame's own time,
-/// up to 33 ms before, put 15 px off.
 #[test]
 fn a_time_inside_a_frame_shows_the_page_slide_at_that_time() {
     let exec = exec();
@@ -2042,13 +1962,10 @@ fn a_time_inside_a_frame_shows_the_page_slide_at_that_time() {
             .any(|layers| layers == shown.as_slice()),
         "the screen at the later time"
     );
-    // This fixture's page is pictures that do not load: its cursors were all that moved, and they draw nothing
-    // through a slide (files-24 run 2).
+    // This fixture's page is pictures that do not load, so the scene's layers do not move.
     assert_eq!(scene.layers, engine.scene.layers);
 }
 
-/// Save is readied over the menu's close fade: the frame it opens on asks for no file or picture of its own. After a
-/// save only the saved slot's thumbnail uploads, and the Load tab shows the thumbnails Save's tab holds.
 #[test]
 fn save_is_readied_before_it_opens_and_uploads_only_a_changed_thumbnail() {
     use saves::slot::{THUMB_HEIGHT, THUMB_WIDTH, Thumbnail};
@@ -2111,7 +2028,6 @@ fn save_is_readied_before_it_opens_and_uploads_only_a_changed_thumbnail() {
     std::fs::remove_dir_all(&store.path).unwrap();
 }
 
-/// A save on a voiced page keeps the page's voice: after the load the player's replay plays it.
 #[test]
 fn a_load_keeps_the_shown_pages_voice() {
     let exec = voiced_exec();
@@ -2129,8 +2045,6 @@ fn a_load_keeps_the_shown_pages_voice() {
     );
 }
 
-/// A character's voice box off leaves Select's replay (the `V` key's `0x41a`) and the menu's Voice button unplayed
-/// (reader-12 `mute`: neither opened the voice's file or started a buffer; with the box on, `ctl`, each played at -40).
 #[test]
 fn a_replay_obeys_the_characters_voice_box() {
     let exec = voiced_exec();
@@ -2146,12 +2060,10 @@ fn a_replay_obeys_the_characters_voice_box() {
     assert!(silent(voice_button(&mut engine)), "the menu's Voice button");
 }
 
-/// The story film, then message 7's page.
 fn film_exec() -> Exec {
     Script::new().film("film").page(7).build()
 }
 
-/// Ten frames into [`film_exec`]'s film.
 fn in_a_film(exec: &Exec, pad: engine::Pad) -> Engine<'_> {
     let mut engine = Engine::new(exec, Vec::new(), TextureId(0)).unwrap();
     engine.pad = pad;
@@ -2161,15 +2073,12 @@ fn in_a_film(exec: &Exec, pad: engine::Pad) -> Engine<'_> {
     engine
 }
 
-/// The film's packet clock at the engine's frame.
 fn film_clock(engine: &Engine<'_>) -> u64 {
     let clocks = engine.scene.movie_clocks(engine::frame_time(engine.frame));
     let film = clocks.iter().find(|(texture, ..)| *texture == FILM_TEXTURE);
     film.expect("the film shows").1
 }
 
-/// Measured under Wine (film-menu `o1`, `o2`): Escape opens the menu over a story film with `check`, the film plays on
-/// under it, and Escape closes it. The Vita's Triangle opens the same menu.
 #[test]
 fn the_menu_opens_over_a_film_which_plays_on_under_it() {
     let exec = film_exec();
@@ -2199,8 +2108,6 @@ fn the_menu_opens_over_a_film_which_plays_on_under_it() {
     }
 }
 
-/// Measured under Wine (film-menu `s1`): a film that ends under the open menu holds its last frame, and the script goes
-/// on once the menu has closed.
 #[test]
 fn a_film_that_ends_under_the_menu_holds_the_script_until_it_closes() {
     let exec = film_exec();
@@ -2215,7 +2122,6 @@ fn a_film_that_ends_under_the_menu_holds_the_script_until_it_closes() {
     assert_eq!(engine.page, [7]);
 }
 
-/// The menu's buttons' middles on the display.
 const SAVE_X: f32 = 153.0;
 const LOAD_X: f32 = 208.0;
 const QSAVE_X: f32 = 281.0;
@@ -2225,8 +2131,6 @@ const AUTO_X: f32 = 390.0;
 const BACKLOG_X: f32 = 613.0;
 const SKIP_X: f32 = 655.0;
 
-/// Over a film the PC's save gate refuses Save and the quick save, while Load and Config open, and the film's end
-/// waits for them too (film-menu `o3`, `o5`).
 #[test]
 fn over_a_film_the_menu_saves_nothing_and_its_other_screens_open() {
     let exec = film_exec();
@@ -2262,8 +2166,6 @@ fn over_a_film_the_menu_saves_nothing_and_its_other_screens_open() {
     }
 }
 
-/// Over a film the PC's Auto stays off, its Skip leaves an unread film playing, and its backlog stays shut (film-menu
-/// `o3`, `s4`). Its quick save is silent too.
 #[test]
 fn over_a_film_auto_skip_the_quick_save_and_the_backlog_do_nothing() {
     let exec = film_exec();
@@ -2279,8 +2181,6 @@ fn over_a_film_auto_skip_the_quick_save_and_the_backlog_do_nothing() {
     }
 }
 
-/// Past the first boot's prologue the PC's Title asks over a film, and No gives the film back (prologue-gates `f-title`).
-/// The film's end waits for the answer.
 #[test]
 fn over_a_film_title_asks_and_the_script_waits_for_the_answer() {
     let exec = film_exec();
@@ -2302,14 +2202,12 @@ fn over_a_film_title_asks_and_the_script_waits_for_the_answer() {
     assert_eq!(engine.page, [7], "the script goes on");
 }
 
-/// [`exec`] as the first boot's prologue: `g_pro` is clear at message 7 and the script sets it before message 8.
 fn prologue_exec() -> Exec {
     let mut script = Script::new();
     script.variable("g_pro", 3, G_PRO);
     script.page(7).set(G_PRO, 1).page(8).build()
 }
 
-/// Runs Title by the `T` key and by the menu's button: whether each asked, with No given back.
 fn title_asks(engine: &mut Engine<'_>) -> [bool; 2] {
     let asked = |engine: &mut Engine<'_>, played: Vec<Audio>| {
         let asks = engine.yes_no.is_some();
@@ -2340,8 +2238,7 @@ fn title_asks(engine: &mut Engine<'_>) -> [bool; 2] {
     [by_key, asked(engine, closed)]
 }
 
-/// The PC's Title plays `error` until the script sets `g_pro` at the prologue's end (`0x61f430`; prologue-gates
-/// `p-menu`, `f-title`). The flag is global, so a load neither locks Title again nor frees it.
+/// `g_pro` is global, so a load neither locks Title again nor frees it.
 #[test]
 fn title_plays_error_until_the_script_sets_g_pro_and_a_load_changes_nothing() {
     let exec = prologue_exec();
@@ -2366,7 +2263,7 @@ fn title_plays_error_until_the_script_sets_g_pro_and_a_load_changes_nothing() {
     assert_eq!(title_asks(&mut first_boot), [false; 2], "it stays clear");
 }
 
-/// The Load screen's Save tab is dead until the script sets `g_pro`, though the menu's Save opens (`0x4f0010`).
+/// As on the PC, the menu's Save opens before `g_pro` is set, but the Load screen's Save tab does not work.
 #[test]
 fn the_save_tab_is_dead_until_the_script_sets_g_pro() {
     use engine::menu::Command;
@@ -2385,7 +2282,6 @@ fn the_save_tab_is_dead_until_the_script_sets_g_pro() {
     }
 }
 
-/// The PC's `A` in a story film leaves auto off, and the page after the film waits for the reader (early-free `a1`).
 #[test]
 fn the_auto_key_over_a_film_leaves_auto_off() {
     let exec = film_exec();
@@ -2400,12 +2296,10 @@ fn the_auto_key_over_a_film_leaves_auto_off() {
     }
 }
 
-/// Message 7's page, the story film, then message 8's page and 9's.
 fn page_film_page() -> Exec {
     Script::new().page(7).film("film").page(8).page(9).build()
 }
 
-/// At [`page_film_page`]'s first page, an earlier play having read up to message `mark`, with Config's skip as `mode`.
 fn before_the_film<'a>(exec: &'a Exec, pad: engine::Pad, mark: u32, mode: &str) -> Engine<'a> {
     let mut store = saves::slot::Memory::default();
     let mut earlier = at_page_wait(exec);
@@ -2426,7 +2320,6 @@ fn before_the_film<'a>(exec: &'a Exec, pad: engine::Pad, mark: u32, mode: &str) 
     engine
 }
 
-/// Steps until the story film plays: the message window the page showed fades out first.
 fn until_the_film(engine: &mut Engine<'_>) {
     while !engine.runs_by_itself() {
         assert!(engine.frame < 60, "the film never starts");
@@ -2434,10 +2327,7 @@ fn until_the_film(engine: &mut Engine<'_>) {
     }
 }
 
-/// The page after a story film decides for the PC's skip, not the page before it: read in an earlier play, or with
-/// Config's skip set to all, the film ends at once and the skip goes on; unread, the film plays to its end and that page
-/// waits (film-keys: `menu-read2`, `f8-read`, `ctrl-read`, `on-read`; `menu-all`, `f8-all`, `ctrl-all`, `on-all`;
-/// `f8-41`, `on-41`). The skip then stops at the first page that may not be passed.
+/// The page after a story film decides whether the skip ends the film, as on the PC.
 #[test]
 fn skip_ends_a_film_only_when_the_page_after_it_may_be_passed() {
     let exec = page_film_page();
@@ -2487,8 +2377,6 @@ fn skip_ends_a_film_only_when_the_page_after_it_may_be_passed() {
     }
 }
 
-/// The PC's keys over a story film (film-last `film-a`, `film-l`): `S` and `F9` do nothing, `L` opens Load, and the
-/// film's next page comes once Load closes. `C` opens Config and `T` asks as the menu's buttons do.
 #[test]
 fn the_shortcut_keys_over_a_film_do_what_the_menus_buttons_do() {
     use engine::menu::Command;
@@ -2516,8 +2404,6 @@ fn the_shortcut_keys_over_a_film_do_what_the_menus_buttons_do() {
     }
 }
 
-/// The jump to the next choice passes a film with an unread page after it, and stops on that page: the PC's skip check
-/// `0x5096f0` holds while the jump runs. Read in the exe, not run.
 #[test]
 fn the_jump_to_the_next_choice_passes_a_film_before_an_unread_page() {
     let exec = page_film_page();
@@ -2538,8 +2424,6 @@ fn the_jump_to_the_next_choice_passes_a_film_before_an_unread_page() {
     assert!(engine.end.is_none());
 }
 
-/// Under auto the PC's `A` leaves it with `check`, at a page and over a story film, and the page after the film waits for
-/// the reader (film-keys `auto-page`, `auto`).
 #[test]
 fn the_auto_key_under_auto_leaves_it_with_check_at_a_page_and_over_a_film() {
     let film = film_exec();
@@ -2559,8 +2443,6 @@ fn the_auto_key_under_auto_leaves_it_with_check_at_a_page_and_over_a_film() {
     assert!(!engine.auto.on);
 }
 
-/// A right click opens no menu over a film on the PC, and over a hidden one it ends the hide with `check` as Escape
-/// does (film-menu `o1`, `o4`).
 #[test]
 fn a_right_click_opens_no_menu_over_a_film_and_ends_a_hide() {
     let exec = film_exec();

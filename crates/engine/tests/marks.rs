@@ -1,6 +1,3 @@
-//! The reader's marks, which the PC has none of: when each comes and goes, where the words stand, and that a run without
-//! them draws what it drew before.
-
 use std::sync::Arc;
 
 use engine::marks::{self, Running};
@@ -46,7 +43,6 @@ fn one_tile(texture: TextureId) -> Layer {
     }
 }
 
-/// Every frame has one picture; a story picture is in `delay` frames after the first ask.
 #[derive(Default)]
 struct Window {
     delay: u32,
@@ -109,7 +105,6 @@ fn input(engine: &mut Engine<'_>, input: Input) {
     engine.input(input, &mut Ignore).unwrap();
 }
 
-/// The marks' layers of the last frame: each its place, left, top, right, bottom, and its opacity.
 fn words(engine: &Engine<'_>) -> Vec<([f32; 4], f32)> {
     let ours = engine.scene.window.iter().filter_map(|layer| {
         let Content::Part { tiles, part } = &layer.content else {
@@ -124,7 +119,6 @@ fn words(engine: &Engine<'_>) -> Vec<([f32; 4], f32)> {
     ours.collect()
 }
 
-/// The marks the last frame shows.
 fn marks(engine: &Engine<'_>) -> Vec<&'static str> {
     let aspect = engine.scene.aspect;
     let places = words(engine);
@@ -153,7 +147,6 @@ fn pages(count: u32) -> Exec {
     script.build()
 }
 
-/// Steps to the page wait, checking that nothing shows before the page is whole.
 fn to_wait(engine: &mut Engine<'_>) {
     for _ in 0..600 {
         steps(engine, 1);
@@ -180,7 +173,6 @@ fn the_page_wait_shows_from_the_whole_page_to_the_press() {
     assert_eq!(engine.page, [1]);
 }
 
-/// Each part's highest and lowest place and opacity over `frames`, and the most either changes from frame to frame.
 struct Swing {
     range: [f32; 2],
     fastest: f32,
@@ -380,7 +372,6 @@ fn a_word_stands_while_the_script_hides_the_window() {
     assert!(hidden > 10, "the script never hid the window");
 }
 
-/// The menu's press takes the display's frame for a thumbnail: the frame it takes has no mark, and the menu opens on it.
 #[test]
 fn a_thumbnail_is_taken_from_a_frame_without_marks() {
     let exec = pages(3);
@@ -449,7 +440,6 @@ fn a_screen_over_the_window_covers_the_mark() {
     assert_eq!(marks(&engine), [""; 0]);
 }
 
-/// A run's draw lists, each frame's quads of the marks' texture left out if `marked`.
 fn lists(exec: &Exec, marked: bool) -> Vec<DrawList> {
     let mut engine = Engine::new(exec, Vec::new(), TextureId(0)).unwrap();
     engine.run.mode = Mode::Play;

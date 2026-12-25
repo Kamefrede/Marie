@@ -1,6 +1,4 @@
-//! A picture SVG's root size scales nothing: with no `viewBox`, the PC lays every picture SVG out in the 800x600 page
-//! (pages-13: a `<cg>` whose SVG declares a 400x300 root and draws a 1600x906 image at `scale(0.5)` fills the
-//! screen's width on the PC; marie drew it twice as large).
+//! With no `viewBox`, the PC lays every picture SVG out in the 800x600 page, whatever its root size says.
 
 use format::svg::{self, Picture};
 use format::tf::Transform;
@@ -33,8 +31,7 @@ fn a_half_size_root_still_lays_its_image_out_in_the_page() {
     );
 }
 
-/// pages-14: the PC draws a 1600x1200 picture under a 1600x906 `<image>` box into the box's rows (PC run of
-/// `ma_11_12_m`: texture coordinates 0 to 1 over the box's 906 rows), not 1200 rows below its top.
+/// The PC squeezes a picture taller than its `<image>` box into the box's rows.
 #[test]
 fn a_picture_taller_than_its_box_is_squeezed_into_the_box() {
     let svg = "<svg width='400' height='300'><g transform='scale(0.5) translate(0 0)'>\
@@ -65,8 +62,7 @@ fn a_picture_taller_than_its_box_is_squeezed_into_the_box() {
     );
 }
 
-/// moving-6: `black.svg` (an 800x600 root with one 800x600 `<rect>`) as a `<layer>` is the 800x600 page on the PC (PC
-/// run `a080`, `re_10_re_10f` 23363); marie filled the 960x544 display. Both platforms place its rect as an image's.
+/// On the PC an 800x600 one-`<rect>` picture covers the 800x600 page.
 #[test]
 fn a_one_rect_picture_svg_covers_the_page_not_the_display() {
     let black = "<svg width='800' height='600' m:expand='1'><rect x='0' y='0' width='800' height='600' \
@@ -88,9 +84,7 @@ fn a_one_rect_picture_svg_covers_the_page_not_the_display() {
     );
 }
 
-/// A story SVG's image that is itself an SVG fills its `<image>` box with its picture's own texels, not its smaller
-/// canvas, as on the PC: `dead/02_1.svg`, a 753x63 picture at scale 0.5 on a 376x31 canvas (leftovers-26, `r_2_2_l`
-/// 3316: ours stood 753/752 too wide and 63/62 too tall).
+/// An SVG drawn by an `<image>` fills the box with its picture's own texels, not its smaller canvas, as on the PC.
 #[test]
 fn a_story_svgs_svg_image_fills_its_box_with_its_own_texels() {
     let (scale, offset) = engine::place_svg_picture(true, ([0.5; 2], [0.0; 2]), None, [753, 63]);

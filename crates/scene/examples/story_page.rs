@@ -1,4 +1,4 @@
-//! `story_page <symbols-font> <out dir>`: made-up pages as [`Story`] draws them, 960x544 on a plain ground, to look at.
+//! `story_page <symbols-font> <out dir>`: made-up pages as [`Story`] draws them, to look at.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -30,7 +30,6 @@ const MESSAGES: [&str; 6] = [
     "\u{201c}There is always tea. Sit down, mind the cat, and tell me what the sea was like this morning.\u{201d}",
 ];
 
-/// The sheet's texels, and nothing else: [`compose`] draws.
 #[derive(Default)]
 struct Sheets(Vec<(usize, Vec<u8>)>);
 
@@ -76,7 +75,6 @@ impl gfx::Renderer for Sheets {
     }
 }
 
-/// `quads` on the ground, each one texel to a pixel.
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,

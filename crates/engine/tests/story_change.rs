@@ -1,6 +1,3 @@
-//! A story layer's picture change: `<layer src time>` crossfades the old picture into the new through a capture
-//! slot, as a character's change does (script-fixes-24, `0x51e2xx` to `0x51ed88`).
-
 use engine::{Engine, MaskError, Pictures};
 use format::exec::Exec;
 use gfx::{CaptureSlot, Source, Target, TextureId};
@@ -8,7 +5,6 @@ use scene::{Content, Layer, Tile, Tween};
 use test_script::Script;
 use trace::{Event, Sink};
 
-/// The engine start's `normal` message frame, read before the first page; no boxes, so pages keep the default box.
 const NORMAL_FRAME: &str = "<svg width='1280px' height='720px'></svg>";
 
 const WHITE: TextureId = TextureId(0);
@@ -38,7 +34,7 @@ fn picture(texture: TextureId) -> Layer {
 
 const LATER: TextureId = TextureId(4);
 
-/// Pictures `p`, `q` and `r`; `r` is resident only from its fourth ask, as a load slower than the call.
+/// `r` is resident only from its fourth ask.
 #[derive(Default)]
 struct Fixed {
     asks: u32,
@@ -90,12 +86,10 @@ impl Sink for Quiet {
     fn event(&mut self, _: &Event<'_>) {}
 }
 
-/// `tags`, then the end.
 fn exec(tags: &[&str]) -> Exec {
     Script::new().tags(tags).build()
 }
 
-/// The display pass's textures with their left edge and alpha.
 fn textures(list: &gfx::DrawList) -> Vec<(TextureId, f32, f32)> {
     pass_textures(list.passes.last().unwrap())
 }
@@ -110,8 +104,6 @@ fn pass_textures(pass: &gfx::Pass) -> Vec<(TextureId, f32, f32)> {
         .collect()
 }
 
-/// Runs `tags` to frame `to`, returning each frame's slot weights (texture, left edge, alpha byte) and display
-/// textures.
 type Shown = Vec<(TextureId, f32, f32)>;
 
 fn frames(tags: &[&str], to: u64) -> Vec<(Shown, Shown)> {
@@ -137,9 +129,7 @@ fn frames(tags: &[&str], to: u64) -> Vec<(Shown, Shown)> {
     shown
 }
 
-/// Over 300 ms the old picture runs from 255 down as the new runs up from 0, trunc(255 p) summing to 255 with the
-/// old; at the end the new stands alone, out of the slot, and `<layerwait>` waits for it, as the PC's did on a run
-/// (script-fixes-28).
+/// The new picture's weight is trunc(255 p), and the two weights sum to 255.
 #[test]
 fn a_timed_src_crossfades_the_old_picture_into_the_new() {
     let shown = frames(
@@ -165,14 +155,12 @@ fn a_timed_src_crossfades_the_old_picture_into_the_new() {
     );
 }
 
-/// A `<layer src>` with no time swaps at once.
 #[test]
 fn an_untimed_src_swaps_at_once() {
     let shown = frames(&["<layer id='1' src='p'>", "<layer id='1' src='q'>"], 1);
     assert_eq!(shown[0], (vec![], vec![(SMILE, 10.0, 1.0)]));
 }
 
-/// The change runs from the frame its new picture is resident, not from the call: the old shows alone until then.
 #[test]
 fn a_change_starts_when_its_new_picture_loads() {
     let shown = frames(
@@ -194,7 +182,7 @@ fn a_change_starts_when_its_new_picture_loads() {
     assert_eq!(shown[12], (vec![], vec![(LATER, 10.0, 1.0)]));
 }
 
-/// A change during a change ends the first: its new picture is the old at full alpha (`0x51ef80`).
+/// The first change ends at once: its new picture is the old one at full alpha.
 #[test]
 fn a_second_change_starts_from_the_first_ones_new_picture() {
     let shown = frames(
@@ -212,7 +200,6 @@ fn a_second_change_starts_from_the_first_ones_new_picture() {
     assert_eq!(shown[12], (vec![], vec![(STORY, 10.0, 1.0)]));
 }
 
-/// The layer's own tween moves both pictures through the change.
 #[test]
 fn the_layers_tween_places_both_pictures() {
     let shown = frames(
@@ -226,7 +213,6 @@ fn the_layers_tween_places_both_pictures() {
     assert_eq!(shown[9], (vec![], vec![(SMILE, 130.0, 1.0)]));
 }
 
-/// An empty layer has no old picture: the new fades in over what lies under it.
 #[test]
 fn an_empty_layers_change_fades_the_new_picture_in() {
     let shown = frames(&["<layer id='1' src='q' time='300ms'>"], 10);
@@ -235,7 +221,6 @@ fn an_empty_layers_change_fades_the_new_picture_in() {
     assert_eq!(shown[9], (vec![], vec![(SMILE, 10.0, 1.0)]));
 }
 
-/// A `<layerclear>` with a time during a change ends the change first: the new picture leaves alone.
 #[test]
 fn a_timed_layerclear_ends_the_change_first() {
     let shown = frames(
@@ -252,7 +237,6 @@ fn a_timed_layerclear_ends_the_change_first() {
     assert_eq!(shown[12], (vec![], vec![]));
 }
 
-/// Both pictures stay resident through the change, and the old one is let go at its end.
 #[test]
 fn both_pictures_stay_resident_through_the_change() {
     let exec = exec(&[
@@ -274,7 +258,6 @@ fn both_pictures_stay_resident_through_the_change() {
     assert_eq!(resident(&mut engine), [SMILE]);
 }
 
-/// The display pass's draws from slot 2, each with its program.
 fn slot_draws(list: &gfx::DrawList) -> Vec<gfx::Program> {
     let display = list.passes.last().unwrap();
     display
@@ -285,10 +268,6 @@ fn slot_draws(list: &gfx::DrawList) -> Vec<gfx::Program> {
         .collect()
 }
 
-/// A change through a rule picture (`mask-src`): the old picture draws as it stands, and the new, filled into slot 2
-/// with the mask's inverse in its alpha (built in slot 3), draws over it through the overlap's two draws. The sweep is
-/// negated, so the new's weight `clamp(m - sweep)` is 0 at the start, a ramp at the half and 1 at the end. Then the
-/// change ends as the plain one: the new picture alone.
 #[test]
 fn a_masked_src_wipes_the_new_picture_in_through_its_rule() {
     let exec = exec(&[
@@ -333,8 +312,8 @@ fn a_masked_src_wipes_the_new_picture_in_through_its_rule() {
         [(STORY, 10.0, 1.0)],
         "the old as it stands"
     );
-    // The weight `clamp(m - sweep(p))` takes the negated sweep: 255 at p 0 weighs every mask byte to 0, 0 at p a half
-    // weighs each by itself, and -255 at p 1 every byte to 1. Frame k is p k/9; frame 9 is the end.
+    // The new picture's weight is `clamp(m - sweep)`: a sweep of 255 weighs every mask byte to 0, 0 weighs each by
+    // itself, and -255 every byte to 1. Frame k is p k/9.
     let sweeps: Vec<i16> = lists[..9]
         .iter()
         .map(|list| match slot_draws(list)[..] {
@@ -354,8 +333,7 @@ fn a_masked_src_wipes_the_new_picture_in_through_its_rule() {
     );
 }
 
-/// A `<cg wipe='shade'>`'s fade starts a PC step after its capture, on the frame the PC takes its first blur step
-/// (script-fixes-39 run 1: frames 2582-2584, alpha 0xff on the first step's frame).
+/// The PC starts the fade a step after its capture, on the frame of its first blur step.
 #[test]
 fn a_shade_fades_from_the_pc_step_after_its_capture() {
     let exec = exec(&[
@@ -390,12 +368,11 @@ fn a_shade_fades_from_the_pc_step_after_its_capture() {
     );
 }
 
-/// The message window's text alpha over `frames` frames of `change`, 0.1 s after the window shows as a page shows it.
 fn window_alphas(change: &str, frames: u64) -> Vec<f32> {
     let exec = exec(&["<layer id='1' src='p'>", "<wait time='0.1'>", change]);
     let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
     let mut pictures = Fixed::default();
-    // After the engine start's `clear`, whose `<msgframe visibility='hidden'>` hides the window.
+    // The engine start's `clear` hides the window with its `<msgframe visibility='hidden'>`.
     engine.step(&mut Quiet, &mut pictures).unwrap();
     engine
         .message_window
@@ -409,9 +386,6 @@ fn window_alphas(change: &str, frames: u64) -> Vec<f32> {
     alphas
 }
 
-/// A `<layer>` back change keeps the shown window, where a `<cg>` hides it first: the PC's `r_0_1_pro` page 275, whose
-/// back changes by six `<layer>` tags, draws the frame art at 0xb2 on every frame from the page before it on
-/// (leftovers-29 r1).
 #[test]
 fn a_layer_change_keeps_the_window_where_a_cg_hides_it() {
     let layer = window_alphas("<layer id='1' src='q' time='300ms'>", 40);

@@ -1,5 +1,4 @@
-//! The message window's 0.3 s show and hide fades block the script, as the PC's `0x661df0` does (`0x662650` pumps
-//! frames until the fade's tween completes): a `<cg>` that hides the window starts its transition when the hide ends.
+//! The message window's 0.3 s show and hide fades block the script, as on the PC.
 
 use engine::{Engine, MaskError, Pictures};
 use format::exec::Exec;
@@ -96,12 +95,10 @@ impl Sink for Tags {
     }
 }
 
-/// A page without letters, then `first`, `<se src='x'>` and the end.
 fn exec(first: &str) -> Exec {
     Script::new().page(0).tag(first).tag("<se src='x'>").build()
 }
 
-/// Steps until the script runs `<se>`; returns that frame.
 fn frame_of_se(engine: &mut Engine<'_>, tags: &mut Tags) -> u64 {
     while !tags.0.iter().any(|tag| tag == "se") {
         assert!(engine.frame < 100, "the script never reaches <se>");
@@ -110,8 +107,7 @@ fn frame_of_se(engine: &mut Engine<'_>, tags: &mut Tags) -> u64 {
     engine.frame - 1
 }
 
-/// Steps to the frame the script runs `first`: the empty segment's reveal starts when the window's show ends at
-/// 300 ms (frame 9), and its key wait resumes a frame later.
+/// The window's show ends at 300 ms (frame 9), and the empty segment's key wait resumes a frame later.
 fn run_to_first(engine: &mut Engine<'_>, tags: &mut Tags) -> gfx::DrawList {
     for frame in 0..10 {
         engine.step(tags, &mut Fixed).unwrap();
@@ -129,9 +125,8 @@ fn a_cg_that_hides_the_window_starts_its_transition_when_the_hide_ends() {
     let mut tags = Tags::default();
     run_to_first(&mut engine, &mut tags);
 
-    // The hide runs from frame 10 (333 ms) to 633 ms, frame 19, and the transition starts a PC step later, at 650 ms
-    // (layer-camera-18: the PC starts 5 to 18 ms after the hide's end): the old screen's capture covers the screen whole
-    // until then, and frame 20 shows the sweep 16.7 ms in.
+    // The hide ends at frame 19 (633 ms) and the transition starts a PC step later, at 650 ms: frame 20 shows the
+    // sweep 16.7 ms in.
     let old_alpha = |list: &gfx::DrawList| {
         let old = list.passes.last().unwrap().quads.last().unwrap();
         assert!(matches!(old.source, Source::Capture(_)));
@@ -151,14 +146,12 @@ fn a_cg_that_hides_the_window_starts_its_transition_when_the_hide_ends() {
         "the transition moves from frame 20"
     );
 
-    // The transition ends at 1,650 ms: the script resumes on frame 50.
+    // The transition ends at 1,650 ms.
     assert_eq!(frame_of_se(&mut engine, &mut tags), 50);
     assert_eq!(engine.run.changes.since(0)[0].end, 1_649_999);
 }
 
-/// The old screen is captured with the window at the `<cg>`'s apply, and the window then fades out under that capture
-/// until the transition starts (mask-fix-13 run 1: capture at frame 659 with `novel_base` at 0xb2, then the hide's
-/// 0xac..0x03 drawn before both overlap draws).
+/// The PC captures the window at the `<cg>`'s apply and fades it out under that capture.
 #[test]
 fn a_cg_captures_the_window_and_fades_it_under_the_old_screen() {
     let exec = exec("<cg src='pic' time='1000ms'>");
@@ -203,8 +196,7 @@ fn a_cg_captures_the_window_and_fades_it_under_the_old_screen() {
     assert!(*alphas.last().unwrap() < 0.01, "{alphas:?}");
 }
 
-/// The PC loads a `<cg>` movie's layer before the window's hide, and its clock runs from there under the old screen's
-/// capture (movie-frame-7: `mv_11` shows 333 ms of movie 305 ms after its tag, as the transition starts).
+/// The PC loads a `<cg>` movie's layer before the window's hide, and its clock runs from there.
 #[test]
 fn a_cg_movie_runs_from_its_tag_while_the_window_hides() {
     let exec = exec("<cg src='mv' time='1000ms'>");
@@ -212,7 +204,7 @@ fn a_cg_movie_runs_from_its_tag_while_the_window_hides() {
     let mut tags = Tags::default();
     run_to_first(&mut engine, &mut tags);
 
-    // The tag runs at frame 10 (333 ms); the hide ends at frame 19 (633 ms), the transition starts at 650 ms.
+    // The hide ends at frame 19 (633 ms), the transition starts at 650 ms.
     for _ in 11..=19 {
         engine.step(&mut tags, &mut Fixed).unwrap();
     }
@@ -221,8 +213,7 @@ fn a_cg_movie_runs_from_its_tag_while_the_window_hides() {
     assert_eq!(frame_of_se(&mut engine, &mut tags), 50);
 }
 
-/// The PC's `msg-hide` reader (`0x64e5d0`) takes only `true` as true: the script's 69 `false` and 1 `flase` keep the
-/// window (layer-camera-20: `r_6_6_i`'s `<cg src='25_g' time='0' msg-hide='false'>` at PC 21025497 builds no hide).
+/// The PC takes only `true` as true, and the script has a `flase`.
 #[test]
 fn a_cg_with_msg_hide_false_keeps_the_window_and_starts_at_once() {
     for hide in ["false", "flase", "0"] {
@@ -242,7 +233,7 @@ fn a_cg_with_msg_hide_false_keeps_the_window_and_starts_at_once() {
 
 #[test]
 fn a_msgframe_hide_holds_the_next_command_until_its_fade_ends() {
-    // The PC's own `<movie>` expansion writes `hidden` (recorder-19 seq 3392); the script writes `false`.
+    // The PC's own `<movie>` expansion writes `hidden`; the script writes `false`.
     for tag in [
         "<msgframe visibility='false'>",
         "<msgframe visibility='hidden'>",
@@ -257,7 +248,7 @@ fn msgframe_hide_holds_the_next_command(tag: &str) {
     let mut tags = Tags::default();
     run_to_first(&mut engine, &mut tags);
 
-    // The hide runs from frame 10 (333 ms) to 633 ms: `<se>` and the script's end wait for frame 19.
+    // The hide runs from frame 10 (333 ms) to frame 19 (633 ms).
     for frame in 11..19 {
         assert!(engine.audio.is_empty(), "{tag} frame {frame}");
         assert_eq!(engine.end, None, "{tag} frame {frame}");
@@ -269,8 +260,7 @@ fn msgframe_hide_holds_the_next_command(tag: &str) {
     assert_eq!(engine.end, Some(engine::End::Script));
 }
 
-/// Under skip the window's show and hide take no time, at both speeds: the PC at high turns 230 of 238 pages in 0 or 1
-/// of its frames (dialog-26 `pc-high-frames.txt`), where a 300 ms show would cost it 9 (dialog-27).
+/// The PC's window fades take no time under skip.
 #[test]
 fn skip_shows_and_hides_the_window_at_once() {
     let exec = exec("<cg src='pic' time='1000ms'>");
@@ -289,9 +279,7 @@ fn skip_shows_and_hides_the_window_at_once() {
     }
 }
 
-/// A page after a hide is called while the window still fades out, and `reveal` is still the page before's until then:
-/// `--skip-until` took that page for a whole one, recorded it without a glyph and spent its one click on the typing
-/// (main-43, `ma_10_m_10f` 23013, which never turned).
+/// The page is called while the window still fades out, and `reveal` is still the page before's until then.
 #[test]
 fn a_page_called_behind_a_hide_shows_whole_only_once_it_has_typed() {
     let mut script = Script::new();
@@ -307,6 +295,6 @@ fn a_page_called_behind_a_hide_shows_whole_only_once_it_has_typed() {
     }
     let reveal = engine.reveal();
     assert_eq!((reveal.from, reveal.to), (0, 4));
-    // The hide from 333 ms, the show and four glyphs at 25 ms: 300 ms, 300 ms and 62 ms at the least.
+    // The hide starts at 333 ms: 300 ms of hide, 300 ms of show and at least 62 ms of glyphs.
     assert!(engine.frame > 28, "whole on frame {}", engine.frame - 1);
 }

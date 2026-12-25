@@ -1,8 +1,3 @@
-//! Picture filters end to end: `MALIE_CGFILTER` and `MALIE_CHARFILTER` (messages 190 and 191) set, change and clear
-//! the filter on the pictures shown at once and on later ones of their kind; each side of a character's crossfade
-//! keeps its own; a save keeps both filters; the lookahead hands out each tile a coming filter draws, one a frame,
-//! so the frame that sets it bakes nothing.
-
 mod common;
 
 use engine::{Engine, MaskError, Pictures};
@@ -78,7 +73,6 @@ impl Pictures for Fixed {
     }
 }
 
-/// The tiles of [`Tiled`]'s picture.
 const TILES: u32 = 35;
 
 struct Tiled {
@@ -120,14 +114,11 @@ impl Sink for Quiet {
 
 enum Step {
     Tag(&'static str),
-    /// Message 190 (false) or 191 (true) with its string.
     Filter(bool, &'static str),
     /// Message 221: a key wait, which compare mode passes on the next step.
     Pause,
 }
 
-/// `main`: a `<cg>` and a character; both filters set; the character's changed; a character change with its filter
-/// cleared as it starts; the `<cg>`'s cleared.
 const SCRIPT: [Step; 15] = [
     Step::Tag("<cg src='p' time='0'>"),
     Step::Tag("<char na='a' dr='d' ex='smile' pl='r' tm='0'>"),
@@ -161,7 +152,6 @@ fn exec(steps: &[Step]) -> Exec {
     script.build()
 }
 
-/// Each picture texture the list draws, with the program it is drawn through, in draw order.
 fn drawn(list: &DrawList) -> Vec<(TextureId, Program)> {
     list.passes
         .iter()
@@ -244,7 +234,6 @@ fn a_save_keeps_both_filters() {
     common::a_load_starts_clean(&exec, engine, &save, 30, &mut Fixed);
 }
 
-/// `main`: a `<cg>` and a character, a key wait, then a half-second wait before both filters are set.
 const AHEAD: [Step; 7] = [
     Step::Tag("<cg src='p' time='0'>"),
     Step::Tag("<char na='a' dr='d' ex='smile' pl='r' tm='0'>"),
@@ -279,7 +268,6 @@ fn the_lookahead_bakes_a_coming_filters_tiles_before_the_frame_that_sets_it() {
     assert_eq!(offered, [(BACK, INV), (SMILE, SLATE)]);
 }
 
-/// An exact copy put in out of view leaves its picture's filtered copies to bake: the next lookahead offers them again.
 #[test]
 fn a_picture_whose_texels_changed_is_baked_again_and_no_other() {
     let mut steps: Vec<Step> = AHEAD.into_iter().collect();
@@ -299,7 +287,6 @@ fn a_picture_whose_texels_changed_is_baked_again_and_no_other() {
     assert_eq!(offered, [(BACK, INV), (SMILE, SLATE), (SMILE, SLATE)]);
 }
 
-/// [`Fixed`] on a platform that bakes what the engine hands out.
 struct Baking;
 
 impl Pictures for Baking {
@@ -325,7 +312,6 @@ impl Pictures for Baking {
     }
 }
 
-/// A high skip meets a filtered scene with no lookahead: the scene shows once its tiles are baked, one a frame.
 #[test]
 fn a_high_skip_shows_a_filtered_scene_once_its_tiles_are_baked() {
     let mut steps = vec![
@@ -360,8 +346,6 @@ fn a_high_skip_shows_a_filtered_scene_once_its_tiles_are_baked() {
     assert!(unbaked.is_empty(), "drawn before baked: {unbaked:?}");
 }
 
-/// How many frames after the skip is let go a filtered scene of `TILES` tiles shows, when the platform has time for
-/// `a_frame` bakes, and the most bakes it was asked for in one frame.
 fn frames_to_land(a_frame: usize) -> (u64, usize) {
     let mut steps = vec![Step::Tag("<cg src='p' time='0'>"), Step::Pause];
     steps.extend((0..40).map(|_| Step::Pause));
@@ -392,7 +376,6 @@ fn frames_to_land(a_frame: usize) -> (u64, usize) {
     panic!("no filter drawn");
 }
 
-/// A page a high skip lands on asks for bakes until its copies are made, so it comes as soon as the platform has time.
 #[test]
 fn a_high_skips_page_waits_no_longer_than_its_bakes_take() {
     let (one, _) = frames_to_land(1);
@@ -401,12 +384,9 @@ fn a_high_skips_page_waits_no_longer_than_its_bakes_take() {
     assert_eq!(one - four, u64::from(TILES - TILES.div_ceil(4)));
 }
 
-/// What a run of `steps` with 35-tile pictures drew, on a platform with time for `a_frame` bakes while a page waits.
 #[derive(Default)]
 struct Run {
-    /// The first frame that drew a filtered picture.
     shown: Option<u64>,
-    /// The tiles drawn through a filter that no bake was handed out for, by frame.
     unbaked: Vec<(u64, TextureId)>,
     most_baked: usize,
     offered: usize,
@@ -448,7 +428,6 @@ fn run(steps: &[Step], skip: bool, waits: bool, a_frame: usize) -> Run {
     run
 }
 
-/// `<cg>`, its filter after a wait of `seconds`, then pages.
 fn filter_after(seconds: &'static str) -> Vec<Step> {
     let mut steps = vec![
         Step::Tag("<cg src='p' time='0'>"),
@@ -483,7 +462,6 @@ fn a_page_whose_copies_were_baked_ahead_starts_when_it_did() {
     assert_eq!(waiting.unbaked, []);
 }
 
-/// Pictures that come in some frames after they are asked for, on a platform that bakes ahead.
 #[derive(Default)]
 struct Slow {
     asked: std::collections::HashMap<String, u32>,
@@ -510,8 +488,7 @@ impl Pictures for Slow {
     }
 }
 
-/// Plays `steps`, skipping at normal speed when `skips`: every filtered picture drawn, and those drawn with no copy
-/// handed out before.
+/// The filtered pictures drawn, and those of them drawn with no copy handed out before.
 fn slow_run(steps: &[Step], skips: bool) -> (Vec<TextureId>, Vec<TextureId>) {
     let exec = exec(steps);
     let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
@@ -538,7 +515,6 @@ fn slow_run(steps: &[Step], skips: bool) -> (Vec<TextureId>, Vec<TextureId>) {
     (shown, unbaked)
 }
 
-/// Run 07-skip-normal, frame 1298: 24 tiles of the page left behind were baked under the filter of the page to come.
 #[test]
 fn an_old_picture_never_takes_the_filter_of_the_one_that_replaces_it() {
     let passed = [
@@ -566,7 +542,7 @@ fn an_old_picture_never_takes_the_filter_of_the_one_that_replaces_it() {
     }
 }
 
-/// Run 07-skip-normal, frame 4631: 10 MB of copies on kept blocks took 1 ms to make and the submit 112 ms to draw.
+/// The GPU takes far longer to draw freshly baked copies than the bake itself takes.
 #[test]
 fn a_frame_bakes_no_more_than_its_submit_can_draw() {
     const TILE: usize = 256 * 256 * 4 * 5 / 4;

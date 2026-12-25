@@ -1,10 +1,8 @@
-//! The filter strings `MALIE_CGFILTER` and `MALIE_CHARFILTER` send, as the PC parses them (`0x50ab40`,
-//! research/picture-filters.md).
+//! The filter strings `MALIE_CGFILTER` and `MALIE_CHARFILTER` send, as the PC parses them.
 
 use gfx::Filter;
 
-/// The colours data4's `col` filters name, from the PC's 143-entry colour table (`0x7be140`), as the hue, lightness
-/// and saturation bytes its RGB->HLS conversion (`0x69c8f0`) stores. Evidence: picture-filters-4's `hls.py` output.
+/// As the hue, lightness and saturation bytes of the PC's RGB->HLS conversion.
 const COLOURS: [(&str, [u8; 3]); 13] = [
     ("black", [0, 0, 0]),
     ("crimson", [246, 120, 212]),
@@ -21,20 +19,17 @@ const COLOURS: [(&str, [u8; 3]); 13] = [
     ("white", [0, 255, 0]),
 ];
 
-/// What a filter string asks for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Setting {
-    /// The empty string.
     Clear,
     Set(Filter),
-    /// `blur <n>`: a blurred copy of the picture, [`blurred`]'s name, in place of the picture.
+    /// `blur <n>`: the picture's [`blurred`] copy.
     Blur(f32),
     /// A string the PC's parser would reject.
     Unknown,
 }
 
-/// The setting `text` asks for: empty, `inv [amount]`, `col <name> [amount]` or `blur <n>`, an inv or col amount 100
-/// when absent.
+/// Empty, `inv [amount]`, `col <name> [amount]` or `blur <n>`.
 #[must_use]
 pub fn parse(text: &str) -> Setting {
     let mut words = text.split_whitespace();
@@ -62,8 +57,8 @@ fn weight(amount: Option<&str>) -> Option<u8> {
     u8::try_from(amount.checked_mul(255)? / 100).ok()
 }
 
-/// The filter as the PC names its filtered picture after the `@`: `inv <amount>` or `col <name> <amount>`, the
-/// smallest amount that gives the weight, a colour outside [`COLOURS`] by its bytes.
+/// `inv <amount>` or `col <name> <amount>`: the smallest amount that gives the weight, a colour outside [`COLOURS`] by
+/// its bytes.
 #[must_use]
 pub fn describe(filter: Filter) -> String {
     let amount = |weight: u8| {
@@ -85,13 +80,12 @@ pub fn describe(filter: Filter) -> String {
 
 const BLUR: &str = "@blur ";
 
-/// The name of picture `name` blurred by `amount`: a picture of its own, loaded, kept resident and crossfaded as any.
+/// The blurred picture is one of its own: loaded, kept resident and crossfaded as any.
 #[must_use]
 pub fn blurred(name: &str, amount: f32) -> String {
     format!("{name}{BLUR}{amount}")
 }
 
-/// A [`blurred`] name's picture and amount; any other name with no amount.
 #[must_use]
 pub fn unblurred(name: &str) -> (&str, Option<f32>) {
     name.rsplit_once(BLUR)
@@ -99,7 +93,7 @@ pub fn unblurred(name: &str) -> (&str, Option<f32>) {
         .unwrap_or((name, None))
 }
 
-/// A colour name's bytes, looked up case-insensitively; the PC turns an unknown name into black.
+/// The PC turns an unknown name into black.
 fn hls(name: &str) -> [u8; 3] {
     COLOURS
         .iter()

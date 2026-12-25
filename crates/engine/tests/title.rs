@@ -1,6 +1,3 @@
-//! The title dialog first shows the brand logo for 6 s, every time it opens. Then, with the prologue seen (`g_pro`), it
-//! waits and draws `title.svg`; on a first boot the scenario starts once the dialog closes.
-
 mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -14,25 +11,21 @@ use scene::{Content, Layer, Tile, Tween};
 use test_script::Script;
 use trace::{Event, Sink};
 
-/// The engine start's `normal` message frame, read before the first page; no boxes, so pages keep the default box.
 const NORMAL_FRAME: &str = "<svg width='1280px' height='720px'></svg>";
 
 const STORY_CG: &str = "<cg src='p' time='0'>";
 const STORY_CHARA: &str = "<char na='a' dr='d' ex='e' pl='c' tm='0'>";
 const CG_TEXTURE: u32 = 50;
 const CHARA_TEXTURE: u32 = 51;
-/// The script variables `title.nut` and the prologue set.
 const F: u32 = 0;
 const G_PRO: u32 = 4;
 const G_EX: u32 = 8;
 const S_SCENE: u32 = 12;
-/// A global save of one record, `g_pro` = 1.
 const PROLOGUE_SEEN: [u8; 28] = [
     1, 0, 0, 0, // one record
     12, 0, 0, 0x80, b'g', 0, b'_', 0, b'p', 0, b'r', 0, b'o', 0, 0, 0, // "g_pro\0" in UTF-16
     4, 0, 0, 0, 1, 0, 0, 0, // g_pro = 1
 ];
-/// A global save with `g_pro` = 1, then `g_ex` = 1.
 const ROUTE_CLEARED: [u8; 50] = [
     2, 0, 0, 0, // two records
     12, 0, 0, 0x80, b'g', 0, b'_', 0, b'p', 0, b'r', 0, b'o', 0, 0, 0, // "g_pro\0"
@@ -41,8 +34,6 @@ const ROUTE_CLEARED: [u8; 50] = [
     4, 0, 0, 0, 1, 0, 0, 0, // g_ex = 1
 ];
 
-/// `title.svg`'s layout: the frame, the brand logo, the title, then six buttons, each focus showing its normal art and a
-/// blinking glow.
 const SVG: &str = "<svg width='640px' height='360px'>
     <defs><image id='light' x='564' y='328' width='152' height='64' xlink:href='./light.png'/></defs>
     <g transform='scale(0.8)'>
@@ -137,23 +128,18 @@ fn still(texture: u32) -> Layer {
 }
 
 const LOGO_TEXTURE: u32 = 4;
-/// The PC's steps at 60 Hz from the dialog's open on frame 0: the 1 s opening's last at 60, `showLogo` at 61, its 6 s
-/// end at 421 (7,016.7 ms), the close from 422 (7,033.3 ms), its 500 ms end at 452 and the scenario at 453
-/// (7,550 ms). Frame 211 is the first at or after the logo's end, and its time is the close's start.
+/// The PC steps at 60 Hz from the dialog's open: the logo ends at step 421, the close runs from 422 and the scenario
+/// starts at 453 (7,550 ms). Frame 211 is the first at or after the logo's end.
 const LOGO_END_FRAME: u64 = 211;
 /// The first frame at or after the scenario's step.
 const SCENARIO_FRAME: u64 = 227;
-/// The dialog's sweep masks.
 const CENTER1: u32 = 20;
 const CENTER2: u32 = 21;
-/// The movie a scenario that opens with message 240 plays.
 const MOVIE: &str = "m";
 const MOVIE_TEXTURE: u32 = 30;
-/// From a start button's press to the scenario's first frame: the 500 ms close's 30 PC steps and one more, 516.7 ms.
+/// The 500 ms close's 30 PC steps and one more, 516.7 ms.
 const CLOSE_FRAMES: usize = 16;
 
-/// `mb_yesno.svg`'s two buttons and their pictures, under its root scale.
-/// A made-up menu bar of the Title button alone.
 const MENU_SVG: &str = "<svg width='640px' height='360px'><g transform='scale(0.8)'>
     <ui:button tabstop='true' id='title_btn' x='1031' y='0' width='76' height='77'/>
     </g></svg>";
@@ -167,7 +153,6 @@ const YES_NO_SVG: &str = "<svg width='640px' height='360px'><g transform='scale(
     </g></svg>";
 const BOX_FRAME_TEXTURE: u32 = 40;
 
-/// [`Title`]'s pictures with every button but New Game still loading, so New Game's layers follow the title's.
 struct NewGameOnly;
 
 impl Pictures for NewGameOnly {
@@ -315,7 +300,6 @@ impl Sink for Ignore {
     fn event(&mut self, _: &Event<'_>) {}
 }
 
-/// The dialog calls a step traced.
 #[derive(Default)]
 struct DialogCalls(Vec<String>);
 
@@ -327,7 +311,6 @@ impl Sink for DialogCalls {
     }
 }
 
-/// The sweep starts a step traced.
 #[derive(Default)]
 struct Sweeps(Vec<u64>);
 
@@ -339,7 +322,6 @@ impl Sink for Sweeps {
     }
 }
 
-/// A story label past `r_0`: message 9.
 const LATER: &str = "re_later";
 
 fn exec() -> Exec {
@@ -348,10 +330,8 @@ fn exec() -> Exec {
 
 const MESSAGE: &str = "xxxx";
 
-/// `main` as `data4`'s: message 157, then the title dialog unless `System_GetResult` is set. The story
-/// tests `f`: 0 runs the prologue (message 7, `g_pro` set, `MALIE_END`), else the story (message 8). With `movie`,
-/// a film comes first. With `overrides`, the prologue sets both picture filters (messages 190 and 191) and types at once
-/// (message 104), the story shows a `<cg>` and a character before its message, and every message is [`MESSAGE`].
+/// `f` 0 runs the prologue (message 7), else the story (message 8). With `overrides` the prologue sets both picture
+/// filters (messages 190 and 191) and types at once (message 104).
 fn scenario(movie: bool, overrides: bool) -> Exec {
     let mut script = Script::behind(|main| {
         let title = main.here();
@@ -405,7 +385,6 @@ fn past_logo(engine: &mut Engine<'_>) {
     }
 }
 
-/// Steps until `onComplete`, when the title takes input.
 fn until_ready(engine: &mut Engine<'_>, pictures: &mut impl Pictures) {
     while !engine
         .title
@@ -420,7 +399,7 @@ fn until_ready(engine: &mut Engine<'_>, pictures: &mut impl Pictures) {
     }
 }
 
-/// `showTitle`'s `<sound type='system' src='title'>`: `malie.ini` `[SYSTEMBGM] TITLE=14`, play volume 100, no fade-in.
+/// `malie.ini` sets track 14 for the title.
 fn title_music() -> Audio {
     Audio::Music {
         src: Some("14".into()),
@@ -431,7 +410,7 @@ fn title_music() -> Audio {
     }
 }
 
-/// `showTitle` runs at the logo's end, PC step 421 from the dialog's open on frame 0.
+/// `showTitle` runs at the logo's end, PC step 421.
 const SHOW_TITLE: u64 = 421 * 1_000_000 / 60;
 /// `onComplete`, 8.2 s into `showTitle`.
 const COMPLETE: u64 = SHOW_TITLE + 8_200_000;
@@ -446,7 +425,7 @@ fn a_seen_prologue_draws_the_title_and_blinks_the_focused_glow() {
         engine.step(&mut Ignore, &mut NewGameOnly).unwrap();
     }
 
-    // The 1 s blink runs from `onComplete`, when New Game took the focus: out at half a second.
+    // The 1 s blink runs from `onComplete`: out at half a second.
     let mut glows = Vec::new();
     for _ in 0..=30 {
         let time = engine::frame_time(engine.frame);
@@ -474,8 +453,7 @@ fn a_seen_prologue_draws_the_title_and_blinks_the_focused_glow() {
     let frame = &engine.scene.layers[1];
     assert_eq!(frame.offset, [0.0, 2.0]);
     let newgame = &engine.scene.layers[3];
-    // x 524, y 408 of 1280x720 under scale(0.8), times 960/1024 to the display, y 2 px down; 232 art units over the
-    // 232-pixel picture.
+    // x 524, y 408 of 1280x720 under scale(0.8), times 960/1024 to the display, y 2 px down.
     assert_eq!(newgame.offset, [393.0, 308.0]);
     assert!((newgame.scale[0] - 0.75).abs() < 1e-6);
     for (glow, expected) in glows {
@@ -486,7 +464,7 @@ fn a_seen_prologue_draws_the_title_and_blinks_the_focused_glow() {
     }
 }
 
-/// A title layer's alpha and its centre and width in the 1280x720 space: the fixture's pictures are 232 px wide.
+/// The centre and width are in the 1280x720 space: the fixture's pictures are 232 px wide.
 fn placed(layer: &Layer) -> (f32, [f32; 2], f32) {
     let width = layer.scale[0] * 232.0;
     let height = layer.scale[1] * 232.0 * 340.0 / 756.0;
@@ -502,7 +480,6 @@ fn the_title_enters_on_show_titles_times_at_each_records_own_time() {
     let exec = exec();
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
     engine.load_global(&PROLOGUE_SEEN).unwrap();
-    // Each record is resolved at its own time, a time the last step's frame shows.
     let mut at = |ms: u64| {
         let time = SHOW_TITLE + ms * 1000;
         while engine::frame_time(engine.frame) <= time {
@@ -526,7 +503,7 @@ fn the_title_enters_on_show_titles_times_at_each_records_own_time() {
     assert!(close(width, 756.0 * 1.1), "{width}");
     let (alpha, _, width) = placed(&at(2000)[1]);
     assert!(close(alpha, 1.0) && close(width, 756.0));
-    // Then it slides to its own centre while the frame fades in, both linear over 2-7 s.
+    // It slides to its own centre while the frame fades in, both linear over 2-7 s.
     let halfway = at(4500);
     let (_, centre, _) = placed(&halfway[1]);
     assert!(
@@ -539,7 +516,7 @@ fn the_title_enters_on_show_titles_times_at_each_records_own_time() {
         close(centre[0], 642.0) && close(centre[1], 182.0),
         "{centre:?}"
     );
-    // New Game, the second button, fades in from 9.3 s over 0.5 s (easeOutSine).
+    // New Game fades in from 9.3 s over 0.5 s (easeOutSine).
     let mut newgame = |ms| at(ms)[2].opacity.at(0);
     assert!(close(newgame(9300), title::HIDDEN));
     assert!(close(
@@ -554,7 +531,7 @@ fn input_before_on_complete_does_nothing() {
     let exec = exec();
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
     engine.load_global(&PROLOGUE_SEEN).unwrap();
-    // New Game's hit box centre (640, 430.5 of 1280x720) on the display.
+    // New Game's hit box centre, 640, 430.5 of 1280x720.
     let tap = Input::Tap {
         x: 640.0 * 0.75,
         y: 430.5f32.mul_add(0.75, 2.0),
@@ -607,8 +584,7 @@ fn a_tap_on_load_opens_the_load_screen_and_back_gives_the_title_load_focused() {
     );
 }
 
-/// The PC drops a click in the Load screen's 500 ms open (row 49): a tap and a Back inside the sweep leave the screen
-/// open and its sweep running to its end.
+/// The PC drops a click in the Load screen's 500 ms open.
 #[test]
 fn a_click_in_the_load_screens_open_is_dropped() {
     let exec = exec();
@@ -640,8 +616,6 @@ fn a_click_in_the_load_screens_open_is_dropped() {
     assert!(engine.dialog_sweep.is_none(), "no close was started");
 }
 
-/// A boot whose system file and the one before it are both damaged says so in a box over the title, once: a press
-/// closes it, and the title then answers.
 #[test]
 fn a_boot_that_lost_both_system_files_says_so_and_goes_on() {
     use saves::slot::Store as _;
@@ -677,8 +651,6 @@ fn a_boot_that_lost_both_system_files_says_so_and_goes_on() {
     assert_eq!(next.run.missing.len(), 0);
 }
 
-/// A store that cannot list (no folder, a locked card) shows an empty page and logs a line; the system file's failed
-/// write opens our notice once; Back still closes the screen.
 #[test]
 fn a_failing_store_logs_and_back_still_closes_the_screen() {
     struct Broken;
@@ -739,8 +711,6 @@ fn a_failing_store_logs_and_back_still_closes_the_screen() {
     assert!(engine.file.is_none());
 }
 
-/// Save in the saving, go back to the title, Load: the slot's 500 ms black over everything, then the page whole,
-/// as it stood at the save.
 #[test]
 fn a_slot_saved_in_the_story_loads_from_the_titles_load() {
     use saves::slot::{Memory, Slot, THUMB_HEIGHT, THUMB_WIDTH, Thumbnail};
@@ -786,7 +756,7 @@ fn a_slot_saved_in_the_story_loads_from_the_titles_load() {
         engine.step(&mut Ignore, &mut pictures).unwrap();
         stepped += 1;
         let black = engine.scene.layers.last().unwrap();
-        // The click's own frame draws no black, as the PC's frame 2074 (screens-11).
+        // As on the PC, the click's own frame draws no black.
         assert!(
             stepped == 1
                 || matches!(
@@ -800,7 +770,7 @@ fn a_slot_saved_in_the_story_loads_from_the_titles_load() {
         );
         engine.file_io(&mut store, &mut pictures);
     }
-    // The load sets the frame counter to the save's: count the black's frames in steps.
+    // The load sets the frame counter to the save's, so the black's frames are counted in steps.
     assert!(stepped >= LOAD_BLACK_FRAMES - 1);
     assert_eq!(pictures.freed, 1, "the thumbnail freed at the close");
     assert!(engine.title.is_none());
@@ -808,8 +778,6 @@ fn a_slot_saved_in_the_story_loads_from_the_titles_load() {
     assert_eq!(engine.natives.state().track, track);
 }
 
-/// The title's Load page holds a save of another script, a newer version's and a damaged one: each shows as unreadable,
-/// a press on it says so in a box, no file changes, and the page's good save then loads.
 #[test]
 fn a_press_on_a_save_this_game_cannot_load_says_so_and_the_game_goes_on() {
     use saves::slot::{Memory, Slot, State, THUMB_HEIGHT, THUMB_WIDTH, Thumbnail};
@@ -899,8 +867,6 @@ fn a_press_on_a_save_this_game_cannot_load_says_so_and_the_game_goes_on() {
     );
 }
 
-/// A slot that went bad after its page was read: the load says so in a box, the Load screen stays and shows the slot as
-/// unreadable, and Back still leaves it.
 #[test]
 fn a_load_of_a_damaged_save_says_so_and_stays_on_the_load_screen() {
     use saves::slot::{Memory, Slot, State, THUMB_HEIGHT, THUMB_WIDTH, Thumbnail};
@@ -966,11 +932,11 @@ fn a_load_of_a_damaged_save_says_so_and_stays_on_the_load_screen() {
     assert!(engine.file.is_none(), "Back leaves the screen");
 }
 
-/// The 500 ms of the load's black and of the screen's mask, in 30 fps frames.
+/// 500 ms in 30 fps frames.
 const LOAD_BLACK_FRAMES: u64 = 15;
 const MASK_FRAMES: u64 = 15;
 
-/// Taps Load's hit box centre (640, 480.5 of 1280x720) on the display.
+/// Load's hit box centre is 640, 480.5 of 1280x720.
 fn tap_load(engine: &mut Engine<'_>) {
     engine
         .input(
@@ -983,7 +949,6 @@ fn tap_load(engine: &mut Engine<'_>) {
         .unwrap();
 }
 
-/// Steps through the Save and Load screen's opening mask sweep, which holds input until it ends.
 fn through_open_sweep(engine: &mut Engine<'_>) {
     assert!(
         engine.dialog_sweep.is_some(),
@@ -1008,14 +973,12 @@ fn through_open_sweep(engine: &mut Engine<'_>) {
     }
 }
 
-/// `file.svg`'s hit rect and the template's rects, under its root scale.
 const FILE_SVG: &str = "<svg width='640px' height='360px'><g transform='scale(0.8)'>
     <image id='hit' x='124' y='172' width='508' height='148' xlink:href='./cursor.png'/>
     <defs><rect id='item_thumbnl' x='143' y='190' width='197' height='111' fill=''/>
     <rect id='item_num' x='355' y='186' width='264' height='27' fill=''/></defs>
     </g></svg>";
 
-/// [`Title`] with `file.svg`, its pictures and thumbnail uploads.
 #[derive(Default)]
 struct WithFile {
     uploads: u32,
@@ -1059,8 +1022,6 @@ impl Pictures for WithFile {
     }
 }
 
-/// The arrows wrap at both ends of the button column, as on the PC (logo-fix-24 run 1: Up from Prologue focused End,
-/// Down from End focused Prologue).
 #[test]
 fn the_focus_wraps_at_both_ends_of_the_buttons() {
     let exec = exec();
@@ -1084,7 +1045,7 @@ fn the_focus_wraps_at_both_ends_of_the_buttons() {
 #[test]
 fn extra_takes_a_tap_only_once_the_global_save_has_g_ex() {
     let exec = exec();
-    // Extra's hit box centre (640, 580.5 of 1280x720) on the display.
+    // Extra's hit box centre, 640, 580.5 of 1280x720.
     let tap = Input::Tap {
         x: 640.0 * 0.75,
         y: 580.5f32.mul_add(0.75, 2.0),
@@ -1105,8 +1066,6 @@ fn extra_takes_a_tap_only_once_the_global_save_has_g_ex() {
     }
 }
 
-/// A tap on Extra's first tile, its row seen, opens the CG viewer with `ok`; Escape inside the viewer's 0.5 s sweep
-/// is dropped; after it, Escape closes the viewer with `cancel` and Extra stays open.
 #[test]
 fn an_unlocked_cg_tile_opens_the_viewer_and_escape_closes_it() {
     let exec = exec();
@@ -1131,7 +1090,7 @@ fn an_unlocked_cg_tile_opens_the_viewer_and_escape_closes_it() {
         engine.step(&mut Ignore, &mut Title).unwrap();
     }
     engine.audio.clear();
-    // Tile 0's middle (223.5, 226.5 of 1280x720) on the display.
+    // Tile 0's middle, 223.5, 226.5 of 1280x720.
     let tile = Input::Tap {
         x: 223.5 * 0.75,
         y: 226.5f32.mul_add(0.75, 2.0),
@@ -1150,7 +1109,6 @@ fn an_unlocked_cg_tile_opens_the_viewer_and_escape_closes_it() {
     assert!(engine.extra.is_some());
 }
 
-/// A seen movie's tile plays it with `ok`; its own end closes it silent, back to the grid, where Circle closes Extra.
 #[test]
 fn a_seen_movie_tile_plays_it_and_its_end_returns_to_the_grid() {
     let exec = exec();
@@ -1210,9 +1168,6 @@ fn a_seen_movie_tile_plays_it_and_its_end_returns_to_the_grid() {
     );
 }
 
-/// The scene tab: a locked tile plays `error`; an open one plays `ok`, closes Extra and the title, sets `s_scene` and
-/// replays its label (here the prologue, `f` 0). At the label's end the title stands at once with no logo, Extra open
-/// on the scene tab with the picked tile focused; `s_scene` is 0 again and no gallery name was marked.
 #[test]
 fn a_scene_replays_its_label_and_its_end_returns_to_the_scene_tab() {
     let exec = exec();
@@ -1242,7 +1197,7 @@ fn a_scene_replays_its_label_and_its_end_returns_to_the_scene_tab() {
     }
     engine.extra.as_mut().unwrap().tab = engine::extra_screen::Tab::Scene;
     engine.audio.clear();
-    // Tiles 0 and 1's middles (223.5 and 432.5, 226.5 of 1280x720) on the display.
+    // Tiles 0 and 1's middles, 223.5 and 432.5, 226.5 of 1280x720.
     let tile = |x: f32| Input::Tap {
         x: x * 0.75,
         y: 226.5f32.mul_add(0.75, 2.0),
@@ -1279,7 +1234,6 @@ fn a_scene_replays_its_label_and_its_end_returns_to_the_scene_tab() {
     );
     assert_eq!(stored_seen(&mut engine), seen, "no gallery mark");
 
-    // Back on the title, New Game starts the story with `s_scene` still 0.
     for _ in 0..40 {
         engine.step(&mut Ignore, &mut Title).unwrap();
     }
@@ -1318,9 +1272,7 @@ fn a_scene_replays_its_label_and_its_end_returns_to_the_scene_tab() {
     );
 }
 
-/// The menu's Title inside a replay: `ok` before the box (`0x61f4df`), and Yes goes straight to the scenario's end
-/// (`0x61fbd0` skips its system voice inside a replay), so the title dialog's `restoreScene` brings Extra back on the
-/// scene tab with no logo, `s_scene` 0.
+/// Inside a replay the PC plays no system voice after Yes.
 #[test]
 fn the_menus_title_inside_a_replay_and_yes_return_to_the_scene_tab() {
     let exec = exec();
@@ -1397,8 +1349,6 @@ fn the_menus_title_inside_a_replay_and_yes_return_to_the_scene_tab() {
     assert!(engine.logo.is_none(), "restoreScene shows no logo");
 }
 
-/// `mv_301` follows `movie.csv`'s rows in the movie tab and is marked at the title once `g_pro` is set (scoreboard A2);
-/// before, the prologue plays and it stays locked.
 #[test]
 fn the_second_opening_unlocks_at_the_title_once_the_prologue_is_seen() {
     let exec = exec();
@@ -1440,9 +1390,7 @@ fn the_prologue_returns_to_the_title_and_new_game_runs_the_story() {
         engine.step(&mut Ignore, &mut Title).unwrap();
     }
     assert!(engine.title.is_none(), "a first boot plays the prologue");
-    // As the prologue's own `<msgframe src='novel'>` leaves it.
     engine.window.frame = Some("novel".into());
-    // As a message 140 playing track 5 leaves it.
     engine.natives.restore(natives::State {
         track: 5,
         ..engine.natives.state()
@@ -1483,7 +1431,6 @@ fn the_prologue_returns_to_the_title_and_new_game_runs_the_story() {
         engine.step(&mut Ignore, &mut Title).unwrap();
         played.append(&mut engine.audio);
     }
-    // The title follows the opening sweep with no logo, and takes input 8.2 s on, within a frame.
     let entrance = engine::frame_time(engine.frame - opened);
     assert!(
         (8_166_666..=8_200_000).contains(&entrance),
@@ -1548,9 +1495,8 @@ fn a_first_boot_shows_the_logo_then_starts_the_scenario_after_the_close() {
         [(0, "setFocus".to_owned()), (31, "showLogo".to_owned())],
         "the dialog opens on frame 0 and showLogo starts once, on the first frame at or after 1,016.7 ms"
     );
-    // Frame 0 is the dialog's open: the logo at the alpha onLoad gives it through the opening and showLogo's first
-    // second, its easeOutExpo fade in from 2,016.7 ms (frame 63 is 83.3 ms in), whole, the fade out from 5,016.7 ms,
-    // 0 by 6 s, drawn through frame 210 and gone from the close's first frame.
+    // The logo fades in from 2,016.7 ms (frame 63 is 83.3 ms in), out from 5,016.7 ms, and is 0 by 6 s, drawn through
+    // frame 210.
     let at = |frame: usize| opacities[frame].map(|opacity| (opacity * 1000.0).round() / 1000.0);
     assert_eq!(at(0), Some(0.01));
     assert_eq!(at(60), Some(0.01));
@@ -1561,8 +1507,7 @@ fn a_first_boot_shows_the_logo_then_starts_the_scenario_after_the_close() {
     assert_eq!(at(180), Some(0.0));
     assert_eq!(at(210), Some(0.0));
     assert_eq!(at(211), None);
-    // The PC's draw order: frame, the logo, title, the six buttons' normal art top to bottom, every one but the logo
-    // at initItem's alpha.
+    // The PC's draw order: frame, logo, title, then the six buttons top to bottom.
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
     engine.step(&mut Ignore, &mut Title).unwrap();
     let drawn: Vec<(u32, f32)> = engine
@@ -1574,7 +1519,7 @@ fn a_first_boot_shows_the_logo_then_starts_the_scenario_after_the_close() {
         .collect();
     let hidden = [1, LOGO_TEXTURE, 5, 6, 2, 7, 8, 9, 10].map(|texture| (texture, 0.01));
     assert_eq!(drawn, hidden);
-    // The logo's layer: x 564, y 328 of 1280x720 under scale(0.8), times 960/1024, y 2 px down.
+    // x 564, y 328 of 1280x720 under scale(0.8), times 960/1024, y 2 px down.
     let logo = &engine.scene.layers[2];
     assert_eq!(logo.offset, [423.0, 248.0]);
 }
@@ -1601,7 +1546,7 @@ fn a_label_jump_enters_its_label_where_the_first_boot_starts_the_scenario() {
     assert_eq!(engine.run.missing, []);
 }
 
-/// The sweep the last step drew: its mask texture, progress start and duration, and how many layers it covers.
+/// Its mask texture, progress start and duration, and how many layers it covers.
 fn sweep(engine: &Engine<'_>) -> Option<(u32, u64, u64, usize)> {
     engine.scene.overlap.as_ref().map(|overlap| {
         (
@@ -1619,15 +1564,13 @@ fn the_dialog_opens_and_closes_through_its_mask_sweeps_and_the_close_holds_input
     let exec = exec();
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
 
-    // The opening sweeps 1 s through center1 from the empty screen before the dialog.
     engine.step(&mut Ignore, &mut Title).unwrap();
     assert_eq!(sweep(&engine), Some((CENTER1, 0, 1_000_000, 0)));
     while engine.frame < LOGO_END_FRAME {
         engine.step(&mut Ignore, &mut Title).unwrap();
     }
 
-    // The logo's end closes the dialog: 500 ms through center2 from its last frame, the window's place, the frame and
-    // its 8 pictures.
+    // 500 ms through center2, over the window's place, the frame and its 8 pictures.
     engine.step(&mut Ignore, &mut Title).unwrap();
     let closed = engine::frame_time(LOGO_END_FRAME);
     assert_eq!(sweep(&engine), Some((CENTER2, closed, 500_000, 10)));
@@ -1689,8 +1632,6 @@ fn new_game_closes_the_dialog_through_center2_before_the_story() {
     );
 }
 
-/// The prologue's save loaded into engines that went on from it, back to the title: one showing the logo again, one
-/// waiting at the title. Each runs on from the save as a fresh engine does.
 #[test]
 fn a_load_with_the_logo_or_the_title_open_starts_as_in_a_fresh_engine() {
     let exec = exec();
@@ -1734,7 +1675,7 @@ fn the_scenario_after_the_close_starts_on_the_pc_step() {
         engine.step(&mut Ignore, &mut Title).unwrap();
     }
 
-    // The PC runs the scenario on its 7,550 ms step, 16.7 ms before frame 227's own time; pc_step truncates it.
+    // The PC's 7,550 ms step, 16.7 ms before frame 227's own time; pc_step truncates it.
     let step = 7_549_999;
     assert_eq!(engine.run.missing, []);
     assert!(!engine.message_window.shown());
@@ -1750,12 +1691,11 @@ fn the_scenario_after_the_close_starts_on_the_pc_step() {
     assert_eq!(starts, [step], "the movie's clock starts on the PC step");
 }
 
-/// [`Title`] whose masks load 400 ms, 12 frames, after their first request, and whose loaded masks stay only while
-/// pinned, as under a full picture budget: asked for on the frame, or named by the last lookahead.
+/// Masks load 12 frames after their first request, and loaded ones stay only while pinned, as under a full picture
+/// budget.
 #[derive(Default)]
 struct SlowMasks {
     frame: u64,
-    /// Each loading or loaded mask with the frame of its first request.
     loads: BTreeMap<String, u64>,
     asked: BTreeSet<String>,
     ahead: BTreeSet<String>,
@@ -1765,7 +1705,6 @@ struct SlowMasks {
 const MASK_LOAD_FRAMES: u64 = 12;
 
 impl SlowMasks {
-    /// Starts `frame`, dropping the masks the last frame did not pin.
     fn start(&mut self, frame: u64) {
         let pinned: BTreeSet<String> = self.asked.union(&self.ahead).cloned().collect();
         self.loads.retain(|name, _| pinned.contains(name));
@@ -1808,8 +1747,7 @@ impl Pictures for SlowMasks {
     }
 }
 
-/// Steps once with `pictures`, returning the mask texture the frame's dialog sweep draws, 0 while the sweep waits
-/// for its mask; no sweep or one not yet due, none.
+/// 0 while the sweep waits for its mask.
 fn sweep_mask(engine: &mut Engine<'_>, pictures: &mut SlowMasks) -> Option<u32> {
     pictures.start(engine.frame);
     engine.step(&mut Ignore, pictures).unwrap();
@@ -1826,8 +1764,6 @@ fn masks_that_load_slowly_are_resident_before_their_sweeps() {
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
     let mut pictures = SlowMasks::default();
     let mut swept = Vec::new();
-    // A first boot: the close after the logo, the prologue's page, its end and the title's return, whose logo opens
-    // the dialog through center1 and whose title then waits.
     while engine.title.is_none() {
         assert!(
             engine.frame < 2 * SCENARIO_FRAME + 60,
@@ -1873,7 +1809,6 @@ fn masks_that_load_slowly_are_resident_before_their_sweeps() {
     assert_eq!(engine.run.missing_masks, []);
 }
 
-/// Pictures whose textures a budget eviction replaced since: each load of the current generation has its own texture.
 struct Reloaded(u32);
 
 impl Pictures for Reloaded {
@@ -1913,7 +1848,6 @@ fn the_title_draws_the_textures_its_pictures_have_now() {
     engine.load_global(&PROLOGUE_SEEN).unwrap();
     let mut pictures = Reloaded(100);
     until_ready(&mut engine, &mut pictures);
-    // The budget freed the pictures and they loaded again, into other textures.
     pictures.0 = 200;
     engine.step(&mut Ignore, &mut pictures).unwrap();
     let title = engine.title.as_ref().unwrap();
@@ -1926,14 +1860,10 @@ fn the_title_draws_the_textures_its_pictures_have_now() {
     }
 }
 
-/// The title's sounds as on the PC (logo-fix-24 run 1, choice-4 run 1, sound-volume-4 runs 1-2): the music from
-/// `showTitle`'s frame, focus as the title takes input and on each arrow, mouseover when the pointer enters a button,
-/// ok on a click or Return that starts the game (system-se-3 PC boot 1), nothing on a move within a button or off them,
-/// or on input before `onComplete`. Each sound comes on its input's frame, and a start fades the music out over 300 ms.
 #[test]
 fn the_title_plays_its_screen_sounds_on_the_frames_of_their_inputs() {
     let exec = exec();
-    // New Game's and Prologue's hit box centres on the display (640, 430.5 and 640, 380.5 of 1280x720).
+    // Hit box centres: 640, 430.5 and 640, 380.5 of 1280x720.
     let new_game = (640.0 * 0.75, 430.5f32.mul_add(0.75, 2.0));
     let prologue = (640.0 * 0.75, 380.5f32.mul_add(0.75, 2.0));
     let run = |confirm: bool| {
@@ -1953,7 +1883,7 @@ fn the_title_plays_its_screen_sounds_on_the_frames_of_their_inputs() {
             step(&mut engine, &mut played);
         }
         let ready = engine.frame - 1;
-        // The loop's last Forward came on the ready frame and focused Load; these come back to New Game.
+        // The loop's last Forward focused Load; these come back to New Game.
         let inputs = [
             Input::Back,
             Input::Back,
@@ -2031,7 +1961,6 @@ fn the_title_plays_its_screen_sounds_on_the_frames_of_their_inputs() {
     );
 }
 
-/// The title, ready, with End focused and pressed: the yes/no box opens over it.
 fn end_pressed(engine: &mut Engine<'_>) {
     until_ready(engine, &mut Title);
     engine.input(Input::Back, &mut Ignore).unwrap();
@@ -2052,7 +1981,6 @@ fn shows(engine: &Engine<'_>, texture: u32) -> bool {
     })
 }
 
-/// Steps `frames` frames, collecting the audio each plays.
 fn steps(engine: &mut Engine<'_>, frames: u32) -> Vec<Audio> {
     let mut played = Vec::new();
     for _ in 0..frames {
@@ -2143,7 +2071,6 @@ fn a_tap_on_no_closes_the_box_and_a_tap_on_yes_ends_the_game() {
         engine.load_global(&PROLOGUE_SEEN).unwrap();
         end_pressed(&mut engine);
         steps(&mut engine, 2);
-        // The button's centre in 1280x720 units, on the 960x544 display.
         let tap = Input::Tap {
             x: (x + 155.0) * 0.75,
             y: (295.0_f32 + 34.5).mul_add(0.75, 2.0),
@@ -2205,8 +2132,7 @@ fn yes_fades_the_box_then_the_screen_and_the_music_to_black_and_ends_the_run() {
     );
 }
 
-/// The return as screens-15 timed the menu's Yes, assumed for the script's own end: the music fade and a 0.5 s center2
-/// wipe start together, the window hides once the wipe ends, and the title opens through center1 1.8 s after it.
+/// The PC does this for the menu's Yes; assumed the same for the script's own end.
 #[test]
 fn a_scenario_end_wipes_to_black_hides_the_window_and_holds_before_the_title() {
     let exec = exec();
@@ -2214,7 +2140,6 @@ fn a_scenario_end_wipes_to_black_hides_the_window_and_holds_before_the_title() {
     while engine.frame < SCENARIO_FRAME {
         engine.step(&mut Ignore, &mut Title).unwrap();
     }
-    // As the prologue's own `<msgframe>` leaves it.
     engine.window.hidden = false;
     let mut faded = None;
     for _ in 0..SCENARIO_FRAME {
@@ -2255,8 +2180,7 @@ fn a_scenario_end_wipes_to_black_hides_the_window_and_holds_before_the_title() {
     );
 }
 
-/// The PC's label start runs the game reset (`0x61ea00`), which rebuilds the camera list (`0x6574a0`): New Game after a
-/// scenario's end starts under the default camera, not the one the ended scenario left.
+/// The PC's label start resets the game, cameras included.
 #[test]
 fn new_game_after_a_scenarios_end_starts_under_the_default_camera() {
     let exec = exec();
@@ -2282,7 +2206,6 @@ fn new_game_after_a_scenarios_end_starts_under_the_default_camera() {
     assert_eq!(engine.camera, Camera::default());
 }
 
-/// Presses New Game on the open title, then steps until the story draws its `<cg>` and character: their programs.
 fn new_game_story_programs(engine: &mut Engine<'_>) -> Vec<gfx::Program> {
     assert!(engine.title.is_some(), "the title is open");
     let start = engine.frame;
@@ -2317,9 +2240,7 @@ fn until_the_prologues_end(engine: &mut Engine<'_>) {
     );
 }
 
-/// The game reset at the label start (`0x61ea00`) sets both picture filters back to none: the prologue sets them, and
-/// New Game after its end draws the story's `<cg>` and character plain. The PC: script-fixes-44 run 4 (the `<cg>`
-/// filter, from the menu's Title).
+/// The PC's label start sets both picture filters back to none.
 #[test]
 fn new_game_after_a_scenarios_end_draws_the_story_pictures_unfiltered() {
     let exec = scenario(false, true);
@@ -2333,8 +2254,6 @@ fn new_game_after_a_scenarios_end_draws_the_story_pictures_unfiltered() {
     assert!(engine.run.missing.is_empty(), "{:?}", engine.run.missing);
 }
 
-/// The menu's Title and Yes reach the label start the same way: New Game after them draws the story's pictures plain,
-/// though the prologue set both filters (script-fixes-44 run 4 saw the `<cg>` filter gone on the PC).
 #[test]
 fn new_game_after_the_menus_title_draws_the_story_pictures_unfiltered() {
     let exec = scenario(false, true);
@@ -2367,8 +2286,7 @@ fn new_game_after_the_menus_title_draws_the_story_pictures_unfiltered() {
     );
 }
 
-/// The game reset turns message 104's speed off (`0x65fd80`): the prologue types at once, and New Game's first page
-/// types at the player's speed, some frames showing it part typed.
+/// The PC's label start turns message 104's speed off.
 #[test]
 fn new_game_after_a_scenarios_end_types_at_the_players_speed() {
     let exec = scenario(false, true);
@@ -2402,12 +2320,11 @@ fn new_game_after_a_scenarios_end_types_at_the_players_speed() {
         }
         engine.step(&mut Ignore, &mut Title).unwrap();
     }
-    // The player's default speed, 50 ms x (1 + 0.5 x 3) = 125 ms for four glyphs. The story's `<cg time='0'>` does not
-    // wait (`0x64c4c4`), so the page starts on the title sweep's PC step, between two frames: four frames part typed.
+    // Four glyphs take 50 ms x (1 + 0.5 x 3) = 125 ms. The page starts between two frames, so four frames show it part
+    // typed.
     assert_eq!(typing, BTreeMap::from([(8, 4)]), "page: part-typed frames");
 }
 
-/// A looping shake a story leaves running ends with it: New Game starts still.
 #[test]
 fn new_game_ends_a_looping_shake_the_last_story_left_running() {
     let exec = scenario(false, true);
@@ -2432,7 +2349,6 @@ fn new_game_ends_a_looping_shake_the_last_story_left_running() {
     assert_eq!(engine.shake, None);
 }
 
-/// Auto turns the prologue's page, and the scenario's end that follows returns to the title with auto off.
 #[test]
 fn auto_over_a_scenarios_end_returns_to_the_title_with_auto_off() {
     let exec = exec();
@@ -2455,7 +2371,6 @@ fn auto_over_a_scenarios_end_returns_to_the_title_with_auto_off() {
     assert!(!engine.auto.on);
 }
 
-/// The menu's Title asks yes or no over the page; Yes returns to the title as a scenario's end does, auto off.
 #[test]
 fn the_menus_title_and_yes_return_to_the_title() {
     let exec = exec();
@@ -2492,7 +2407,6 @@ fn the_menus_title_and_yes_return_to_the_title() {
     assert!(!engine.auto.on);
 }
 
-/// Config opens over the title, and its close gives the title back with Config focused.
 #[test]
 fn config_opens_over_the_title_and_its_close_gives_the_title_config_focused() {
     let exec = exec();
@@ -2538,7 +2452,6 @@ fn config_opens_over_the_title_and_its_close_gives_the_title_config_focused() {
     );
 }
 
-/// A finger held on the title is no reader's gesture: auto stays off for the story.
 #[test]
 fn a_touch_held_on_the_title_turns_no_auto_on() {
     let exec = exec();
@@ -2554,9 +2467,7 @@ fn a_touch_held_on_the_title_turns_no_auto_on() {
     assert!(!engine.auto.on);
 }
 
-/// PC main-13 `end` (`ma_13_13_ed`): the title's `<sound type='system' src='title'>` came 3,415 ms after `MALIE_END`,
-/// its 0.5 s wipe, 1,887 ms of hold, the dialog's 1,026 ms opening, then `showTitle`. Ours starts the track at the
-/// same step of the same path, not at the end.
+/// The PC starts the title's track in `showTitle`, not at the scenario's end.
 #[test]
 fn a_scenario_end_starts_the_titles_track_after_the_wipe_the_hold_and_the_opening() {
     let exec = exec();
@@ -2591,8 +2502,6 @@ fn a_scenario_end_starts_the_titles_track_after_the_wipe_the_hold_and_the_openin
     );
 }
 
-/// A scenario's end switches the skip off, as the PC's does (`0x61e3c0` -> `0x61ffc0(0)`): the next New Game does not
-/// run through the text read before.
 #[test]
 fn a_scenario_end_switches_the_skip_off() {
     let exec = exec();
@@ -2610,7 +2519,6 @@ fn a_scenario_end_switches_the_skip_off() {
     assert!(!engine.skip.on);
 }
 
-/// Loads that answer none until asked `ready_after` times, then the frame's SVG and a blank mask.
 struct Slow {
     asked: Vec<String>,
     ready_after: usize,
@@ -2647,7 +2555,6 @@ impl Pictures for Slow {
     }
 }
 
-/// The boot waits for the window frame and both title masks, each asked for until it has loaded.
 #[test]
 fn boot_is_ready_once_the_window_frame_and_both_title_masks_have_loaded() {
     let mut slow = Slow {
@@ -2673,7 +2580,6 @@ fn boot_is_ready_once_the_window_frame_and_both_title_masks_have_loaded() {
     );
 }
 
-/// [`Title`] with `data3`'s title and the Story screen.
 struct Stories;
 
 impl Pictures for Stories {
@@ -2729,13 +2635,11 @@ fn with_stories<'a>(exec: &'a Exec, global: &[u8]) -> Engine<'a> {
     engine.load_global(global).unwrap();
     engine.run.gallery.stories = engine::extra::stories("maliescenario,g_ex\nr_x,g_none\n");
     until_ready(&mut engine, &mut Stories);
-    // New Game's first focus sounds as the title takes input.
     engine.step(&mut Ignore, &mut Stories).unwrap();
     engine.audio.clear();
     engine
 }
 
-/// With no flag set Story takes neither a tap nor the focus; Extra and End sit where `data3` puts them.
 #[test]
 fn story_is_greyed_until_a_flag_is_set() {
     let exec = exec();
@@ -2748,8 +2652,6 @@ fn story_is_greyed_until_a_flag_is_set() {
     assert!(engine.yes_no.is_some(), "End at data3's place");
 }
 
-/// One flag opens the screen; a locked story plays `error`, an open one runs its label, and its end brings the title
-/// back with nothing of the story on it.
 #[test]
 fn a_story_plays_from_its_label_and_ends_at_the_title() {
     let exec = exec();
@@ -2806,7 +2708,6 @@ fn a_story_plays_from_its_label_and_ends_at_the_title() {
     assert_eq!(engine.run.missing, []);
 }
 
-/// A save inside a side story, loaded over the title, stands on the story's page and runs to the same end.
 #[test]
 fn a_save_inside_a_story_loads_from_the_title() {
     let exec = exec();
@@ -2842,7 +2743,6 @@ fn a_save_inside_a_story_loads_from_the_title() {
     assert_eq!(loaded.run.missing, []);
 }
 
-/// [`Title`] with `data3`'s own title under `title.aa`, and the folders its pictures were asked from.
 #[derive(Default)]
 struct Editions {
     asked: std::collections::BTreeSet<String>,
@@ -2871,10 +2771,8 @@ impl Pictures for Editions {
     }
 }
 
-/// The last route's flag brings `data3`'s title whole, from the logo on, and its input 1.2 s sooner than `data4`'s.
 #[test]
 fn the_title_is_data4s_until_the_last_route_is_cleared() {
-    // The script's `g_ex` under the last route's name.
     let mut cleared = exec();
     let mut variables = cleared.variables.iter_mut();
     variables.find(|flag| flag.name == "g_ex").unwrap().name = "g_ru".to_owned();
@@ -2905,7 +2803,6 @@ fn the_title_is_data4s_until_the_last_route_is_cleared() {
     }
 }
 
-/// [`Title`] with a route dialog of plain boxes: `newgame`, the four routes in the file's order, then Close.
 struct Routes;
 
 const ROUTES: [(&str, f32); 4] = [("marie", 1.0), ("kasumi", 2.0), ("kei", 3.0), ("rea", 4.0)];
@@ -2953,7 +2850,6 @@ impl Pictures for Routes {
     }
 }
 
-/// The title's script with the splice's `route` and `g_ma`, and a title that takes input with `flags` set.
 fn with_routes<'a>(exec: &'a Exec, flags: &[&str]) -> Engine<'a> {
     let mut save = u32::try_from(flags.len()).unwrap().to_le_bytes().to_vec();
     for flag in flags {

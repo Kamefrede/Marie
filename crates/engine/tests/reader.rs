@@ -1,5 +1,3 @@
-//! Play mode: the reader's advance (Confirm or a tap) resumes a key wait whose page shows whole, and the pad's cursor and confirm answer a choice.
-
 use engine::{Engine, Input, MaskError, Mode, Pictures};
 use format::exec::Exec;
 use gfx::TextureId;
@@ -19,7 +17,6 @@ impl Pictures for NoPictures {
     }
 }
 
-/// The picks the script was handed.
 #[derive(Default)]
 struct Picks(Vec<(u32, u32)>);
 
@@ -31,7 +28,6 @@ impl Sink for Picks {
     }
 }
 
-/// Message 7's page, a choice of three with the middle one hidden, then message 8's page.
 fn exec() -> Exec {
     let mut script = Script::new();
     script.page(7);

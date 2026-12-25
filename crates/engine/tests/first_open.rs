@@ -1,5 +1,3 @@
-//! A screen's first opening parses nothing on the frame thread when the platform loads off it.
-
 use std::cell::Cell;
 use std::collections::BTreeMap;
 
@@ -15,8 +13,7 @@ const SVG: &str = "<svg width='640px' height='360px'>
     <ui:button tabstop='true' id='back_btn' x='0' y='0' width='8' height='8' off='#a_normal'/>
     </svg>";
 
-/// A platform with a loader's worker: a screen asked for comes parsed on the next ask. It counts the texts the frame
-/// thread took to parse itself.
+/// A platform with a loader's worker: a screen asked for comes parsed on the next ask.
 #[derive(Default)]
 struct Worker {
     parsed: BTreeMap<String, Option<&'static Parsed>>,
@@ -57,7 +54,6 @@ impl Pictures for Worker {
     }
 }
 
-/// Every screen the menu and the title open draws from what the worker parsed.
 #[test]
 fn a_first_opening_parses_nothing_on_the_frame_thread() {
     let mut worker = Worker::default();

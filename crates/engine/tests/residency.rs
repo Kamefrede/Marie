@@ -1,7 +1,5 @@
-//! Eviction end to end: a run of picture changes under a budget of two and a half pictures. Each frame the scene
-//! draws one picture, a lookahead names the next, and the GPU finishes a frame one frame behind. Every frame checks
-//! that resident bytes stay in budget, that no drawn texture is ever freed, and that a texture is freed only after
-//! the GPU finished the last frame that drew it.
+//! A picture budget with the GPU one frame behind: no drawn texture is freed before the GPU finished the last frame
+//! that drew it.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -11,7 +9,6 @@ use gfx::{Blend, DrawList, Pass, Program, Quad, Source, Target, TextureId};
 const PICTURE: usize = 100;
 const BUDGET: usize = 250;
 
-/// The picture each frame draws, in order; a picture comes back after it was evicted.
 const SHOWN: [&str; 8] = ["a", "a", "b", "c", "c", "d", "a", "e"];
 
 fn texture(name: &str, load: u32) -> TextureId {
@@ -137,7 +134,6 @@ fn a_bake_ahead_stops_before_the_budget() {
     assert_eq!(residency.resident(), 2 * PICTURE);
 }
 
-/// A closed movie takes no budget, so only [`Residency::forget`] makes room for it to open anew.
 #[test]
 fn a_forgotten_key_goes_once_no_frame_draws_it() {
     let mut residency = Residency::new(BUDGET);
@@ -162,8 +158,7 @@ fn a_load_evicts_before_its_bytes_arrive() {
     assert_eq!(residency.resident(), PICTURE);
 }
 
-/// A bake reads its picture on the frame that draws the copy. The queue outlives the lookahead that filled it, so the
-/// picture may be on no screen and in no lookahead by then: evicted on the next frame, it was freed under that draw.
+/// The bake queue outlives the lookahead that filled it, so the picture may be on no screen by then.
 #[test]
 fn a_picture_baked_ahead_after_its_lookahead_left_it_waits_for_the_bakes_draw() {
     let mut residency = Residency::new(BUDGET * 10);
@@ -198,8 +193,7 @@ fn room_for_a_refused_load_comes_from_the_longest_undrawn_and_never_from_the_scr
     assert_eq!(residency.fenced(2), [TextureId(3)], "the lookahead's fence");
 }
 
-/// The soak's run-0005: a quick load took a film's scene away after the step had built the frame's list, which still drew
-/// the film. Counted as last used the frame before, the film was freed while the GPU read it.
+/// The load takes the film's scene away after the step built the frame's list, which still draws the film.
 #[test]
 fn what_a_loads_frame_still_draws_is_freed_only_after_that_frame() {
     let film = TextureId(1);

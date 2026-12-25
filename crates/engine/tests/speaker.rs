@@ -1,6 +1,3 @@
-//! Message 172 names the page's speaker until `_ms_clear` empties the page, as the PC's backlog entry holds it, and
-//! the window shows that name with the page.
-
 use engine::{Engine, MaskError, Pictures};
 use format::exec::Exec;
 use gfx::TextureId;
@@ -9,7 +6,6 @@ use scene::text::{Align, Boxes, MESSAGE};
 use test_script::Script;
 use trace::{Event, Sink};
 
-/// The boxes text lays out in when no frame SVG was read: the `novel` message box.
 const NOVEL: Boxes = Boxes {
     message: MESSAGE,
     name: None,
@@ -46,7 +42,6 @@ impl Sink for Ignore {
     fn event(&mut self, _: &Event<'_>) {}
 }
 
-/// Message 0's page with speaker `A`, then its page again without one.
 fn exec() -> Exec {
     Script::new().text("x").speaker("A").page(0).page(0).build()
 }
@@ -69,15 +64,13 @@ fn message_172_names_the_speaker_until_the_page_clears() {
     assert!(engine.natives.unknown.is_empty());
 }
 
-/// [`exec`] in the `novel` frame, which has a name box.
 fn framed() -> Exec {
     let mut script = Script::new();
     script.text("x").tag("<msgframe src='novel'>");
     script.speaker("A").page(0).page(0).build()
 }
 
-/// choice-4 run 1: the PC draws the speaker's name from the `MALIE_NAME` call's frame, fading in with the window's
-/// show, and stops at the `_ms_clear` frame (frame 3961), a page before `name_show` hides the plate.
+/// The PC shows the name from the `MALIE_NAME` call to `_ms_clear`, a page before `name_show` hides the plate.
 #[test]
 fn the_name_shows_with_the_window_and_clears_with_the_page() {
     let exec = framed();
@@ -100,9 +93,8 @@ fn the_name_shows_with_the_window_and_clears_with_the_page() {
     assert_eq!(cleared.0, None, "the clear drops the name with the page");
 }
 
-/// The PC draws the page text at its window's alpha on the two tween passes before, `v(t - 16.7 ms) v(t - 33.3 ms)`
-/// (mask-fix-6 run 2), whatever our frame rate: 100 ms into the player's easeInSine hide that is cos(83.3 / 300 pi/2)
-/// cos(66.7 / 300 pi/2). Two of our 30 fps frames before drew it at 66.7 and 33.3 ms, 33.3 ms late (pages-8).
+/// The PC draws the page text at its window's alpha on its two passes before, `v(t - 16.7 ms) v(t - 33.3 ms)`,
+/// whatever our frame rate.
 #[test]
 fn the_window_lags_the_pcs_two_passes_in_ms_at_our_frame_rate() {
     let exec = framed();
@@ -126,9 +118,6 @@ fn the_window_lags_the_pcs_two_passes_in_ms_at_our_frame_rate() {
     );
 }
 
-/// reader-5 `hide6`: a hide while the page's voice sounds fades the frame, the close button, the page and the name
-/// together (the four drawn windows' alphas 0.7, 1, 1, 1 before, 0.02 to 0.03 as the show comes back), plays `check`
-/// and touches no voice (no stop or volume change logged for it). The name stays the page's, drawn at the text's alpha.
 #[test]
 fn the_players_hide_fades_the_name_with_the_window_and_plays_only_check() {
     let exec = framed();

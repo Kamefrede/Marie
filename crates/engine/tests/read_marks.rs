@@ -1,6 +1,3 @@
-//! The read marks: per label, the highest message the reader passed shown whole, kept in the system file by the label's
-//! name across boots and never lowered by a load.
-
 use std::sync::Arc;
 
 use engine::{Audio, Engine, Input, MaskError, Mode, Pictures, config};
@@ -21,7 +18,6 @@ const YES_NO_SVG: &str = "<svg width='640px' height='360px'><g transform='scale(
     </g></svg>";
 
 impl Pictures for None_ {
-    /// Picture `p`, the layer-wait test's, is one 100 px tile; any other is missing.
     fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
         if name != "p" {
             return Err(format!("no picture {name}"));
@@ -50,7 +46,6 @@ impl Pictures for None_ {
         Err(MaskError::Failed(format!("no mask {name}")))
     }
 
-    /// The yes/no box `SkipMode` `auto` asks with: `mb_yesno.svg`'s two buttons, as title.rs has them.
     fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
         if path != engine::yes_no::SVG {
             return Err(format!("no screen {path}"));
@@ -72,12 +67,10 @@ impl Sink for Ignore {
     fn event(&mut self, _: &Event<'_>) {}
 }
 
-/// Messages 7, 8 and 9, a page each.
 fn exec() -> Exec {
     exec_waiting(None)
 }
 
-/// [`exec`], with a timed wait of `ms` (`MALIE_WAIT`, message 106) after message 7's page when given.
 fn exec_waiting(ms: Option<u32>) -> Exec {
     let mut script = Script::new();
     script.page(7);
@@ -140,7 +133,6 @@ fn a_load_of_an_older_slot_does_not_lower_a_mark() {
     assert_eq!(engine.read_mark(), Some(8));
 }
 
-/// A store whose run read messages 7 and 8: their page waits were passed.
 fn read_to_eight(exec: &Exec) -> saves::slot::Memory {
     let mut store = saves::slot::Memory::default();
     let mut engine = boot(exec, &mut store);
@@ -189,7 +181,6 @@ fn a_press_stops_the_skip() {
     assert_ne!(engine.page, [9], "the read page 8 waits for a click");
 }
 
-/// Config's skip `all` passes unread pages too, and the setting stands at the next boot.
 #[test]
 fn skip_mode_all_turns_unread_pages_too() {
     let exec = exec();
@@ -206,7 +197,6 @@ fn skip_mode_all_turns_unread_pages_too() {
     assert!(engine.skip.on);
 }
 
-/// The PC's Shift joining a held Ctrl whose skip stopped at unread text passes that text too.
 #[test]
 fn shift_with_the_held_skip_turns_unread_pages() {
     let exec = exec();
@@ -219,7 +209,6 @@ fn shift_with_the_held_skip_turns_unread_pages() {
     assert_eq!(engine.read_mark(), Some(9));
 }
 
-/// Skip ends a timed wait at once at both speeds, as the PC's does (dialog-26: its `MALIE_WAIT`s take 20 ms).
 #[test]
 fn skip_ends_a_timed_wait_at_both_speeds() {
     let exec = exec_waiting(Some(1000));
@@ -247,7 +236,6 @@ fn skip_ends_a_timed_wait_at_both_speeds() {
     }
 }
 
-/// [`exec`], its messages eight letters each.
 fn exec_typed() -> Exec {
     let mut script = Script::new();
     for _ in 0..10 {
@@ -256,8 +244,7 @@ fn exec_typed() -> Exec {
     script.page(7).page(8).page(9).build()
 }
 
-/// Skip turns a typed page once its page wait comes and normal skip's 41.6 ms are due: the second page turns two frames
-/// after the first, not held a frame more to show whole first, and the third at 83.2 ms, one frame on.
+/// The second page turns two frames after the first, and the third at 83.2 ms, one frame on.
 #[test]
 fn skip_turns_a_typed_page_a_frame() {
     let exec = exec_typed();
@@ -281,7 +268,6 @@ fn skip_turns_a_typed_page_a_frame() {
     assert_eq!(turns, each_41_6_ms);
 }
 
-/// Pages 7, 8 and 9, the first with tags `tags` after it.
 fn exec_tags(tags: &[&str]) -> Exec {
     Script::new()
         .page(7)
@@ -292,8 +278,6 @@ fn exec_tags(tags: &[&str]) -> Exec {
         .build()
 }
 
-/// Skip ends a `<layerwait>` at once, as the PC's does (leftovers-3, `ma_11_11_d`: 25 of them in 0.72 s of its frames,
-/// ours 12.53 s, each waiting out its tween).
 #[test]
 fn skip_ends_a_layer_wait_at_once() {
     let exec = exec_tags(&[
@@ -312,8 +296,6 @@ fn skip_ends_a_layer_wait_at_once() {
     assert_eq!(engine.read_mark(), Some(9), "the 2 s layer wait passed");
 }
 
-/// Skip ends an `<ef>` at once: the effect's update (`0x5420d0`) ends it when its done flag is set or the skip check
-/// `0x5096f0` holds (leftovers-3, `ma_11_11_d`: 2 of them in 0.00 s of the PC's frames, ours 2.13 s).
 #[test]
 fn skip_ends_an_effect_at_once() {
     let exec = exec_tags(&["<ef src='effect1'>"]);
@@ -328,8 +310,6 @@ fn skip_ends_an_effect_at_once() {
     assert_eq!(engine.read_mark(), Some(9), "the 1 s effect passed");
 }
 
-/// Skip passes a timed wait within the frame it starts in: the PC passes 44 `MALIE_WAIT`s in 0.33 s of its 60 Hz
-/// frames (leftovers-5, `ma_11_11_d`), where ours had paid a 30 fps frame for each.
 #[test]
 fn skip_passes_a_timed_wait_within_its_frame() {
     let exec = exec_waiting(Some(1000));
@@ -349,17 +329,14 @@ fn skip_passes_a_timed_wait_within_its_frame() {
     );
 }
 
-/// Pages 7 and 8, with `choice` a two-option choice, then page 9.
 fn exec_out(choice: bool) -> Exec {
     exec_pages(9, choice)
 }
 
-/// [`exec_out`] with its pages from message 7 up to message `last`.
 fn exec_pages(last: u32, choice: bool) -> Exec {
     pages(&mut Script::new(), last, choice, |_| {}).build()
 }
 
-/// [`exec_pages`]'s pages on `script`, with `before_8` ahead of message 8.
 fn pages(
     script: &mut Script,
     last: u32,
@@ -378,7 +355,6 @@ fn pages(
     script
 }
 
-/// A store whose run passed `pages` page waits with clicks, under `SkipMode` `mode` from then on.
 fn read_pages(exec: &Exec, pages: usize, mode: &str) -> saves::slot::Memory {
     let mut store = saves::slot::Memory::default();
     let mut engine = boot_unchecked(exec, &mut store);
@@ -398,7 +374,6 @@ fn boot_unchecked<'a>(exec: &'a Exec, store: &mut saves::slot::Memory) -> Engine
     engine
 }
 
-/// Steps until `SkipMode` `auto` asks, then answers with `input`, the box closing.
 fn answer(engine: &mut Engine<'_>, input: Input) {
     let mut frames = 0;
     while engine.yes_no.is_none() {
@@ -412,8 +387,6 @@ fn answer(engine: &mut Engine<'_>, input: Input) {
     assert!(engine.yes_no.is_none());
 }
 
-/// `SkipMode` `auto`: reaching read text asks (run auto-2: `ok` and `mb_yesno.svg` 0.54 s into New Game), and Yes
-/// jumps to the next choice (`0x64f4e0`, 40041).
 #[test]
 fn skip_mode_auto_asks_on_read_text_and_yes_jumps_to_the_choice() {
     let exec = exec_out(true);
@@ -425,8 +398,6 @@ fn skip_mode_auto_asks_on_read_text_and_yes_jumps_to_the_choice() {
     assert!(!engine.skip.on);
 }
 
-/// In the first boot's prologue, `g_pro` clear, `SkipMode` `auto` asks nothing at read text: the PC posts 40041, whose
-/// gate wants the flag (`0x64f6a2`).
 #[test]
 fn skip_mode_auto_asks_nothing_while_g_pro_is_clear() {
     let mut exec = exec_out(true);
@@ -444,7 +415,6 @@ fn skip_mode_auto_asks_nothing_while_g_pro_is_clear() {
     assert_eq!(engine.page, [7]);
 }
 
-/// `exec` with every message a text of two screens, and that text.
 fn exec_split(mut exec: Exec) -> (Exec, String) {
     let page = "The jolly fjord keeps going by. ".repeat(12);
     exec.messages = page
@@ -461,8 +431,6 @@ fn split_fonts() -> scene::story::Fonts {
     scene::story::Fonts::new(literata, Arc::new([])).unwrap()
 }
 
-/// A skip let go stands on the page's first screen, shown whole, and the reader goes on from there. The page counts as
-/// read once its last screen is passed.
 #[test]
 fn a_skip_let_go_stops_on_a_split_pages_first_screen() {
     let (exec, page) = exec_split(exec_pages(9, false));
@@ -500,7 +468,6 @@ fn a_skip_let_go_stops_on_a_split_pages_first_screen() {
     assert_ne!(engine.read_mark(), marked, "read");
 }
 
-/// The jump passes both screens of each split page on its way, and files each page once.
 #[test]
 fn the_jump_to_the_next_choice_passes_the_screens_of_split_pages() {
     let (exec, page) = exec_split(exec_out(true));
@@ -524,9 +491,7 @@ fn the_jump_to_the_next_choice_passes_the_screens_of_split_pages() {
     assert_eq!(engine.run.backlog.entries().count(), 2);
 }
 
-/// The PC asks at the label (`0x6202e0` -> `0x620130`), before the first `_ms_out`: the box opens over the picture
-/// with none of the page begun, and the script stands until the answer (reader-8 run 2: `ok` and the box 0.54 s in,
-/// no page message after).
+/// The PC asks at the label, before the first `_ms_out`.
 #[test]
 fn skip_mode_auto_asks_at_the_label_before_any_text() {
     let exec = exec_out(true);
@@ -543,7 +508,6 @@ fn skip_mode_auto_asks_at_the_label_before_any_text() {
     assert!(engine.page.is_empty(), "the script stood under the box");
 }
 
-/// A label with no read segment does not ask: its first segment is unread.
 #[test]
 fn skip_mode_auto_does_not_ask_at_an_unread_label() {
     let exec = exec_out(true);
@@ -554,7 +518,6 @@ fn skip_mode_auto_does_not_ask_at_an_unread_label() {
     assert_eq!(engine.page, [7]);
 }
 
-/// No leaves the read page waiting for a click.
 #[test]
 fn no_leaves_skip_mode_autos_page_waiting() {
     let exec = exec_out(true);
@@ -566,8 +529,6 @@ fn no_leaves_skip_mode_autos_page_waiting() {
     assert!(!engine.skip.on && engine.choice().is_none());
 }
 
-/// Config's read colour fills a page read before, not one passed just now, and a load's page once it was passed since
-/// (config-3 `read`, PC: pages 3 to 6 white as first read, all `#ae1dac` from the quick load of page 3 on).
 #[test]
 fn read_text_takes_configs_read_colour() {
     let exec = exec_out(false);
@@ -587,7 +548,6 @@ fn read_text_takes_configs_read_colour() {
     assert_eq!(engine.text_colour(), config::READ_COLOUR, "read since");
 }
 
-/// Config's `OpenFace` off takes the page text's edge at once.
 #[test]
 fn open_face_off_takes_the_edge() {
     let exec = exec_out(false);
@@ -597,8 +557,6 @@ fn open_face_off_takes_the_edge() {
     assert!(!engine.open_face());
 }
 
-/// The jump stops at the first unread page short of the choice (reader-11 `yes`: on a tree read to page 95 of the 167
-/// before the choice, Yes ran pages 1 to 95 in 0.7 s and stood on 95 for the run's last 120 s).
 #[test]
 fn skip_mode_autos_jump_stops_at_the_first_unread_page() {
     let exec = exec_out(true);
@@ -610,7 +568,6 @@ fn skip_mode_autos_jump_stops_at_the_first_unread_page() {
     assert_eq!(engine.page, [8]);
 }
 
-/// No choice ahead: the jump runs to the scenario's end.
 #[test]
 fn skip_mode_autos_jump_runs_to_the_scenarios_end() {
     let exec = exec_out(false);
@@ -621,7 +578,6 @@ fn skip_mode_autos_jump_runs_to_the_scenarios_end() {
     assert!(engine.end.is_some(), "the script ended inside the jump");
 }
 
-/// The jump turns several pages a frame at `SkipSpeedHigh`'s default, off (run auto-3: 167 pages in 0.85 s).
 #[test]
 fn skip_mode_autos_jump_turns_several_pages_a_frame() {
     let exec = exec_pages(106, false);
@@ -637,8 +593,6 @@ fn skip_mode_autos_jump_turns_several_pages_a_frame() {
     assert!(frames <= 20, "100 pages in {frames} frames after the box");
 }
 
-/// No press inside the jump stops it (reader-12 `press`: a click on page 85 of the 95 read, and the jump still ran to its
-/// end).
 #[test]
 fn a_press_inside_skip_mode_autos_jump_does_not_stop_it() {
     for press in [Input::Confirm, Input::Cancel, Input::Back, Input::Hide] {
@@ -656,8 +610,6 @@ fn a_press_inside_skip_mode_autos_jump_does_not_stop_it() {
     }
 }
 
-/// `auto` set in Config while reading read text: the next read segment asks, as the PC keeps the last gate only
-/// while the mode is `auto`.
 #[test]
 fn skip_mode_auto_set_while_reading_asks_at_the_next_segment() {
     let exec = exec_out(true);
@@ -676,9 +628,6 @@ fn skip_mode_auto_set_while_reading_asks_at_the_next_segment() {
     );
 }
 
-/// Under `SkipMode` `auto`, after No, a held skip turns the read pages and stands on the first unread one however long
-/// it is held (reader-12 `skip`: the menu's Skip, then Ctrl, ran a tree read to page 95 up to 95 and no further; Ctrl
-/// held 15 s on 95 turned no page).
 #[test]
 fn skip_mode_autos_held_skip_after_no_stops_at_the_first_unread_page() {
     let exec = exec_out(true);
@@ -691,8 +640,7 @@ fn skip_mode_autos_held_skip_after_no_stops_at_the_first_unread_page() {
     assert!(engine.choice().is_none());
 }
 
-/// [`exec_out`] with the music and a looping effect started before the label (track 7 by message 140, effect 5 by
-/// messages 182 and 143) and track 9 started before message 8, inside the jump.
+/// The music is track 7 (message 140) and the looping effect 5 (messages 182 and 143). Track 9 starts inside the jump.
 fn exec_sounding() -> Exec {
     let mut script = Script::behind(|_| {});
     script.send(140, 7, 0).send(182, 1, 0).send(143, 5, 0);
@@ -703,7 +651,6 @@ fn exec_sounding() -> Exec {
     pages(&mut script, 9, true, track_9).build()
 }
 
-/// The jump's sounds from `SkipMode` auto's Yes on: what `engine.audio` gained after the answer, up to the choice.
 fn jump_sounds() -> Vec<Audio> {
     let exec = exec_sounding();
     let mut store = read_pages(&exec, 2, "auto");
@@ -722,7 +669,6 @@ fn jump_sounds() -> Vec<Audio> {
     engine.audio.split_off(before)
 }
 
-/// The jump's start fades the voice over 500 ms and the music and the effect over 300 ms (`0x64f620` -> `0x626f50`).
 #[test]
 fn the_jump_to_the_next_choice_fades_what_plays_as_it_starts() {
     let sounds = jump_sounds();
@@ -735,9 +681,6 @@ fn the_jump_to_the_next_choice_fades_what_plays_as_it_starts() {
     }
 }
 
-/// A `<sound>` the jump passes starts nothing (`0x6277d0` starts no buffer while `0x64f560` holds); the jump's end
-/// starts the track standing then, the one changed inside the jump, and the looping effect, each rising over 1,000 ms
-/// (`0x64f570` -> `0x627070`).
 #[test]
 fn the_jump_to_the_next_choice_restarts_the_standing_track_and_loop_at_its_end() {
     let sounds = jump_sounds();
@@ -766,9 +709,6 @@ fn the_jump_to_the_next_choice_restarts_the_standing_track_and_loop_at_its_end()
     );
 }
 
-/// An `<ef>` the jump passes never shows: the jump's flag `0x64f560` makes the skip check `0x5096f0` hold, and the
-/// effect's update `0x5420d0` ends it then. Its frame sits under layer 300 (`0x51b490`: frame 300's child 201),
-/// whose alpha the jump's cover sets to 0.
 #[test]
 fn the_jump_to_the_next_choice_shows_no_effect() {
     let pages_alone = exec_out(true);
@@ -793,11 +733,7 @@ fn the_jump_to_the_next_choice_shows_no_effect() {
     assert!(drawn.iter().all(|&drawn| !drawn), "{drawn:?}");
 }
 
-/// The jump to the next choice covers the screen with black from its start, the frame Yes's box has faded out, to
-/// its end: the PC sets layer 300's alpha to 0 there and back to 1 in the call that restarts the standing sound
-/// (`0x64f620` -> `0x64ee60`, `0x64f570` -> `0x64ee00`; leftovers-23: only its black clear from then to the jump's
-/// end, the choice page's pictures whole on the next frame). The music's 300 ms fade starts on the cover's first frame,
-/// in the same call.
+/// The music's 300 ms fade starts on the cover's first frame.
 #[test]
 fn the_jump_to_the_next_choice_covers_the_screen_from_its_start_to_its_end() {
     let exec = exec_sounding();
@@ -839,8 +775,7 @@ fn the_jump_to_the_next_choice_covers_the_screen_from_its_start_to_its_end() {
     assert!(!skips[end], "the choice waits");
 }
 
-/// A label may open on a wait with no message on its page, as `ka_10_10_z` does: the skip of read text passes it once a
-/// page after it is read, and stops there while none is.
+/// A label may open on a wait with no message on its page.
 #[test]
 fn skip_passes_a_wait_without_a_message_in_read_text_alone() {
     let mut script = Script::new();

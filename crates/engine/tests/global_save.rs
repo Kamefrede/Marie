@@ -1,6 +1,3 @@
-//! The PC global save fills the script's global variables before `main` runs, so a choice gated on a finished game
-//! (`g_ex`) opens only when the save says the game was finished. A first boot without a save runs as before.
-
 use engine::config_screen::{ConfigScreen, Page};
 use engine::{Engine, Input, MaskError, Pictures};
 use format::exec::{Exec, Variable};
@@ -40,7 +37,6 @@ impl Sink for Log {
     }
 }
 
-/// With `g_ex` set a two-option choice, then `<after>` either way.
 fn exec() -> Exec {
     let mut script = Script::new();
     script.variable("g_ex", 3, G_EX);
@@ -50,7 +46,6 @@ fn exec() -> Exec {
     script.land(after).tag("<after>").build()
 }
 
-/// A global save as the PC writes it: UTF-16 names, each value with its size.
 fn save(records: &[(&str, &[u8])]) -> Vec<u8> {
     let mut bytes = u32::try_from(records.len()).unwrap().to_le_bytes().to_vec();
     for (name, value) in records {
@@ -67,7 +62,6 @@ fn save(records: &[(&str, &[u8])]) -> Vec<u8> {
     bytes
 }
 
-/// Steps until a choice opens or the script ends; the tags logged on the way.
 fn run(engine: &mut Engine<'_>) -> Vec<String> {
     let mut log = Log::default();
     while engine.choice().is_none() && engine.end.is_none() {
@@ -95,7 +89,6 @@ fn a_global_save_with_g_ex_opens_the_choice_a_first_boot_skips() {
     let records: [(&str, &[u8]); 3] = [
         ("g_unknown", &[9; 4]),
         ("s_scene", &7u32.to_le_bytes()),
-        // A record longer than its variable fills only the variable.
         ("g_ex", &[1, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF]),
     ];
     finished.load_global(&save(&records)).unwrap();
@@ -132,7 +125,6 @@ fn a_slot_load_keeps_the_globals_and_rolls_back_the_rest() {
         .load_global(&save(&[("g_ex", &1u32.to_le_bytes())]))
         .unwrap();
     run(&mut engine);
-    // An older save: made before g_ex was set, with count at 7.
     let mut older = engine.save().unwrap();
     older.vm.memory[G_EX as usize..][..4].copy_from_slice(&0u32.to_le_bytes());
     older.vm.memory[COUNT as usize..][..4].copy_from_slice(&7u32.to_le_bytes());
@@ -159,8 +151,6 @@ fn a_slot_load_keeps_the_globals_and_rolls_back_the_rest() {
     );
 }
 
-/// A flag the last run set comes back from our system file at the next boot, as `global.dat` brings it on the PC; a
-/// global the script no longer has is passed over.
 #[test]
 fn a_boot_after_the_flag_was_set_takes_it_from_the_system_file() {
     let exec = exec();
@@ -182,7 +172,6 @@ fn a_boot_after_the_flag_was_set_takes_it_from_the_system_file() {
     assert_eq!(next_boot.choice(), Some(&[0, 1][..]), "g_ex came back");
 }
 
-/// A damaged system file is set aside whole and the game starts as new.
 #[test]
 fn a_damaged_system_file_is_set_aside_and_the_game_starts_as_new() {
     use saves::slot::Store;
@@ -204,7 +193,7 @@ fn a_damaged_system_file_is_set_aside_and_the_game_starts_as_new() {
     );
 }
 
-/// Loading a slot builds a fresh engine: what a newer build kept in the system file must still be written back.
+/// What a newer build kept in the system file must still be written back.
 #[test]
 fn a_slot_load_keeps_the_system_files_unknown_sections() {
     let exec = exec();
@@ -232,7 +221,6 @@ fn a_slot_load_keeps_the_system_files_unknown_sections() {
     assert_eq!(written.unknown, kept.unknown);
 }
 
-/// A store whose files cannot be listed or read for now, as a card error or a locked folder gives; writes still land.
 struct Locked(saves::slot::Memory);
 
 impl saves::slot::Store for Locked {
@@ -261,7 +249,6 @@ impl saves::slot::Store for Locked {
     }
 }
 
-/// A system file the boot cannot read starts the game as new, says so, and is not written over during the run.
 #[test]
 fn an_unreadable_system_file_starts_the_game_as_new_and_stands() {
     use saves::slot::Store;
@@ -295,7 +282,6 @@ fn an_unreadable_system_file_starts_the_game_as_new_and_stands() {
     );
 }
 
-/// A damaged system file that cannot be set aside is not written over either.
 #[test]
 fn a_damaged_system_file_that_cannot_be_set_aside_stands() {
     use saves::slot::Store;
@@ -315,7 +301,6 @@ fn a_damaged_system_file_that_cannot_be_set_aside_stands() {
     );
 }
 
-/// Config's frame, and a made-up game page with its Window Mode row where the real one has it.
 struct GamePage;
 
 impl Pictures for GamePage {
@@ -342,14 +327,11 @@ impl Pictures for GamePage {
     }
 }
 
-/// Config's switch sets `g_hint`, which the script reads at its branch: off, the default, goes past it, and on enters it
-/// at the next boot too, until the switch turns it off.
 #[test]
 fn configs_switch_opens_the_scripts_extra_branch_from_then_on() {
     let mut exec = exec();
     exec.variables[0].name = "g_hint".into();
     let mut store = saves::slot::Memory::default();
-    // The centres of Yes and No on the display.
     let (yes, no) = ((165.0, 188.0), (354.0, 188.0));
     for (press, open) in [
         (None, false),
@@ -384,8 +366,6 @@ fn configs_switch_opens_the_scripts_extra_branch_from_then_on() {
     }
 }
 
-/// The script reads the switch only where the branch starts. A save made inside the branch goes on inside it with the
-/// switch off, and loading that save does not turn the switch on again.
 #[test]
 fn a_save_inside_the_extra_branch_loads_there_with_the_switch_off() {
     let mut exec = exec();

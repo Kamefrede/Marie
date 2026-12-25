@@ -1,6 +1,3 @@
-//! A skip asks only for the pictures of the page a frame ends on: one a later command of the same frame replaces is
-//! never loaded, and what a save, the gallery and the read marks keep is what a run with every picture in keeps.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
@@ -12,7 +9,6 @@ use test_script::Script;
 use trace::{Event, Sink};
 
 const PAGES: u32 = 24;
-/// The box the jump asks with: `mb_yesno.svg`'s two buttons, as `read_marks.rs` has them.
 const YES_NO_SVG: &str = "<svg width='640px' height='360px'><g transform='scale(0.8)'>
     <image id='frame' x='0' y='0' width='1280' height='720' xlink:href='./frame.png'/>
     <ui:button tabstop='true' id='yes_btn' x='325' y='295' width='310' height='69' off='#yes'/>
@@ -27,13 +23,10 @@ impl Sink for Ignore {
     fn event(&mut self, _: &Event<'_>) {}
 }
 
-/// Pictures that come in `delay` frames after they are asked for, each with its own texture.
 struct Slow {
     delay: usize,
     frame: usize,
-    /// The frame each was first asked for on.
     asks: BTreeMap<String, usize>,
-    /// Those the script asked for itself, not a lookahead.
     waited: BTreeSet<String>,
     pinning: bool,
 }
@@ -119,8 +112,6 @@ impl Pictures for Slow {
     }
 }
 
-/// The tags before page `page`: a background every fourth, a face and a layer each, a second character come and gone,
-/// a layer cleared.
 fn tags(page: u32) -> Vec<String> {
     let mut tags = Vec::new();
     if page.is_multiple_of(4) {
@@ -141,8 +132,6 @@ fn exec() -> Exec {
     script(false)
 }
 
-/// What `mixed` puts before page `page`: a label every eight, a script flag, a masked and a blocked `<cg>`, the filters
-/// of the picture and the characters, a camera and a movie.
 fn mix(page: u32, script: &mut Script) {
     if page > 0 && page.is_multiple_of(8) {
         script.label(&format!("part{}", page / 8));
@@ -155,7 +144,6 @@ fn mix(page: u32, script: &mut Script) {
             script.tag(&format!("<cg src='q{page}' time='500ms'>"));
             script.tag("</imgblk>")
         }
-        // A layer come and gone within one skipped frame, its fade and wait between.
         4 => {
             script.tag(&format!("<layer id='f' src='f{page}' opacity='0'>"));
             script.tag("<layer id='f' opacity='100' time='300ms'>");
@@ -181,7 +169,6 @@ fn mix(page: u32, script: &mut Script) {
     }
 }
 
-/// [`PAGES`] pages behind [`tags`], and [`mix`] when `mixed`, then a choice.
 fn script(mixed: bool) -> Exec {
     paged(PAGES, |page, script| {
         if mixed {
@@ -193,7 +180,6 @@ fn script(mixed: bool) -> Exec {
     })
 }
 
-/// `pages` pages, each behind what `before` puts there, then a choice.
 fn paged(pages: u32, before: impl Fn(u32, &mut Script)) -> Exec {
     let mut script = Script::new();
     for page in 0..pages {
@@ -215,7 +201,6 @@ fn boot<'a>(exec: &'a Exec, store: &mut saves::slot::Memory) -> Engine<'a> {
     engine
 }
 
-/// What a skip to the choice leaves.
 struct Skipped {
     frames: usize,
     drawn: BTreeSet<u32>,
@@ -226,7 +211,6 @@ struct Skipped {
     store: saves::slot::Memory,
 }
 
-/// Steps to the choice with its page whole.
 fn finish(mut engine: Engine<'_>, mut pictures: Slow, mut store: saves::slot::Memory) -> Skipped {
     let mut frames = 0;
     let mut save = loop {
@@ -350,8 +334,6 @@ fn the_jump_to_the_next_choice_asks_only_for_the_pictures_it_ends_on() {
     assert!(slow.asked.len() <= 5, "{:?}", slow.asked);
 }
 
-/// Characters, layers, filters, masks, a block, a camera, a movie and script flags over three labels: at each stop and
-/// at both speeds, a skip with slow loads leaves what one with instant loads does.
 #[test]
 fn a_skip_over_labels_with_everything_in_them_leaves_the_same_saves() {
     let exec = script(true);
@@ -363,7 +345,7 @@ fn a_skip_over_labels_with_everything_in_them_leaves_the_same_saves() {
     }
 }
 
-/// A picture a skip passed and never showed is seen in the gallery, as on the PC, which shows each within its frame.
+/// The PC shows each picture within its frame, so it counts as seen.
 #[test]
 fn a_picture_a_skip_passes_counts_as_seen() {
     let exec = exec();
@@ -377,7 +359,6 @@ fn a_picture_a_skip_passes_counts_as_seen() {
     );
 }
 
-/// What a frame shows: the story's textures and the page's messages.
 type Drawn = (BTreeSet<u32>, Vec<u32>);
 
 fn drawn(engine: &Engine<'_>) -> Drawn {
@@ -388,7 +369,6 @@ fn drawn(engine: &Engine<'_>) -> Drawn {
     )
 }
 
-/// Every page as it stands whole, read through with instant loads.
 fn whole_pages(exec: &Exec) -> Vec<Drawn> {
     let mut engine = boot(exec, &mut saves::slot::Memory::default());
     let mut pictures = Slow::new(0);
@@ -410,8 +390,6 @@ fn whole_pages(exec: &Exec) -> Vec<Drawn> {
     pages
 }
 
-/// A high skip over pages read up to `read`, its button let go after `held` frames: the page the script stands on and
-/// what shows, each frame.
 fn fly(exec: &Exec, read: u32, held: usize, delay: usize) -> Vec<(Option<u32>, Drawn)> {
     let mut store = saves::slot::Memory::default();
     let system = saves::system::System {
@@ -427,7 +405,6 @@ fn fly(exec: &Exec, read: u32, held: usize, delay: usize) -> Vec<(Option<u32>, D
     let mut pictures = Slow::new(delay);
     let mut frames = Vec::new();
     for frame in 0..30 + held.max(50) + 20 {
-        // The first page stands whole before the skip starts.
         engine.skip.held = (30..30 + held).contains(&frame);
         pictures.frame = frame;
         engine.step(&mut Ignore, &mut pictures).unwrap();
@@ -460,7 +437,7 @@ fn a_high_skip_runs_as_fast_with_slow_pictures_and_stops_on_a_whole_page() {
     assert!(whole.unwrap() <= stops + 14, "{whole:?} after {stops}");
 }
 
-/// Whether `shows` is one of `pages`, or the last one's pictures alone: `_ms_clear` takes its text before the choice.
+/// `_ms_clear` takes the last page's text before the choice, so its pictures alone count too.
 fn whole(pages: &[Drawn], shows: &Drawn) -> bool {
     let before_the_choice = pages.last().is_some_and(|last| last.0 == shows.0);
     pages.contains(shows) || (shows.1.is_empty() && before_the_choice)
@@ -490,7 +467,6 @@ fn a_high_skip_reaches_a_choice_with_its_page_whole() {
     assert_eq!(slow.last().unwrap().1.0, pages[PAGES as usize - 1].0);
 }
 
-/// The movie before page 13 shows alone once it is in, and no frame shows a page's new text over the pictures of another.
 #[test]
 fn a_high_skip_draws_nothing_half_around_filters_and_a_movie() {
     const MOVIE: u32 = 109_001;
@@ -510,14 +486,11 @@ fn a_high_skip_draws_nothing_half_around_filters_and_a_movie() {
     assert_eq!(slow.last().unwrap().1.0, pages[PAGES as usize - 1].0);
 }
 
-/// A picture change on every page, loads of 6 frames: pages show whole one after another as their loads end, and the
-/// page the skip is let go on shows last.
 #[test]
 fn a_long_high_skip_shows_one_whole_page_after_another() {
     shows_whole_pages("");
 }
 
-/// A wait between each page's two pictures ends every frame of the skip there, on no page.
 #[test]
 fn a_high_skip_whose_frames_end_between_two_pictures_shows_whole_pages() {
     shows_whole_pages("<layerwait>");
@@ -579,7 +552,7 @@ impl Sink for Fallbacks {
     }
 }
 
-/// A driver reads a `fallback` as a mask no archive holds: one a skip passed without asking for it is not that.
+/// A `fallback` is a mask no archive holds, not one a skip passed without asking for it.
 #[test]
 fn a_mask_a_skip_passes_is_no_fallback() {
     let exec = paged(PAGES, |page, script| {
@@ -608,8 +581,7 @@ fn a_mask_a_skip_passes_is_no_fallback() {
     }
 }
 
-/// The soak's run-0015: a start at a label that sets no dress leaves a character undressed, and the lookahead asked for
-/// its next picture in an empty dress ([`Slow`] refuses one).
+/// A start at a label that sets no dress leaves a character undressed.
 #[test]
 fn an_undressed_character_is_not_looked_ahead_for() {
     let exec = paged(PAGES, |page, script| {

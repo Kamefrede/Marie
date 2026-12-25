@@ -1,6 +1,4 @@
-//! High skip (`SkipSpeedHigh`) turns several read pages a frame, as the PC turns its 239 pages from New Game to the
-//! first choice in 1.4 s of its 60 Hz frames (dialog-26 `align-after.txt`): up to 8 a frame, nothing of a passed page
-//! drawn. Normal skip turns one a frame.
+//! High skip turns up to 8 read pages a frame and draws nothing of a passed page. Normal skip turns one a frame.
 
 use engine::{Audio, Engine, Input, MaskError, Mode, Pictures};
 use format::exec::Exec;
@@ -37,12 +35,10 @@ impl Sink for Ignore {
     fn event(&mut self, _: &Event<'_>) {}
 }
 
-/// Messages 0 to [`PAGES`] - 1, a page each.
 fn exec() -> Exec {
     exec_behind(|_, _| {})
 }
 
-/// [`exec`] with `before` ahead of each message.
 fn exec_behind(before: impl Fn(u32, &mut Script)) -> Exec {
     let mut script = Script::new();
     for message in 0..PAGES {
@@ -52,21 +48,18 @@ fn exec_behind(before: impl Fn(u32, &mut Script)) -> Exec {
     script.choice(&[("a", true)]).build()
 }
 
-/// [`exec`] with an `<se>` and message 142's voice `v` before each message.
 fn voiced_exec() -> Exec {
     exec_behind(|_, script| {
         script.tag("<se src='s'>").voice("v");
     })
 }
 
-/// [`exec`] with a timed `<wait>` before each message.
 fn waiting_exec() -> Exec {
     exec_behind(|_, script| {
         script.tag("<wait time='0.01'>");
     })
 }
 
-/// The voices and `<se>`s the engine started.
 fn sounds(engine: &Engine<'_>) -> usize {
     engine
         .audio
@@ -75,8 +68,6 @@ fn sounds(engine: &Engine<'_>) -> usize {
         .count()
 }
 
-/// An engine at message 0's page wait with `SkipSpeedHigh` `high` and `SkipMode` `mode`, whose store read up to
-/// message `read` when given.
 fn boot<'a>(exec: &'a Exec, high: &str, mode: &str, read: Option<u32>) -> Engine<'a> {
     let mut store = saves::slot::Memory::default();
     let mut first = Engine::new(exec, Vec::new(), TextureId(0)).unwrap();
@@ -103,15 +94,13 @@ fn boot<'a>(exec: &'a Exec, high: &str, mode: &str, read: Option<u32>) -> Engine
     engine
 }
 
-/// The pages up to where `engine` stands, the one it shows among them. Between two pages, at a choice or the end, the
-/// next one counts.
+/// The shown page counts. Between two pages, at a choice or the end, the next one counts.
 fn reached(engine: &Engine<'_>) -> usize {
     let passed = || engine.read_mark().map_or(0, |mark| mark + 1);
     let page = engine.page.last().copied().unwrap_or_else(passed);
     usize::try_from(page).unwrap() + 1
 }
 
-/// The pages each of the first `frames` frames turned with skip held.
 fn turns(engine: &mut Engine<'_>, frames: usize) -> Vec<usize> {
     engine.skip.held = true;
     (0..frames)
@@ -132,8 +121,7 @@ fn high_skip_turns_eight_pages_a_frame_and_normal_one() {
     assert_eq!(turns(&mut normal, 4).iter().max(), Some(&1));
 }
 
-/// Normal skip turns a page each 41.6 ms, as the PC's page costs 2 to 3 of its 60 Hz frames: at 30 fps, pages take one
-/// frame and two by turns, 4 pages in 5 frames.
+/// The PC's skipped page costs 2 to 3 of its 60 Hz frames, 41.6 ms: 4 pages in 5 frames at 30 fps.
 #[test]
 fn normal_skip_turns_a_page_each_41_ms() {
     let exec = exec();
@@ -143,8 +131,7 @@ fn normal_skip_turns_a_page_each_41_ms() {
     assert_eq!(turned.iter().sum::<usize>(), 20);
 }
 
-/// Under normal skip a page costs its script steps at one per PC frame (16.7 ms): a timed wait adds 4 to the page's
-/// 2.5, so 25 frames at 30 fps (833 ms) turn 8 or 9 of these pages, not 20 (main-3, `ma_11_11_d` and dialog-26).
+/// A timed wait adds 4 PC frames (16.7 ms each) to the page's 2.5, so 25 frames at 30 fps turn 8 or 9 pages.
 #[test]
 fn normal_skip_pays_a_timed_wait_four_pc_steps() {
     let exec = waiting_exec();
@@ -153,7 +140,6 @@ fn normal_skip_pays_a_timed_wait_four_pc_steps() {
     assert!((8..=9).contains(&turned), "{turned} pages in 25 frames");
 }
 
-/// The passed pages are marked read although none was drawn.
 #[test]
 fn high_skip_marks_the_pages_it_passes_read() {
     let exec = exec();
@@ -163,7 +149,6 @@ fn high_skip_marks_the_pages_it_passes_read() {
     assert_eq!(engine.read_mark(), Some(15));
 }
 
-/// The first unread page stops the run within the frame, and the skip with it.
 #[test]
 fn high_skip_stops_at_the_first_unread_page() {
     let exec = exec();
@@ -176,7 +161,6 @@ fn high_skip_stops_at_the_first_unread_page() {
     assert_eq!(reached(&engine), 6);
 }
 
-/// A press stops the skip, and no page turns after it.
 #[test]
 fn a_press_stops_a_high_skip() {
     let exec = exec();
@@ -192,8 +176,7 @@ fn a_press_stops_a_high_skip() {
     assert_eq!(reached(&engine), at_press);
 }
 
-/// A page a skip passes starts neither its voice nor its `<se>`, at either speed, as the PC's 239 skipped pages
-/// create no sound buffer but music's (dialog-29 `voices.txt`).
+/// As on the PC, a skipped page creates no sound but music.
 #[test]
 fn a_skip_starts_no_voice_or_se_of_the_pages_it_passes() {
     let exec = voiced_exec();
@@ -210,8 +193,7 @@ fn a_skip_starts_no_voice_or_se_of_the_pages_it_passes() {
     }
 }
 
-/// A passed `<se>` starts nothing and still stops the effect playing, so a looping one does not sound on through the
-/// skip, as on the PC (main-11 run `pro`).
+/// A passed `<se>` still stops the effect playing, so a looping one does not sound on through the skip.
 #[test]
 fn a_passed_se_stops_the_effect_playing() {
     let exec = voiced_exec();
@@ -227,7 +209,6 @@ fn a_passed_se_stops_the_effect_playing() {
     }
 }
 
-/// The unread page a skip stops on starts its voice and its `<se>`; the read pages before it start none.
 #[test]
 fn the_unread_page_a_skip_stops_on_sounds() {
     let exec = voiced_exec();
@@ -245,7 +226,6 @@ fn the_unread_page_a_skip_stops_on_sounds() {
     }
 }
 
-/// [`exec`] with `before` run ahead of message `at`.
 fn exec_breaking(at: u32, before: impl Fn(&mut Script)) -> Exec {
     exec_behind(|message, script| {
         if message == at {
@@ -254,9 +234,6 @@ fn exec_breaking(at: u32, before: impl Fn(&mut Script)) -> Exec {
     })
 }
 
-/// A choice (messages 115, 116, 117) stops a high skip's run within the frame; the skip stays on to run past the answer
-/// (leftovers-10 run f, `SkipSpeedHigh` TRUE, F8 once: the options fade in, no page turns until the answer, 521 pages
-/// after it).
 #[test]
 fn a_choice_stops_a_high_skip() {
     let exec = exec_breaking(3, |script| {
@@ -268,7 +245,6 @@ fn a_choice_stops_a_high_skip() {
     assert!(engine.skip.on);
 }
 
-/// Pictures that are still loading: `p` never becomes resident.
 struct Loading;
 
 impl Pictures for Loading {
@@ -281,7 +257,6 @@ impl Pictures for Loading {
     }
 }
 
-/// A picture still loading does not hold a high skip: the pages after it run on.
 #[test]
 fn a_high_skip_runs_past_a_picture_still_loading() {
     let exec = exec_breaking(3, |script| {
@@ -301,7 +276,6 @@ fn a_high_skip_runs_past_a_picture_still_loading() {
     assert!(engine.skip.on, "the skip runs on");
 }
 
-/// Counts the lookaheads the engine runs.
 #[derive(Default)]
 struct Aheads(usize);
 
@@ -319,7 +293,6 @@ impl Pictures for Aheads {
     }
 }
 
-/// A high skip looks ahead once, from the page it stops on: the card works for the page it stands on until then.
 #[test]
 fn a_high_skip_looks_ahead_from_the_page_it_stops_on() {
     let exec = exec();
@@ -339,7 +312,6 @@ fn a_high_skip_looks_ahead_from_the_page_it_stops_on() {
     assert_eq!(aheads.0, 1);
 }
 
-/// Presses the skip button for `frames` steps, releases it for one, and says whether the skip is on.
 fn press(engine: &mut Engine<'_>, frames: usize) -> bool {
     engine.input(engine::Input::Skip, &mut Ignore).unwrap();
     engine.skip.held = true;
@@ -351,8 +323,7 @@ fn press(engine: &mut Engine<'_>, frames: usize) -> bool {
     engine.skip.on
 }
 
-/// R toggles the skip (research/controls.md): a short press leaves it on, the next press turns it off although that
-/// press also sends [`engine::Input::Skip`], and the release of a press held half a second turns it off.
+/// The press that turns the skip off also sends [`engine::Input::Skip`].
 #[test]
 fn the_skip_button_toggles_the_skip_and_a_long_hold_skips_only_while_held() {
     let exec = exec();
@@ -369,7 +340,6 @@ fn the_skip_button_toggles_the_skip_and_a_long_hold_skips_only_while_held() {
     );
 }
 
-/// Pictures with one movie, `m`, ten frames long.
 struct OneMovie;
 
 impl Pictures for OneMovie {
@@ -405,8 +375,7 @@ impl Pictures for OneMovie {
     }
 }
 
-/// A movie (message 240) ends a high skip's run within its frame, as a timed wait does not: the skip ends the movie on
-/// the next frame and runs on. **Assumed**, as the PC's skip over a movie is unread.
+/// Assumed: how the PC's skip passes a movie is not known.
 #[test]
 fn a_movie_ends_a_high_skip_run() {
     let exec = exec_breaking(3, |script| {
@@ -429,9 +398,6 @@ fn a_movie_ends_a_high_skip_run() {
     assert!(engine.skip.on);
 }
 
-/// A skip started while the page's voice sounds fades it out over 300 ms, as a click does under `VoiceCut`: on the PC
-/// Ctrl held 418 ms into a voice set it to play 100 -> 0 over 300 ms 43 ms on, with the first skipped wait (leftovers-7
-/// run h3, `ke_12_ke_12m`, `SkipSpeedHigh` on).
 #[test]
 fn a_skip_started_on_a_sounding_voice_fades_it_over_300_ms() {
     let exec = voiced_exec();
@@ -455,9 +421,7 @@ fn a_skip_started_on_a_sounding_voice_fades_it_over_300_ms() {
     }
 }
 
-/// The skip switched on while the page's voice sounds fades it over 500 ms at once, by the menu's button on the PC
-/// (leftovers-21 r3: 490 ms, begun before the page turned) and by the Vita's R and Right, the same switch; the turn's own
-/// 300 ms stop then has no voice to fade.
+/// The page turn's own 300 ms stop then has no voice to fade.
 #[test]
 fn the_skip_switched_on_over_a_voice_fades_it_over_500_ms_at_once() {
     let exec = voiced_exec();

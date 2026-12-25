@@ -1,7 +1,3 @@
-//! A picture change end to end: the script's `tag` call reaches the natives, the engine changes the scene, and the
-//! draw lists show the transition and then the new picture alone. The script waits inside `<cg>` until the
-//! transition ends, as the PC does (research/cg-blocking.md).
-
 use engine::{Engine, MaskError, Pictures};
 use format::exec::Exec;
 use gfx::{Program, Source, Target, TextureId};
@@ -9,7 +5,6 @@ use scene::{Content, Layer, Tile, Tween};
 use test_script::Script;
 use trace::{Event, Sink};
 
-/// The engine start's `normal` message frame, read before the first page; no boxes, so pages keep the default box.
 const NORMAL_FRAME: &str = "<svg width='1280px' height='720px'></svg>";
 
 const WHITE: TextureId = TextureId(0);
@@ -75,12 +70,10 @@ impl Sink for Tags {
 
 const CG: &str = "<cg src='pic' mask='m' time='100ms'>";
 
-/// [`CG`], then `<msgframe>`, then the end.
 fn exec() -> Exec {
     exec_with(CG)
 }
 
-/// `cg`, then `<msgframe>`, then the end.
 fn exec_with(cg: &str) -> Exec {
     Script::new().tag(cg).tag("<msgframe id='01'>").build()
 }
@@ -139,7 +132,6 @@ fn a_cg_tag_draws_its_transition_then_the_picture() {
     ));
     assert!(matches!(shown[2].program, Program::Mask { sweep: 255 }));
 
-    // 100 ms is three frames at 30 per second: frame 3 shows the picture alone.
     let mut last = first;
     for frame in 1..=3 {
         last = engine.step(&mut tags, &mut Fixed).unwrap();
@@ -158,8 +150,6 @@ fn a_cg_tag_draws_its_transition_then_the_picture() {
     assert_eq!(sources, [Source::Texture(TILE)]);
 }
 
-/// Skip runs a change at once, as the PC's does (dialog-26: 15 `<cg>`s in 9 PC frames): the script goes on the next
-/// frame, which shows the new picture alone, not a change half done.
 #[test]
 fn skip_runs_a_cg_at_once_and_the_next_frame_shows_the_picture_alone() {
     let exec = exec_with("<cg src='pic' mask='m' time='1000ms'>");
@@ -179,7 +169,6 @@ fn skip_runs_a_cg_at_once_and_the_next_frame_shows_the_picture_alone() {
     assert_eq!(sources, [Source::Texture(TILE)]);
 }
 
-/// A plain `<cg>` under skip runs on in the frame it starts; one still loading holds the script until it shows.
 #[test]
 fn skip_passes_a_plain_cg_within_its_frame_once_its_picture_loads() {
     let exec = exec_with("<cg src='pic' time='1000ms'>");
@@ -222,8 +211,7 @@ fn a_cg_without_a_time_lasts_one_second_as_on_the_pc() {
     assert_eq!(engine.run.changes.since(0)[0].end, 1_000_000);
 }
 
-/// A bare `<cg time>` is in seconds, as `<wait time>`: `0.5` lasts as long as `500ms` (3 of the script's 1,799 `time`
-/// strings: 0.2, 0.3, 0.5).
+/// A bare `<cg time>` is in seconds, as in `<wait time>`.
 #[test]
 fn a_cg_time_without_a_unit_is_in_seconds() {
     for time in ["0.5", "500ms"] {
@@ -234,7 +222,6 @@ fn a_cg_time_without_a_unit_is_in_seconds() {
     }
 }
 
-/// Pictures whose masks fail to read.
 struct NoMasks;
 
 impl Pictures for NoMasks {
@@ -270,7 +257,7 @@ fn a_missing_mask_fades_evenly_and_is_counted() {
     assert!((fade.colour[3] - 1.0).abs() < f32::EPSILON);
 }
 
-/// Pictures whose archives hold no masks, like the PC's `masuk7`, a script typo.
+/// The script names a mask the archives do not hold.
 struct AbsentMasks;
 
 impl Pictures for AbsentMasks {
@@ -302,7 +289,6 @@ fn a_mask_in_no_archive_fades_evenly_and_is_traced_as_a_fallback() {
     assert_eq!(first.passes[0].quads.len(), 0, "no mask in the capture");
 }
 
-/// A slow source: the picture becomes resident only on the `ready`th call, as a load still in flight would.
 struct Slow {
     polls: u32,
     ready: u32,
@@ -333,7 +319,6 @@ fn a_change_whose_picture_is_not_resident_keeps_the_old_screen_and_starts_late()
     let mut tags = Tags::default();
     let mut slow = Slow { polls: 0, ready: 3 };
 
-    // Frames 0 and 1: the picture is loading, so no change has started and the empty old screen stays live.
     for frame in 0..2 {
         let list = engine.step(&mut tags, &mut slow).unwrap();
         assert_eq!(engine.run.changes.since(0), [], "frame {frame}");
@@ -341,7 +326,6 @@ fn a_change_whose_picture_is_not_resident_keeps_the_old_screen_and_starts_late()
     }
     assert_eq!(tags.0, ["cg"], "the script stays inside <cg>");
 
-    // Frame 2: resident, so the transition starts here, two frames late, and runs its full 100 ms.
     let first = engine.step(&mut tags, &mut slow).unwrap();
     assert_eq!(
         first.passes.len(),
@@ -359,7 +343,6 @@ fn a_change_whose_picture_is_not_resident_keeps_the_old_screen_and_starts_late()
         }]
     );
 
-    // The script resumes on the frame the full transition ends: 2 + 3.
     for frame in 3..=5 {
         engine.step(&mut tags, &mut slow).unwrap();
         assert_eq!(tags.0.len() == 3, frame == 5, "frame {frame}");
@@ -377,7 +360,6 @@ fn a_resident_picture_starts_on_time() {
     assert_eq!(engine.run.late_starts, []);
 }
 
-/// A picture that loads for a frame and then fails, as a name with no file does once the lookup runs.
 struct SlowMissing {
     polls: u32,
 }
@@ -422,7 +404,6 @@ fn a_change_that_fails_after_loading_is_missing_not_late() {
     );
 }
 
-/// Pictures that become resident on the frame after their first request, as a load off the frame thread does.
 #[derive(Default)]
 struct NextFrame {
     frame: u64,
@@ -460,7 +441,6 @@ impl Pictures for NextFrame {
     }
 }
 
-/// A page, then `<cg src='pic' mask='m' time='100ms'>`, then the end.
 fn message_then_cg() -> Exec {
     Script::new().page(0).tag(CG).build()
 }
@@ -499,7 +479,6 @@ fn a_message_wait_requests_the_next_messages_pictures_so_the_change_starts_on_ti
     assert_eq!(engine.run.late_starts.len(), 0);
 }
 
-/// Config's Display Aspect Ratio acts on the next frame inside a running change, both ways, and nothing is asked again.
 #[test]
 fn the_aspect_ratio_switches_inside_a_change_on_the_next_frame() {
     let exec = exec();

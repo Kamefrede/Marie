@@ -1,7 +1,3 @@
-//! Story layers and characters end to end: `<layer>` and `<char>` tags reach the scene without blocking the script,
-//! `<layerwait>` holds the script until their tweens end, and a character's new expression crossfades from the old
-//! in its own capture slot, drawn over the display.
-
 use engine::{Engine, MaskError, Pictures};
 use format::exec::Exec;
 use gfx::{CaptureSlot, Source, Target, TextureId};
@@ -9,7 +5,6 @@ use scene::{Content, Layer, Tile, Tween};
 use test_script::Script;
 use trace::{Event, Sink};
 
-/// The engine start's `normal` message frame, read before the first page; no boxes, so pages keep the default box.
 const NORMAL_FRAME: &str = "<svg width='1280px' height='720px'></svg>";
 
 const WHITE: TextureId = TextureId(0);
@@ -81,8 +76,6 @@ impl Sink for Tags {
     }
 }
 
-/// `main`: a character at the right, a story layer faded in over 300 ms, `<layerwait>`, then the character's next
-/// expression, then the end.
 const TAGS: [&str; 5] = [
     "<char na='a' dr='d' ex='smile' pl='r' tm='100'>",
     "<layer id='1' src='p' position='50,0' opacity='0'>",
@@ -91,12 +84,10 @@ const TAGS: [&str; 5] = [
     "<char na='a' dr='' ex='frown' pl='' tm='100'>",
 ];
 
-/// `tags`, then the end.
 fn exec(tags: &[&str]) -> Exec {
     Script::new().tags(tags).build()
 }
 
-/// The display pass's textures with their left edge and alpha.
 fn textures(list: &gfx::DrawList) -> Vec<(TextureId, f32, f32)> {
     pass_textures(list.passes.last().unwrap())
 }
@@ -120,8 +111,6 @@ fn layers_and_characters_draw_and_layerwait_holds_the_script() {
     let first = engine.step(&mut tags, &mut Fixed).unwrap();
     assert_eq!(tags.0, ["char", "layer", "layer", "layerwait"]);
     assert_eq!(engine.run.missing, []);
-    // The story layer is drawn over the character and starts transparent, so only the character shows, at
-    // opacity 0 on its first frame: page x 600 is 1.2 * (600 - 400) display pixels right of its picture's own place.
     assert_eq!(first.passes.len(), 1, "an entrance needs no crossfade");
     assert_eq!(textures(&first), []);
     assert_eq!(
@@ -133,7 +122,6 @@ fn layers_and_characters_draw_and_layerwait_holds_the_script() {
     let character = &engine.scene.layers[0];
     assert!((character.offset[0] - (10.0 + 240.0)).abs() < 1e-3);
 
-    // 300 ms is frame 9: the script waits until then.
     for frame in 1..9 {
         engine.step(&mut tags, &mut Fixed).unwrap();
         assert_eq!(tags.0.len(), 4, "frame {frame}");
@@ -141,8 +129,6 @@ fn layers_and_characters_draw_and_layerwait_holds_the_script() {
     let resumed = engine.step(&mut tags, &mut Fixed).unwrap();
     assert_eq!(tags.0.len(), 5);
     assert_eq!(engine.end, Some(engine::End::Script));
-    // The story layer moved by position 50 (1.2 * 50 display pixels), fully shown; the expression change fills
-    // slot 2 before the display, at p 0 the old expression alone, and the display draws the layer over the slot.
     let crossfade = &resumed.passes[0];
     assert_eq!(crossfade.target, Target::Capture(CaptureSlot(3)));
     assert_eq!(crossfade.clear, [0, 0, 0, 0]);
@@ -150,7 +136,6 @@ fn layers_and_characters_draw_and_layerwait_holds_the_script() {
     assert_eq!(textures(&resumed), [(STORY, 70.0, 1.0)]);
     assert_eq!(resumed.passes[1].quads.len(), 2);
 
-    // One frame in, p is a third of 100 ms: new at p's byte, old at what is left of 255, both summed.
     let midway = engine.step(&mut tags, &mut Fixed).unwrap();
     let weights: Vec<(TextureId, f32)> = pass_textures(&midway.passes[0])
         .into_iter()
@@ -158,7 +143,6 @@ fn layers_and_characters_draw_and_layerwait_holds_the_script() {
         .collect();
     assert_eq!(weights, [(SMILE, 171.0), (FROWN, 84.0)]);
 
-    // 100 ms later the old expression is gone, and with it the slot.
     for _ in 0..2 {
         engine.step(&mut tags, &mut Fixed).unwrap();
     }
@@ -170,8 +154,7 @@ fn layers_and_characters_draw_and_layerwait_holds_the_script() {
     );
 }
 
-/// A bare `<layer time>` is in seconds, as `<wait time>`: `<layerwait>` holds the script as long after `0.3` as after
-/// `300ms` (160 of the script's 1,386 layer `time` strings carry no unit).
+/// A bare `<layer time>` is in seconds, as in `<wait time>`.
 #[test]
 fn a_layer_time_without_a_unit_is_in_seconds() {
     let resumes = ["300ms", "0.3", "1"].map(|time| {
@@ -189,8 +172,7 @@ fn a_layer_time_without_a_unit_is_in_seconds() {
     assert_eq!(resumes[2], resumes[0] + 21, "1 s is 21 frames after 300 ms");
 }
 
-/// A change during a running one ends the running one first: its new picture is the old one at full alpha, even an
-/// entrance that has not started showing (`OL3D`'s start calls its finish, `0x51ef80`).
+/// The PC ends the running change first, even an entrance that has not started showing.
 #[test]
 fn a_change_during_a_fade_starts_from_the_running_change_s_end() {
     let exec = exec(&[
@@ -201,9 +183,8 @@ fn a_change_during_a_fade_starts_from_the_running_change_s_end() {
     let first = engine.step(&mut Tags::default(), &mut Fixed).unwrap();
     assert_eq!(first.passes[0].target, Target::Capture(CaptureSlot(3)));
     assert_eq!(pass_textures(&first.passes[0]), [(SMILE, 10.0, 1.0)]);
-    // The slot is drawn over the pictures' area only, rounded out to PC pixels (3/4 of a display pixel, counted from
-    // the picture area's top, 2 display rows down), and sampled at the same place: display 10..110 x 20..120 is PC
-    // 13.3..146.7 x 24..157.3, so PC 13..147 x 24..158.
+    // The slot covers the pictures' area only, rounded out to PC pixels (3/4 of a display pixel, counted from 2
+    // display rows down).
     let over = first.passes[1].quads.last().unwrap();
     assert_eq!(
         (over.source, over.blend),
@@ -217,8 +198,7 @@ fn a_change_during_a_fade_starts_from_the_running_change_s_end() {
     );
 }
 
-/// The PC's crossfade quad covers its picture area at most: a character taller than the screen fills the slot from
-/// the area's top row to its bottom, 2 display rows inside the display at each edge (chara-fade-3, every change).
+/// The PC's crossfade covers its picture area at most, 2 display rows inside the display at each edge.
 #[test]
 fn a_tall_characters_crossfade_stays_within_the_picture_area() {
     struct Tall;
@@ -259,8 +239,6 @@ fn a_tall_characters_crossfade_stays_within_the_picture_area() {
     assert_eq!([over.uv[1], over.uv[3]], [2.0 / 544.0, 542.0 / 544.0]);
 }
 
-/// `<charclear>` fades every character out over 0.5 s through its own slot, as the PC's `OL3D` leave does: the old
-/// picture at 255 less p's byte. `<layerwait>` holds the script until it ends, and then nothing is drawn.
 #[test]
 fn charclear_fades_the_characters_out_over_half_a_second() {
     let exec = exec(&[
@@ -277,7 +255,7 @@ fn charclear_fades_the_characters_out_over_half_a_second() {
     assert_eq!(pass_textures(&first.passes[0]), [(SMILE, 10.0, 1.0)]);
     assert_eq!(textures(&first), []);
 
-    // Frame 3 is 100 ms in: p's byte is 51, so the old shows at 204.
+    // 100 ms in, p's byte is 51, so the old picture shows at 204.
     for _ in 1..3 {
         engine.step(&mut tags, &mut Fixed).unwrap();
     }
@@ -287,22 +265,16 @@ fn charclear_fades_the_characters_out_over_half_a_second() {
     };
     assert_eq!((texture, (alpha * 255.0).round()), (SMILE, 204.0));
 
-    // 500 ms is frame 15: the script waits until then, and the character is gone.
     for frame in 4..15 {
         engine.step(&mut tags, &mut Fixed).unwrap();
         assert_eq!(tags.0.len(), 3, "frame {frame}");
     }
     let after = engine.step(&mut tags, &mut Fixed).unwrap();
     assert_eq!(tags.0.len(), 4);
-    // The next `<char>` enters afresh: no old picture, so no slot.
     assert_eq!(after.passes.len(), 1);
     assert_eq!(textures(&after), [(FROWN, 10.0, 1.0)]);
 }
 
-/// A bare `<layerwait>` after a timed `<charclear>`, as `re_9_9_b` puts it: the clear returns at once, and the wait
-/// holds the script until the 500 ms leave (and a story layer's 500 ms fade begun with it) ends. The PC, clock 1, went
-/// on 471 ms after the `<charclear>` tag, 29 ms before the 500 ms mark on Wine's uneven frames; the next 700 ms
-/// `<layerwait>` took 706 ms (script-fixes-47 run 1, `pair-times.txt`).
 #[test]
 fn a_bare_layerwait_after_a_timed_charclear_waits_out_the_leave() {
     let exec = exec(&[
@@ -330,11 +302,9 @@ fn a_bare_layerwait_after_a_timed_charclear_waits_out_the_leave() {
         tags.0[..5],
         ["char", "charclear", "layer", "layer", "layerwait"]
     );
-    // 500 ms is frame 15 and 700 ms 21 frames more.
     assert_eq!(resumes, [(15, 7), (36, 8)]);
 }
 
-/// `<charclear na>` takes only that character off: another name leaves character a standing, undimmed.
 #[test]
 fn a_named_charclear_leaves_the_other_characters() {
     let exec = exec(&[
@@ -344,7 +314,6 @@ fn a_named_charclear_leaves_the_other_characters() {
     ]);
     let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
     let first = engine.step(&mut Tags::default(), &mut Fixed).unwrap();
-    // Both clears run on frame 0; a's leave fills slot 2, and only one slot pass runs.
     assert_eq!(first.passes.len(), 2);
     assert_eq!(pass_textures(&first.passes[0]), [(SMILE, 10.0, 1.0)]);
     for _ in 1..4 {
@@ -355,8 +324,7 @@ fn a_named_charclear_leaves_the_other_characters() {
     assert_eq!(textures(&gone), []);
 }
 
-/// A bare `<layerclear>` empties the story layers' container alone, as the PC's handler does (`0x6586e0`): the
-/// characters (`chara`'s) and a `cutin` layer stay.
+/// The PC's bare `<layerclear>` empties the story layers' container alone.
 #[test]
 fn a_bare_layerclear_leaves_the_characters_and_the_cutin_layers() {
     let exec = exec(&[
@@ -371,8 +339,6 @@ fn a_bare_layerclear_leaves_the_characters_and_the_cutin_layers() {
     assert_eq!(textures(&after), [(STORY, 130.0, 1.0), (SMILE, 10.0, 1.0)]);
 }
 
-/// `<layerclear id time>` takes the layer off as `<charclear>` takes a character off: the clear handler sends both
-/// through the same leave (`0x658800` -> `0x658900`), here 0.5 s, bare seconds as the script writes it.
 #[test]
 fn a_layerclear_with_a_time_fades_the_layer_out_as_a_charclear_does() {
     let exec = exec(&[
@@ -389,7 +355,6 @@ fn a_layerclear_with_a_time_fades_the_layer_out_as_a_charclear_does() {
     assert_eq!(pass_textures(&first.passes[0]), [(STORY, 70.0, 1.0)]);
     assert_eq!(textures(&first), []);
 
-    // Frame 3 is 100 ms in: p's byte is 51, so the old shows at 204.
     for _ in 1..3 {
         engine.step(&mut tags, &mut Fixed).unwrap();
     }
@@ -399,7 +364,6 @@ fn a_layerclear_with_a_time_fades_the_layer_out_as_a_charclear_does() {
     };
     assert_eq!((texture, (alpha * 255.0).round()), (STORY, 204.0));
 
-    // 500 ms is frame 15: the script waits until then, and the layer is gone.
     for frame in 4..15 {
         engine.step(&mut tags, &mut Fixed).unwrap();
         assert_eq!(tags.0.len(), 3, "frame {frame}");
@@ -410,9 +374,6 @@ fn a_layerclear_with_a_time_fades_the_layer_out_as_a_charclear_does() {
     assert_eq!(textures(&after), [(FROWN, 10.0, 1.0)]);
 }
 
-/// `<layer char-src>` draws the picture a `<char>` shows for the character, expression and dress it names, placed as
-/// a story layer, and keeps the dress as the character's: a later `<char>` without `dr` wears it (`0x6594f0`,
-/// `0x659630`).
 #[test]
 fn a_layer_char_src_draws_the_character_and_keeps_its_dress() {
     let exec = exec(&[
@@ -426,9 +387,7 @@ fn a_layer_char_src_draws_the_character_and_keeps_its_dress() {
     assert_eq!(textures(&after), [(FROWN, 10.0, 1.0), (SMILE, 70.0, 1.0)]);
 }
 
-/// The PC draws its story layers in the order it made them, not by `id`, and those of no `parent` over the
-/// characters: on its page records (moving-8) layers `04`, `01`, `02`, made in that order, drew so, and a layer drew
-/// over a character made before it. A cleared layer made again goes last.
+/// The PC draws its story layers in the order it made them, not by `id`.
 #[test]
 fn story_layers_draw_in_the_order_made_over_the_characters() {
     let exec = exec(&[
@@ -453,8 +412,6 @@ fn story_layers_draw_in_the_order_made_over_the_characters() {
     );
 }
 
-/// `<layerwait id>` holds the script only until that layer's tweens end (`0x65a160`: the PC sleeps to the named layer's
-/// last tween, `0x65b920`), and not at all when no layer has that id; a bare `<layerwait>` still waits for every layer.
 #[test]
 fn a_layerwait_id_waits_for_that_layer_alone() {
     let resume = |wait: &str| {
@@ -490,9 +447,6 @@ fn a_layerwait_id_waits_for_that_layer_alone() {
     );
 }
 
-/// `<char src position>` (one script string): `src` names the character, expression and dress as a layer's `char-src`
-/// does (`0x649660`), and `position` the page point it stands at, without a slot (`0x65e150`, `0x65eab7`); the dress
-/// stays the character's for the next `<char>`.
 #[test]
 fn a_char_src_stands_the_character_at_its_position() {
     let exec = exec(&[
@@ -510,7 +464,6 @@ fn a_char_src_stands_the_character_at_its_position() {
         "{:?}",
         engine.natives.unknown
     );
-    // Page x 413.5 is 1.2 * 13.5 display pixels right of the picture's own place.
     assert_eq!(textures(&shown), [(SMILE, (10.0f32 + 16.2).round(), 1.0)]);
     while tags.0.len() < 3 {
         engine.step(&mut tags, &mut Fixed).unwrap();
@@ -519,9 +472,6 @@ fn a_char_src_stands_the_character_at_its_position() {
     assert_eq!(textures(&shown), [(FROWN, 10.0, 1.0)]);
 }
 
-/// engine-sweep `--presses` seed 1 run 39: a `<cg>` over a character's running crossfade captures the old screen with
-/// that crossfade in it, and the old expression stays among [`Engine::textures`] while the capture draws it (the step's
-/// debug check panics on a drawn texture the set misses).
 #[test]
 fn a_cg_over_a_running_character_crossfade_keeps_the_old_expression() {
     let exec = exec(&[
@@ -542,7 +492,6 @@ fn a_cg_over_a_running_character_crossfade_keeps_the_old_expression() {
                     texture == WHITE || kept.contains(&texture),
                     "{texture:?} drawn but not kept"
                 );
-                // The cg's frame adds its own capture pass to the crossfade's and the display's.
                 captured_smile |= texture == SMILE && list.passes.len() == 3;
             }
         }
@@ -550,9 +499,7 @@ fn a_cg_over_a_running_character_crossfade_keeps_the_old_expression() {
     assert!(captured_smile, "the cg's capture drew the old expression");
 }
 
-/// Under skip a character's change and leave show their end on the frame they start, as the PC's `OL3D` update clamps
-/// p once the skip check holds (`0x51eef1`): pages-5, `r_1_1_a` 146.3, where the PC drew the new expression at 255
-/// and ours had the crossfade at p 0.09.
+/// The PC clamps a running crossfade to its end while the skip holds.
 #[test]
 fn skip_ends_a_character_change_and_leave_at_once() {
     let exec_change = exec(&[
@@ -576,7 +523,6 @@ fn skip_ends_a_character_change_and_leave_at_once() {
     assert_eq!(textures(&cleared), []);
 }
 
-/// The frame's last pass after `frames` steps of `tags`, the skip on at the frames `skip` holds.
 fn stepped(
     tags: &[&str],
     frames: usize,
@@ -597,9 +543,7 @@ const PAN: [&str; 2] = [
     "<layer id='1' opacity='1' position='250,0' time='100000ms'>",
 ];
 
-/// main-34: a `<layer>` tween already running when the skip starts goes on, on the animators' clock `0x7e56fc`, twice
-/// the wall time a frame, as the camera's does: the PC's pans on page 1, before its skip, crept on at 2x their pace
-/// (`ka_13_13_m` 31436, `ke_13_ke_13i` 32159).
+/// On the PC a running tween goes on under the skip at twice its pace; it does not jump to its end.
 #[test]
 fn a_layer_tween_running_when_the_skip_starts_runs_on_the_animators_clock() {
     let skipped = stepped(&PAN, 41, |frame| frame >= 10);
@@ -611,9 +555,6 @@ fn a_layer_tween_running_when_the_skip_starts_runs_on_the_animators_clock() {
     assert!(skipped[0].1 < 100.0, "the pan still running");
 }
 
-/// main-34: a `<layer>` tween whose tag runs under skip shows its end at once: the PC's pans whose tags ran under its
-/// skip stood at their ends (`ka_13_13_x` 31556, `ke_13_ke_13i` 32185, `r_6_6_z` 8825), and pages-5's 25 s fade was at
-/// its end 0.3 s after its tag (`r_1_1_d` 565.0).
 #[test]
 fn a_layer_tween_started_under_skip_ends_at_once() {
     let skipped = stepped(&PAN, 2, |_| true);
@@ -622,7 +563,6 @@ fn a_layer_tween_started_under_skip_ends_at_once() {
     assert_eq!(ended[0].2, 1.0, "the fade's end");
 }
 
-/// A tag under skip ends only what it starts itself: the pan that ran before the skip goes on.
 #[test]
 fn a_tag_under_skip_leaves_the_layers_running_pan_running() {
     let tags = [
@@ -637,7 +577,6 @@ fn a_tag_under_skip_leaves_the_layers_running_pan_running() {
     assert!(skipped[0].1 < ended[0].1, "the pan is not at its end");
 }
 
-/// A save after a pan whose tag ran under skip keeps it at its end.
 #[test]
 fn a_save_after_a_skipped_pan_keeps_its_end() {
     let exec = paged(&PAN, 30);
@@ -666,7 +605,6 @@ fn a_save_after_a_skipped_pan_keeps_its_end() {
     assert!(textures(&list.unwrap()).contains(&ended[0]));
 }
 
-/// The skip switched on, off and on again mid-pan: the pan runs 2x under each skip and 1x between, never jumping.
 #[test]
 fn a_pan_under_a_skip_switched_on_off_and_on_runs_2x_only_under_it() {
     let skip = |frame: usize| (10..20).contains(&frame) || (30..40).contains(&frame);
@@ -675,7 +613,6 @@ fn a_pan_under_a_skip_switched_on_off_and_on_runs_2x_only_under_it() {
     assert_eq!(skipped[0].1, played[0].1, "50 frames, 20 of them at 2x");
 }
 
-/// `tags`, then `pages` pages of one message.
 fn paged(tags: &[&str], pages: usize) -> Exec {
     let mut script = Script::new();
     script.text("Hi").tags(tags);
@@ -685,8 +622,7 @@ fn paged(tags: &[&str], pages: usize) -> Exec {
     script.build()
 }
 
-/// A save in the middle of a pan the skip hurried loads with the pan where it stood, on the frame clock. The pan starts
-/// 1 s in: a start moved back past the frame clock's 0 stands at 0, as the camera's does.
+/// The pan starts 1 s in: a start moved back past the frame clock's 0 stands at 0.
 #[test]
 fn a_save_mid_pan_keeps_the_hurried_pan() {
     let exec = paged(&[PAN[0], "<wait time='1'>", PAN[1]], 30);
@@ -728,9 +664,8 @@ fn a_save_mid_pan_keeps_the_hurried_pan() {
     );
 }
 
-/// A `<wait>` that begins under the skip moves the animators' clock to the wait's end (`0x50ef80` -> `0x50eee0`), so a
-/// `<layer>` tween running then and shorter than the wait shows its end on the next frame. A wait already running when
-/// the skip starts just ends (`0x50edb0`): the tween goes on at the skip's 2x only (main-37).
+/// A `<wait>` that begins under the skip moves the PC's animators' clock to the wait's end. One already running when
+/// the skip starts just ends.
 #[test]
 fn only_a_wait_begun_under_the_skip_ends_a_running_layer_tween() {
     let tags = [
@@ -748,9 +683,6 @@ fn only_a_wait_begun_under_the_skip_ends_a_running_layer_tween() {
     assert_ne!(already_running, ended);
 }
 
-/// PC main-14 `clear` (`r_2_2_i1`'s start): `<layerclear id='01' time='300ms'>` and `id='02' time='500ms'` 2 ms
-/// apart, the script on to its wait at once; each fades on its own over its time, linear (the PC's cover over the
-/// layer at 255 x ms / time, 127 of 127 frame values within 3.6 of it). Ours: both fade together, each by its own time.
 #[test]
 fn two_timed_layerclears_fade_together_each_over_its_own_time() {
     let exec = exec(&[
@@ -767,7 +699,6 @@ fn two_timed_layerclears_fade_together_each_over_its_own_time() {
     for _ in 1..3 {
         engine.step(&mut tags, &mut Fixed).unwrap();
     }
-    // Frame 3 is 100 ms in: 1 is a third gone (170), 2 a fifth (204).
     let third = engine.step(&mut tags, &mut Fixed).unwrap();
     let mut alphas: Vec<f32> = third
         .passes

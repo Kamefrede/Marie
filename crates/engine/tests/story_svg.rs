@@ -1,7 +1,4 @@
-//! A story layer whose picture is an animated SVG template: the `?query` fills the template, the image it names
-//! draws through `story_picture`, its group opacity animates from the time the layer showed, and a save at the key
-//! wait that follows restores the layer by name at the cell it showed at the save, standing there as on the PC
-//! (saves-6). Its `<a:audio>` plays on the first frame whose clock passes its `begin` (`0x633121`).
+//! A story layer whose picture is an animated SVG template, with its `?query`, its clock, its sound and its saves.
 
 use std::sync::Arc;
 
@@ -12,7 +9,6 @@ use scene::{Content, Layer, Tile, Tween};
 use test_script::Script;
 use trace::{Event, Sink};
 
-/// The engine start's `normal` message frame, read before the first page; no boxes, so pages keep the default box.
 const NORMAL_FRAME: &str = "<svg width='1280px' height='720px'></svg>";
 
 const WHITE: TextureId = TextureId(0);
@@ -26,12 +22,11 @@ const SVG: &str = "<svg width='640px' height='360px'>
   <a:audio xlink:href='./{$id}.wav' begin='0.05'/>
 </svg>";
 
-/// `dead3`'s frame: a full-page rect whose fill is empty.
 const BLANK: &str = "<svg width='800px' height='600px'>
   <rect id='' x='0' y='0' width='800' height='600' fill='' opacity='1'/>
 </svg>";
 
-/// The `noise` SVG's step: a 15 fps cell whose discrete key is written to six decimals, shown from 1/3 of 0.2 s.
+/// A 15 fps cell whose discrete key is written to six decimals, shown from 1/3 of 0.2 s.
 const CELLS: &str = "<svg width='640px' height='360px'>
   <g>
     <animate attributeName='opacity' begin='0' dur='0.2' repeatCount='indefinite' calcMode='discrete' keyTimes='0;0.333333' values='0;1'/>
@@ -60,7 +55,7 @@ impl Pictures for Fixed {
     }
 
     fn story_svg(&mut self, src: &str) -> Result<Option<Found>, String> {
-        // `slow`: the same picture fading in over 3 s, still fading at the first key wait.
+        // Still fading at the first key wait.
         let text = match src.split('?').next().unwrap() {
             "anim" => SVG.to_owned(),
             "slow" => SVG.replace("dur='1'", "dur='3'"),
@@ -108,8 +103,6 @@ impl Sink for Log {
     }
 }
 
-/// `main`: the story layer `anim?id=7`, then message 0 revealed by `_ms_out` and a key wait, then the end; with
-/// `layer_last`, the layer comes after the key wait.
 fn exec(layer_last: bool) -> Exec {
     exec_tag("<layer id='1' src='anim?id=7'>", layer_last)
 }
@@ -124,7 +117,6 @@ fn exec_tag(tag: &str, layer_last: bool) -> Exec {
     }
 }
 
-/// The story picture's opacity in `list`: 0 when it does not draw.
 fn story_opacity(list: &gfx::DrawList) -> f32 {
     list.passes[0]
         .quads
@@ -215,8 +207,7 @@ fn a_story_svg_layer_animates_from_when_it_shows_and_stands_after_a_load() {
     );
 }
 
-/// main-30: the `noise` cells on ours' frames. The story clock read in whole ms put show + 66.7 ms at 66 ms, short of
-/// the 1/3 step, so every cell drew a frame late and a five-frame `noise` never reached its third cell.
+/// A clock read in whole ms puts show + 66.7 ms at 66 ms, short of the 1/3 step, and every cell draws a frame late.
 #[test]
 fn a_story_svg_cell_steps_on_the_frame_that_reaches_its_key() {
     let exec = exec_tag("<layer id='1' src='cells?id=7'>", false);
@@ -229,7 +220,6 @@ fn a_story_svg_cell_steps_on_the_frame_that_reaches_its_key() {
     assert_eq!(opacities, [0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.0]);
 }
 
-/// Records the story pictures requested while a lookahead runs.
 #[derive(Default)]
 struct Ahead {
     on: bool,
@@ -287,7 +277,6 @@ fn the_lookahead_requests_a_story_svg_layers_pictures_before_the_layer_shows() {
     );
 }
 
-/// The story layer `anim?id=7`, `<layerwait>`, then `<layerclear>`.
 fn exec_layerwait() -> Exec {
     let layer = "<layer id='1' src='anim?id=7'>";
     Script::new()
@@ -295,8 +284,7 @@ fn exec_layerwait() -> Exec {
         .build()
 }
 
-/// The PC's `<layerwait>` held `r_1_1_j`'s group until its last fade ended (pictures-6: 838 ms): a story SVG's
-/// animations count as the layer's tweens do.
+/// The PC's `<layerwait>` counts a story SVG's animations as the layer's tweens.
 #[test]
 fn layerwait_holds_the_script_until_a_story_svg_s_animations_end() {
     let exec = exec_layerwait();
@@ -314,9 +302,6 @@ fn layerwait_holds_the_script_until_a_story_svg_s_animations_end() {
     );
 }
 
-/// A story SVG shown by `<cg>` stands at the cell of the save after a load, as a layer's does: on the PC
-/// `re_12_12_e`'s `noise` `<cg>`, saved 3 s into its first `_ms_pause`, drew the save run's last cell (mirror y) in
-/// all 253 draws over the 20 s after `loadgame` (leftovers-7).
 #[test]
 fn a_story_svg_cg_stands_at_its_saved_cell_after_a_load() {
     let exec = exec_tag("<cg src='slow?id=7' ms='0' msg-hide='false'>", false);
@@ -360,8 +345,7 @@ fn a_story_svg_cg_stands_at_its_saved_cell_after_a_load() {
     );
 }
 
-/// A story SVG's `<rect fill=''>` draws opaque black: on the PC's page record of `r_3_3_x_x` 4893.0 (moving-2, l-061)
-/// `dead3`'s full-page rect is a second opaque black quad over the `<cg>` black.
+/// The PC draws a story SVG's `<rect fill=''>` opaque black.
 #[test]
 fn a_story_svgs_empty_fill_draws_black() {
     let exec = exec_tag("<layer id='0' src='blank'>", false);
@@ -387,7 +371,6 @@ fn a_story_svgs_empty_fill_draws_black() {
     assert_eq!(fills, [([0, 0, 0, 255], 1.0)]);
 }
 
-/// A platform whose story image never arrives, keeping each SVG it parsed. It counts the asks and the parses.
 #[derive(Default)]
 struct Kept {
     pictures: std::collections::BTreeMap<String, Arc<StoryPicture>>,
@@ -423,7 +406,6 @@ impl Pictures for Kept {
     }
 }
 
-/// The Vita parsed 26 waiting layers again on every frame of a high skip, 25 ms a frame.
 #[test]
 fn a_waiting_story_svg_is_parsed_once() {
     let exec = Script::new()

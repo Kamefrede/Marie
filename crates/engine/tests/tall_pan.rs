@@ -1,6 +1,4 @@
-//! A picture taller than 4:3 as a story layer, panned by `center` (chapter 1's `01_a`, 1600x2400): the PC places it
-//! top-first and tweens `center` linearly, so panning it 400,300 -> 400,900 over 13 s moves at a flat speed and ends
-//! with the picture covering the whole page (frame-cut-2).
+//! The PC places a story layer taller than 4:3 top-first and tweens its `center` linearly.
 
 use engine::{Engine, MaskError, Pictures};
 use format::exec::Exec;
@@ -52,34 +50,29 @@ impl Sink for Quiet {
     fn event(&mut self, _: &Event<'_>) {}
 }
 
-/// `main`: the tall picture as layer 01 centred on page point 400,300, then its `center` panned to 400,900 over 13 s.
 const CENTER_PAN: [&str; 3] = [
     "<layer id='01' src='01_a' center='400,300'>",
     "<layer id='01' center='400,900' time='13000ms'>",
     "<layerwait>",
 ];
 
-/// `main`: `re_13_13_e`'s pan of `250_a`, on the tall picture: its top-left at page 0,-600, then moved to 0,0 over 2 s
-/// with `accel='-1'`.
 const EASED_PAN: [&str; 3] = [
     "<layer id='01' src='01_a' position='0,-600' scale='1'>",
     "<layer id='01' position='0,0' accel='-1' time='2000ms'>",
     "<layerwait>",
 ];
 
-/// The same pan with `accel='1'`, which the PC reads as easeInSine (`0x6577b0` maps 1 to transition 0x1f).
+/// The PC reads `accel='1'` as easeInSine.
 const EASED_IN_PAN: [&str; 3] = [
     "<layer id='01' src='01_a' position='0,-600' scale='1'>",
     "<layer id='01' position='0,0' accel='1' time='2000ms'>",
     "<layerwait>",
 ];
 
-/// `tags`, then the end.
 fn exec(tags: &[&str]) -> Exec {
     Script::new().tags(tags).build()
 }
 
-/// The tall picture's top and bottom on the display.
 fn span(list: &gfx::DrawList) -> [f32; 2] {
     let ys: Vec<f32> = list.passes[0]
         .quads
@@ -114,7 +107,7 @@ fn a_tall_story_layer_pans_linearly_and_ends_covering_the_page() {
         "bottom {bottom}"
     );
 
-    // Frame 195 is 6.5 s, half of 13 s: a linear pan has moved `center` 300 of its 600 page units.
+    // Frame 195 is half of 13 s: a linear pan has moved `center` 300 of its 600 page units.
     let [top, _] = span(&frames[195]);
     assert!(
         (top - 1.2f32.mul_add(-300.0, PAGE_TOP)).abs() < 1e-2,
@@ -151,7 +144,7 @@ fn an_accel_minus_one_pan_slows_towards_its_end_as_the_pc_does() {
         (top - 1.2f32.mul_add(-600.0, PAGE_TOP)).abs() < 1e-2,
         "starts 600 page units up: top {top}"
     );
-    // Frame 30 is 1 s, half of 2 s: easeOutSine has covered sin(pi/4) of the way, where linear covers half.
+    // Frame 30 is half of 2 s: easeOutSine has covered sin(pi/4) of the way.
     let left = 600.0 * (1.0 - core::f32::consts::FRAC_PI_4.sin());
     let [top, _] = span(&frames[30]);
     assert!(
@@ -175,7 +168,7 @@ fn an_accel_one_pan_starts_slow_as_the_pc_does() {
     })
     .collect();
 
-    // Frame 30 is 1 s, half of 2 s: easeInSine has covered 1 - cos(pi/4) of the way, where linear covers half.
+    // Frame 30 is half of 2 s: easeInSine has covered 1 - cos(pi/4) of the way.
     let left = 600.0 * core::f32::consts::FRAC_PI_4.cos();
     let [top, _] = span(&frames[30]);
     assert!(

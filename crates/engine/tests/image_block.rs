@@ -1,5 +1,4 @@
-//! `<imgblk>` end to end: the changes inside a block show together under one held capture, which `</imgblk>` fades
-//! out over the PC's 1.0 s default of its `<effect class='overlap' mask='' time=''>` (`0x64e650`, `0x5469d0`).
+//! `</imgblk>` fades the held capture out over the PC's default of 1.0 s.
 
 use engine::{Engine, MaskError, Pictures};
 use format::exec::Exec;
@@ -74,12 +73,10 @@ impl Sink for Tags {
     }
 }
 
-/// `tags`, then the end.
 fn exec(tags: &[&str]) -> Exec {
     Script::new().tags(tags).build()
 }
 
-/// The display pass's pictures, and the held capture's alpha if it is drawn.
 fn shown(list: &gfx::DrawList) -> (Vec<TextureId>, Option<f32>) {
     let display = list.passes.last().unwrap();
     let textures = display
@@ -98,7 +95,6 @@ fn shown(list: &gfx::DrawList) -> (Vec<TextureId>, Option<f32>) {
     (textures, capture)
 }
 
-/// Steps until the script ends, returning each frame's [`shown`].
 fn run(engine: &mut Engine<'_>, tags: &mut Tags) -> Vec<(Vec<TextureId>, Option<f32>)> {
     let mut frames = Vec::new();
     while engine.end.is_none() {
@@ -129,7 +125,6 @@ fn two_characters_in_a_block_show_together_under_one_second_crossfade() {
         1,
         "one change for the whole block"
     );
-    // 1.0 s at 30 frames a second: the capture fades over 30 frames, then the script ends.
     assert_eq!(frames.len(), 31);
     let (first, capture) = &frames[0];
     let under = engine_alphas(&exec);
@@ -188,8 +183,6 @@ fn skip_runs_a_block_at_once() {
     assert_eq!(frames.last().unwrap(), &(vec![SECOND, FIRST], None));
 }
 
-/// 38 of the script's 182 blocks take a character away: it is gone under the capture from the block's start, not
-/// fading beneath it.
 #[test]
 fn a_character_a_block_clears_is_gone_under_its_capture() {
     let exec = exec(&[
@@ -228,7 +221,6 @@ fn a_block_waits_for_the_characters_fades_before_its_capture() {
     let mut tags = Tags::default();
 
     let frames = run(&mut engine, &mut tags);
-    // 300 ms is frame 9: the capture is taken then, with the first character whole and the second not yet standing.
     let held = frames
         .iter()
         .position(|(_, capture)| *capture == Some(1.0))
@@ -238,7 +230,6 @@ fn a_block_waits_for_the_characters_fades_before_its_capture() {
     assert_eq!(frames.len(), 9 + 31);
 }
 
-/// The characters' alphas under the held capture on the block's first frame.
 fn engine_alphas(exec: &Exec) -> Vec<f32> {
     let mut engine = Engine::new(exec, Vec::new(), WHITE).unwrap();
     let list = engine.step(&mut Tags::default(), &mut Fixed).unwrap();
@@ -252,8 +243,7 @@ fn engine_alphas(exec: &Exec) -> Vec<f32> {
         .collect()
 }
 
-/// At `0x64c4c4` the PC's `<cg>` handler skips its transition and its wait for a `time` at or under 0.0 (the float at
-/// `0x7a3170`): the picture changes on the frame its tag runs, and the script runs on within that frame.
+/// The PC's `<cg>` neither transitions nor waits when its `time` is 0 or less.
 #[test]
 fn a_picture_with_time_zero_changes_at_once_and_does_not_wait() {
     let exec = exec(&[
@@ -268,8 +258,6 @@ fn a_picture_with_time_zero_changes_at_once_and_does_not_wait() {
     assert_eq!(frames, [(vec![BACK], None)], "{frames:?}");
 }
 
-/// Config's `cgeffect` at `high`: the PC's `<cg>` handler raises the pictures' flag and takes the skip's branch at
-/// `0x64c4cd`, so a timed `<cg>`, masked or not, changes at once and does not wait, as one with time 0 does.
 #[test]
 fn cg_effect_skip_runs_a_timed_picture_change_at_once() {
     let exec = exec(&[
@@ -285,8 +273,7 @@ fn cg_effect_skip_runs_a_timed_picture_change_at_once() {
     assert_eq!(frames, [(vec![BACK], None)], "{frames:?}");
 }
 
-/// `<charclear>`'s handler (`0x65ed50`) asks under the characters' flag: `CharaEffectSkip` takes its time, and
-/// `CGEffectSkip` leaves it. The leaving character is drawn as its capture.
+/// On the PC a `<charclear>` obeys the characters' effect setting, not the pictures'.
 #[test]
 fn chara_effect_skip_takes_a_charclears_time() {
     let exec = exec(&[
@@ -314,9 +301,6 @@ fn chara_effect_skip_takes_a_charclears_time() {
     );
 }
 
-/// Config's `cheffect` and `cgeffect` at `high`: `0x65bac0` gives `<char>`'s own `<layer type='char'>` no time under
-/// `CharaEffectSkip`, and a `<layer>` none under `CGEffectSkip`; each leaves the other's fade alone. Each command reads
-/// the item as it applies, so a change made mid-scene holds from the next tag.
 #[test]
 fn effect_skip_takes_the_time_from_its_kind_of_change() {
     let exec = exec(&[

@@ -1,6 +1,3 @@
-//! The scenario's first page: no message wait precedes it, so the lookahead runs when the title dialog starts the
-//! scenario, and the platform can rasterise the page's glyphs before it shows.
-
 use engine::{Engine, MaskError, Pictures};
 use format::exec::Exec;
 use gfx::TextureId;
@@ -35,7 +32,6 @@ impl Sink for Ignore {
     fn event(&mut self, _: &Event<'_>) {}
 }
 
-/// `main` opens the title dialog; the story shows one message's page.
 fn exec() -> Exec {
     let mut script = Script::behind(|main| {
         main.dialog(441).stop();
