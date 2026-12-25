@@ -190,6 +190,8 @@ pub struct Renderer {
     pictures: wgpu::Sampler,
     /// One pipeline per fragment entry point and blend.
     pipelines: HashMap<(&'static str, Blend), wgpu::RenderPipeline>,
+    /// The writes a GPU that shares its textures with the CPU, as the Vita's does, would wait on.
+    pub in_flight: gfx::InFlight,
 }
 
 impl Renderer {
@@ -389,6 +391,7 @@ impl Renderer {
             sampler,
             pictures,
             pipelines,
+            in_flight: gfx::InFlight::default(),
         };
         Ok((adapter, renderer))
     }
@@ -646,6 +649,7 @@ impl gfx::Renderer for Renderer {
     }
 
     fn update(&mut self, texture: TextureId, rgba: &[u8]) -> Result<(), String> {
+        self.in_flight.updated(texture);
         let texture = usize::try_from(texture.0)
             .ok()
             .and_then(|index| self.textures.get(index)?.as_ref())
@@ -681,11 +685,14 @@ impl gfx::Renderer for Renderer {
         size: [u32; 2],
         rgba: &[u8],
     ) -> Result<(), String> {
+        let id = texture;
         let texture = usize::try_from(texture.0)
             .ok()
             .and_then(|index| self.textures.get(index)?.as_ref())
             .ok_or_else(|| format!("texture {} is unknown", texture.0))?;
         let [width, height] = size;
+        let side = [texture.width(), texture.height()];
+        self.in_flight.written(id, at, size, side);
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 origin: wgpu::Origin3d {
@@ -724,6 +731,7 @@ impl gfx::Renderer for Renderer {
     }
 
     fn submit(&mut self, list: &DrawList) -> Result<(), String> {
+        self.in_flight.submitted(list);
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());

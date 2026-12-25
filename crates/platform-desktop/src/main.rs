@@ -42,7 +42,7 @@ mod reveal;
 mod sound;
 mod window;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, File};
 use std::io::{BufWriter, Write as _};
 use std::path::{Path, PathBuf};
@@ -1305,6 +1305,7 @@ fn run(
     println!("{text}");
     sound.finish()?;
     summarise(&engine, &end);
+    print_writes_in_flight(&loader.renderer.in_flight);
     write_pictures(out, &loader.stop())
 }
 
@@ -1822,6 +1823,24 @@ impl TextLog {
         self.story
             .extend(&mut quads, engine.reveal_at(reveal), window_alpha);
         quads
+    }
+}
+
+/// Prints each texture written while the frame before still read it, with how often and after which submits first. A film's
+/// texture is one: the Vita gives each film frame memory of its own.
+fn print_writes_in_flight(in_flight: &gfx::InFlight) {
+    let mut writes: BTreeMap<gfx::TextureId, Vec<u64>> = BTreeMap::new();
+    for &(submits, texture) in &in_flight.writes {
+        writes.entry(texture).or_default().push(submits);
+    }
+    println!("writes into a frame in flight: {}", in_flight.writes.len());
+    for (texture, submits) in writes {
+        let first = &submits[..submits.len().min(60)];
+        println!(
+            "texture {}: {} after submits {first:?}",
+            texture.0,
+            submits.len()
+        );
     }
 }
 

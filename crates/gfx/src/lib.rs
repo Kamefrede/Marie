@@ -6,6 +6,10 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 
+mod in_flight;
+
+pub use in_flight::InFlight;
+
 /// The display's size in pixels; every pass target has it.
 pub const WIDTH: u32 = 960;
 pub const HEIGHT: u32 = 544;

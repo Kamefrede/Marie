@@ -518,7 +518,10 @@ impl Typesetter {
 /// The open screen's richtexts, typeset at their sizes into their own atlas.
 pub struct Labels {
     typesetter: Typesetter,
+    /// The one the glyphs sample, and the one the next layout writes: the GPU may still read the first when the texts
+    /// change, and a write there would wait for it.
     texture: TextureId,
+    spare: TextureId,
     /// The labels the glyphs were placed for: their text, size, box and centring.
     placed: Vec<(String, u32, [f32; 4], bool)>,
     /// Each placed label's glyph quads, before colour and edge.
@@ -543,12 +546,16 @@ impl Labels {
         R::Error: core::fmt::Debug,
     {
         let typesetter = Typesetter::new(font)?;
-        let texture = renderer
-            .upload(ATLAS_SIZE, ATLAS_SIZE, typesetter.atlas.rgba())
-            .map_err(|error| format!("label atlas: {error:?}"))?;
+        let mut upload = || {
+            renderer
+                .upload(ATLAS_SIZE, ATLAS_SIZE, typesetter.atlas.rgba())
+                .map_err(|error| format!("label atlas: {error:?}"))
+        };
+        let (texture, spare) = (upload()?, upload()?);
         Ok(Self {
             typesetter,
             texture,
+            spare,
             placed: Vec::new(),
             glyphs: Vec::new(),
             ends: Vec::new(),
@@ -562,8 +569,8 @@ impl Labels {
         (self.texture, &self.typesetter.atlas)
     }
 
-    /// The quads of each group of `groups`, typesetting them when their texts or boxes changed. The atlas changes once
-    /// per screen, so its one texture is updated in place.
+    /// The quads of each group of `groups`, typesetting them onto the other texture when their texts or boxes changed.
+    /// Called once a submitted frame, so no frame in flight reads that texture.
     ///
     /// # Errors
     /// When a glyph fails to rasterise, the labels overflow the atlas, or `renderer` fails to update it.
@@ -581,6 +588,7 @@ impl Labels {
             .map(|label| (label.text.clone(), label.size, label.rect, label.centred))
             .collect();
         if placed != self.placed {
+            core::mem::swap(&mut self.texture, &mut self.spare);
             self.typeset(&placed)?;
             self.placed = placed;
         }

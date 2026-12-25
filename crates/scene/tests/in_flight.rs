@@ -1,0 +1,175 @@
+//! No text is written over texels the last submitted frame reads: on the Vita such a write waits for the GPU.
+
+use std::sync::Arc;
+
+use format::exec::Exec;
+use gfx::{DrawList, InFlight, Pass, Target, TextureId};
+use scene::page::{BAKES_AHEAD, Shown, Story};
+use scene::story::{SHORT, Style};
+use scene::text::{Align, Label, Labels, Reveal};
+use scene::{Mark, Text};
+
+/// Holds each texture's size and counts the writes that meet the last frame.
+#[derive(Default)]
+struct Gpu {
+    sides: Vec<[u32; 2]>,
+    in_flight: InFlight,
+}
+
+impl gfx::Renderer for Gpu {
+    type Error = ();
+
+    fn upload(&mut self, width: u32, height: u32, _: &[u8]) -> Result<TextureId, ()> {
+        self.sides.push([width, height]);
+        Ok(TextureId(u32::try_from(self.sides.len() - 1).unwrap()))
+    }
+
+    fn update(&mut self, texture: TextureId, _: &[u8]) -> Result<(), ()> {
+        self.in_flight.updated(texture);
+        Ok(())
+    }
+
+    fn write(
+        &mut self,
+        texture: TextureId,
+        at: [u32; 2],
+        size: [u32; 2],
+        _: &[u8],
+    ) -> Result<(), ()> {
+        let side = self.sides[texture.0 as usize];
+        self.in_flight.written(texture, at, size, side);
+        Ok(())
+    }
+
+    fn bake_ahead(&mut self, _: TextureId, _: gfx::Filter) -> Result<(), ()> {
+        Ok(())
+    }
+
+    fn submit(&mut self, list: &DrawList) -> Result<(), ()> {
+        self.in_flight.submitted(list);
+        Ok(())
+    }
+
+    fn read_frame(&mut self) -> Result<Vec<u8>, ()> {
+        Ok(Vec::new())
+    }
+}
+
+/// What a run draws its texts with.
+struct Run {
+    exec: Exec,
+    story: Story,
+    labels: Labels,
+    gpu: Gpu,
+}
+
+impl Run {
+    fn new(messages: &[String]) -> Self {
+        let font: Arc<[u8]> = glyph::story::UPRIGHT.into();
+        let mut gpu = Gpu::default();
+        Self {
+            exec: exec(messages),
+            story: Story::new(Arc::clone(&font), Arc::new([]), &mut gpu).unwrap(),
+            labels: Labels::new(font, &mut gpu).unwrap(),
+            gpu,
+        }
+    }
+
+    /// Draws and submits a frame showing `text`.
+    fn frame(&mut self, text: Text) {
+        let mut list = DrawList {
+            passes: vec![Pass {
+                target: Target::Display,
+                clear: [0; 4],
+                quads: Vec::new(),
+            }],
+        };
+        let marks = [Mark {
+            pass: 0,
+            index: 0,
+            text,
+        }];
+        let whole = Reveal {
+            from: 0,
+            to: usize::MAX,
+            progress: 1.0,
+        };
+        let (labels, gpu) = (&mut self.labels, &mut self.gpu);
+        self.story
+            .draw(&mut list, &marks, (whole, 1.0), labels, gpu)
+            .unwrap();
+        assert_ne!(list.passes[0].quads.len(), 0, "the frame shows text");
+        gfx::Renderer::submit(gpu, &list).unwrap();
+    }
+}
+
+fn exec(messages: &[String]) -> Exec {
+    let mut bytes = Vec::new();
+    let mut index = Vec::new();
+    for message in messages {
+        let start = u32::try_from(bytes.len()).unwrap();
+        bytes.extend(message.encode_utf16().flat_map(u16::to_le_bytes));
+        index.push(start..u32::try_from(bytes.len()).unwrap());
+    }
+    Exec {
+        variables: Vec::new(),
+        memory_size: 0,
+        functions: Vec::new(),
+        labels: Vec::new(),
+        data: Vec::new(),
+        code: Vec::new(),
+        message_index: index,
+        messages: bytes,
+    }
+}
+
+fn label(text: String) -> Label {
+    Label {
+        text,
+        size: 24,
+        rect: [100.0, 100.0, 800.0, 140.0],
+        shift: [0.0; 2],
+        slant: 0.0,
+        colour: [1.0; 4],
+        opacity: 1.0,
+        centred: false,
+        caret: None,
+    }
+}
+
+/// A list's page turned, a menu closed, a comment typed: the labels change on a frame right after one that drew them, here
+/// on every frame, the worst case.
+#[test]
+fn labels_that_change_each_frame_are_written_where_no_frame_reads() {
+    let mut run = Run::new(&[]);
+    for frame in 0..8 {
+        run.frame(Text::Labels(vec![label(format!("slot {frame}"))]));
+    }
+    assert_eq!(run.gpu.in_flight.writes, []);
+}
+
+/// Pages of a new size each, so each bakes glyphs of its own and the sheet starts over many times, on frames that follow
+/// each other.
+#[test]
+fn a_story_sheet_that_starts_over_is_written_where_no_frame_reads() {
+    let letters: String = ('!'..='~').filter(|letter| *letter != '\\').collect();
+    let mut run = Run::new(&[letters]);
+    for size in 50..60 {
+        let shown = Shown {
+            messages: vec![0],
+            column: SHORT,
+            style: Style::new(Some(size)),
+            align: Align::TOP,
+            name: Some("Anna".to_owned()),
+        };
+        run.story.show(&run.exec, &shown, 0..usize::MAX).unwrap();
+        let log = std::iter::empty();
+        let gpu = &mut run.gpu;
+        run.story
+            .prepare(&run.exec, &[shown], log, BAKES_AHEAD, gpu)
+            .unwrap();
+        run.frame(Text::Page);
+    }
+    assert!(run.story.bakes.turns >= 3, "{}", run.story.bakes.turns);
+    assert_eq!(run.gpu.in_flight.writes, []);
+}
