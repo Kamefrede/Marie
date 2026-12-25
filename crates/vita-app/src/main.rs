@@ -983,10 +983,11 @@ mod vita {
             let Some(completed) = self.drawn.and_then(|drawn| drawn.checked_sub(1)) else {
                 return Ok(());
             };
-            for texture in self.residency.fenced(completed) {
-                self.renderer
-                    .free(texture)
-                    .map_err(|error| error.to_string())?;
+            let fenced = self.residency.fenced(completed);
+            self.renderer
+                .free_all(&fenced)
+                .map_err(|error| error.to_string())?;
+            for texture in fenced {
                 self.movies.remove(&texture);
                 self.frames.remove(&texture);
             }

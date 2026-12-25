@@ -4,7 +4,7 @@
 //! beyond the texture coordinate and any arithmetic on a sampled texel.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use vitasdk_sys::{
     SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ONE_MINUS_DST_COLOR,
@@ -1341,6 +1341,33 @@ impl Renderer {
     /// # Errors
     /// When the draw-list state cannot be made.
     pub fn free(&mut self, id: TextureId) -> Result<(), Error> {
+        self.free_all(&[id])
+    }
+
+    /// Frees each of `ids` as [`Renderer::free`] does, their copies found in one search: a skip gives up a thousand tiles at
+    /// once.
+    ///
+    /// # Errors
+    /// No draw-list state.
+    pub fn free_all(&mut self, ids: &[TextureId]) -> Result<(), Error> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let freed: HashSet<TextureId> = ids.iter().copied().collect();
+        let state = self.draw_list_state()?;
+        state.ahead.retain(|bake| !freed.contains(&bake.picture));
+        let copies: Vec<TextureId> = state
+            .baked
+            .extract_if(|(source, _), _| freed.contains(source))
+            .map(|(_, copy)| copy)
+            .collect();
+        ids.iter()
+            .chain(&copies)
+            .try_for_each(|&id| self.free_one(id))
+    }
+
+    /// Frees one texture's memory. A copy has no copies of its own.
+    fn free_one(&mut self, id: TextureId) -> Result<(), Error> {
         let state = self.draw_list_state()?;
         let in_flight = usize::try_from(id.0)
             .ok()
@@ -1364,16 +1391,6 @@ impl Renderer {
         if let Some(early) = in_flight {
             self.wait_gpu();
             self.updates.early_frees.push(early);
-        }
-        let state = self.draw_list_state()?;
-        state.ahead.retain(|bake| bake.picture != id);
-        let copies: Vec<TextureId> = state
-            .baked
-            .extract_if(|&(source, _), _| source == id)
-            .map(|(_, copy)| copy)
-            .collect();
-        for copy in copies {
-            self.free(copy)?;
         }
         let state = self.draw_list_state()?;
         let entry = usize::try_from(id.0)
