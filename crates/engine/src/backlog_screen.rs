@@ -1,8 +1,4 @@
-//! The backlog, `config/backlog.svg`: the segments read, one entry each, in a view the pad, the knob and the track
-//! scroll.
-//!
-//! The facts are research/screens.md's "The backlog, drawn and driven" and "The backlog's scroll". Places are the
-//! page's 1024x576 units, the PC's logical px.
+//! The backlog screen. Places are in the page's 1024x576 units.
 
 use gfx::Blend;
 use scene::screen::Paint;
@@ -14,80 +10,61 @@ use crate::title_screen::layer;
 use crate::{Input, Pictures, SystemSe};
 
 pub const SVG: &str = "screen/config/backlog.svg";
-/// The SVG's `scale(0.8)`: its px to the page's.
+/// SVG px to page units.
 const SVG_SCALE: f32 = 0.8;
-/// `config/frame`, the one picture of Config's frame the PC draws under the backlog (screens-15, f2505).
 const FRAME: &str = "screen/config/frame.dzi";
 const KNOB_PICTURE: &str = "./knob_bl.png";
 const CLOSE_ID: &str = "bl_close_btn";
-/// The open's and the close's crossfade, in ms: one `EFFECT_overlap`, the screen before captured and blended out
-/// linearly over the one after, 0.3 s (screens-15).
 pub const CROSSFADE_MS: u32 = 300;
-/// The knob's rect about its centre: `knob_bl` is -10,-24 20×48 SVG px.
 const KNOB_RECT: [f32; 4] = [-8.0, -19.2, 8.0, 19.2];
 
-/// The `log` view: `y` 98 to 671 SVG px at `scale(0.8)`.
+/// Top and bottom, in page units.
 pub const VIEW: [f32; 2] = [78.4, 536.8];
-/// The knob's centre at the bar's top and at its bottom (backlog-1's run, frames 3219 and 3189).
+/// The knob's centre with the bar at its top and at its bottom.
 const KNOB: [f32; 2] = [88.8, 526.4];
-/// The knob's half height: `knob_bl`'s rect is ±24 SVG px.
 const KNOB_HALF: f32 = 19.2;
-/// The bar's track across: 1156 to 1176 SVG px.
 const BAR_X: [f32; 2] = [924.8, 940.8];
-/// `bl_close_btn`, 916,40 225×45 SVG px.
 const CLOSE: [f32; 4] = [732.8, 32.0, 912.8, 68.0];
-/// `knob_bl_over`'s additive copy's `animate`: opacity 0 to 1 over 0.2 s, frozen (run4 f3115 alpha 0xb1, f3116 0xff).
 const KNOB_GLOW: Micros = 200_000;
-/// The pointer's item: a half-alpha yellow bar behind each of its lines (backlog-14, `0x80ffff00`).
 const HOVER_MARK: [u8; 4] = [0xff, 0xff, 0x00, 0x80];
-/// The selected item: a half-alpha pink bar, drawn before the yellow one (backlog-14, `0x80ffa5b5`).
 const SELECTED_MARK: [u8; 4] = [0xff, 0xa5, 0xb5, 0x80];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
     Close,
-    /// Plays entry `0`'s voice `1` from its start, a voice it already plays too (backlog-14).
     Replay(usize, usize),
 }
 
-/// Which open of the process this is: the first keeps the list's end, every later one scrolls the last item into view.
+/// The first opening of the process keeps the list's end. Every later one scrolls the last item into view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Opening {
     First,
     Later,
 }
 
-/// The backlog while it stands open.
 pub enum Open {
-    /// Its entries' heights not yet in: the platform lays them out ([`crate::Engine::backlog_wanted`]) and hands them
-    /// back ([`crate::Engine::show_backlog`]) before the next step.
+    /// Waits for the platform to lay the entries out.
     Wanted,
     Shown(Box<BacklogScreen>),
 }
 
 pub struct BacklogScreen {
     dialog: Option<Dialog>,
-    /// The close button's focus and the pointer over it.
     close: Buttons<()>,
-    /// The layers last drawn, empty until every picture is in, so their pictures stay resident while the screen is open.
     drawn: Vec<Layer>,
-    /// What failed to load, reported once each.
     reported: Vec<String>,
-    /// Each entry's height on the page, oldest first, laid out once when the screen opens.
+    /// In page px, oldest first.
     heights: Vec<f32>,
-    /// Each entry's lines on the page, `[left, top, right, bottom]` from the entry's top.
+    /// Each line's `[left, top, right, bottom]` from its entry's top.
     lines: Vec<Vec<[f32; 4]>>,
-    /// Each entry's items, the PC's ranges (reader-2): the first and last of their lines, and their voices.
     items: Vec<Vec<BacklogItem>>,
-    /// The selected item, entry and voice, the last at the open (backlog-14, f284).
+    /// The entry and the item in it.
     selected: Option<(usize, usize)>,
-    /// The item under the pointer.
     hover: Option<(usize, usize)>,
-    /// The bar's value, as the PC's (`0x84a254`): how far the list has moved up, in page px, 0 to [`Self::last`].
+    /// How far the list has moved up, in page px.
     scroll: f32,
-    /// Since when the pointer stands on the knob: `knob_bl_over`'s second, additive `knob_bl` fades in over 0.2 s.
     knob_over: KnobOver<()>,
-    /// A knob drag: the press's page y and the scroll then.
+    /// The press's page y and the scroll then.
     drag: Option<(f32, f32)>,
     /// How many of the oldest entries are not laid out yet, all above the view.
     pub missing: usize,
@@ -95,7 +72,6 @@ pub struct BacklogScreen {
     pub held: Vec<Input>,
 }
 
-/// The entries' heights and lines in page px, from SVG px.
 fn on_page(heights: &[f32], lines: &[Vec<[f32; 4]>]) -> (Vec<f32>, Vec<Vec<[f32; 4]>>) {
     let line = |line: &[f32; 4]| line.map(|v| v * SVG_SCALE);
     (
@@ -108,13 +84,9 @@ fn on_page(heights: &[f32], lines: &[Vec<[f32; 4]>]) -> (Vec<f32>, Vec<Vec<[f32;
 }
 
 impl BacklogScreen {
-    /// Opens on entries `svg_heights` tall in SVG px with their `svg_lines` (`[left, top, right, bottom]` from each
-    /// entry's top) and their `items` (each voice's first and last line), as the platform lays them out, at the list's
-    /// end with the last item selected, as the PC does (frame 3189: the knob at the bar's bottom; backlog-14 f284).
-    /// The PC's End (`0x57d0a0`) keeps the end's scroll for the bar, then selects the last item, which scrolls a fresh
-    /// list (scroll 0) by the item's rect, its last line's bottom less the view, and that scroll's notice
-    /// (`0x676530` -> `0x57cea2`) writes over the end's: 2 px short of the end at every open but the first
-    /// ([`Opening::Later`]), which gets no notice and keeps the end (leftovers-3 run 2: 466 then 464).
+    /// `svg_heights` and `svg_lines` are in SVG px, the lines from their entry's top.
+    /// Only the first opening of the process stands at the list's end. The PC scrolls every later one to the last
+    /// line's bottom, 2 px short of it.
     #[must_use]
     pub fn new(
         svg_heights: &[f32],
@@ -155,7 +127,6 @@ impl BacklogScreen {
         self
     }
 
-    /// Takes the entries again, all but the first `missing` laid out by now: those in the view stay where they stand.
     pub fn lay_older(
         &mut self,
         svg_heights: &[f32],
@@ -170,20 +141,17 @@ impl BacklogScreen {
         self.set(self.last() - end);
     }
 
-    /// The largest scroll: the list's height less the view's (`0x57d0a0`), 0 when the list fits.
     fn last(&self) -> f32 {
         let total: f32 = self.heights.iter().sum();
         (total - (VIEW[1] - VIEW[0])).max(0.0)
     }
 
-    /// How far the list has moved up, in page px.
     #[must_use]
     pub const fn offset(&self) -> f32 {
         self.scroll
     }
 
-    /// The entries drawn, each with its top's page y: those that start above the view's bottom and end below its top,
-    /// each drawn whole (no clip, as the PC's frame 3220).
+    /// The entries in view with their top's page y. Each is drawn whole, with no clip, as on the PC.
     #[must_use]
     pub fn in_view(&self) -> Vec<(usize, f32)> {
         let mut y = VIEW[0] - self.offset();
@@ -192,7 +160,7 @@ impl BacklogScreen {
             if y >= VIEW[1] {
                 break;
             }
-            // A hundredth of a px against the sum's rounding: an entry ending on the view's top stays out.
+            // The margin covers the sum's rounding.
             if y + height > VIEW[0] + 0.01 {
                 shown.push((index, y));
             }
@@ -201,9 +169,7 @@ impl BacklogScreen {
         shown
     }
 
-    /// The knob's centre y, the scroll's share of the bar's travel in whole SVG px, cut toward the top (leftovers-4: at
-    /// 464 of 466 the PC's knob stands 3 px above the end, 547 x 464 / 466 = 544.65 cut to 544); at the top when nothing
-    /// scrolls (screens-15: four entries in view, the knob at 88.8).
+    /// The PC cuts the knob's travel to whole SVG px.
     #[must_use]
     pub fn knob(&self) -> f32 {
         let last = (self.last() / SVG_SCALE).round();
@@ -220,7 +186,6 @@ impl BacklogScreen {
         self.scroll = scroll.clamp(0.0, self.last());
     }
 
-    /// A track step: the bar's page is the view, or the range plus one when that is less (`0x57cfc3`).
     fn page(&mut self, down: bool) {
         let page = (VIEW[1] - VIEW[0]).min(self.last() + SVG_SCALE);
         self.set(if down {
@@ -235,9 +200,6 @@ impl BacklogScreen {
         self.selected
     }
 
-    /// Selects an item and scrolls the least that shows its rect, its first line's top to its last line's bottom: to
-    /// its top when it starts above the view, else to its bottom less the view when it ends below (`0x674f83` to
-    /// `0x674f9b`).
     fn select(&mut self, item: (usize, usize)) {
         self.selected = Some(item);
         let (entry, voice) = item;
@@ -256,8 +218,6 @@ impl BacklogScreen {
         }
     }
 
-    /// Up and Down, and on the pad L and R as the PC's Page Up and Page Down keys did (backlog-14, f352 and f358): the entry
-    /// before or after the selected one.
     fn step(&mut self, down: bool) {
         let Some((entry, voice)) = self.selected else {
             return;
@@ -280,7 +240,6 @@ impl BacklogScreen {
         self.select(item);
     }
 
-    /// The selected entry's pink bars, then the pointer's yellow ones, one a line, of the entries `shown`.
     fn marks(&self, shown: &[(usize, f32)]) -> Vec<Layer> {
         let mut marks = Vec::new();
         for (item, colour) in [(self.selected, SELECTED_MARK), (self.hover, HOVER_MARK)] {
@@ -301,7 +260,6 @@ impl BacklogScreen {
         marks
     }
 
-    /// Item `voice` of entry `entry`'s lines.
     fn item_lines(&self, entry: usize, voice: usize) -> &[[f32; 4]] {
         let Some(&BacklogItem {
             lines: [first, last],
@@ -313,13 +271,11 @@ impl BacklogScreen {
         self.lines[entry].get(first..=last).unwrap_or_default()
     }
 
-    /// The replay of item `item`'s voice, none for an item without one.
     fn replay(&self, (entry, item): (usize, usize)) -> Option<Command> {
         let voice = self.items[entry].get(item)?.voice?;
         Some(Command::Replay(entry, voice))
     }
 
-    /// The item whose lines hold page point `x`, `y`, or the box between two of its lines (`0x673d20`).
     fn hit(&self, x: f32, y: f32) -> Option<(usize, usize)> {
         self.in_view().into_iter().find_map(|(index, top)| {
             (0..self.items[index].len()).find_map(|voice| {
@@ -351,8 +307,6 @@ impl BacklogScreen {
         on_a_line || between
     }
 
-    /// Every place a tap takes, in display px: the close button, the bar's track and each item in view by its first
-    /// line, `item<voice>` by its place in its entry.
     #[must_use]
     pub fn tap_targets(&self) -> Vec<(String, [f32; 4])> {
         let display = |[left, top, right, bottom]: [f32; 4]| {
@@ -381,7 +335,6 @@ impl BacklogScreen {
         targets
     }
 
-    /// Takes one input in display px: the sound it plays and what it asks of the caller.
     pub fn input(&mut self, time: Micros, input: Input) -> (Option<SystemSe>, Option<Command>) {
         match input {
             Input::Back | Input::PagePrev | Input::ScrollUp => self.step(false),
@@ -426,16 +379,12 @@ impl BacklogScreen {
         (None, None)
     }
 
-    /// Whether page point `x`, `y` stands on the knob, kept with since when: true on the pointer's arrival, the
-    /// `mouseover` the PC plays there (run4 f3115), a track click that brings the knob under it too.
     fn knob_hover(&mut self, time: Micros, x: f32, y: f32) -> bool {
         let on = (BAR_X[0]..=BAR_X[1]).contains(&x) && (y - self.knob()).abs() <= KNOB_HALF;
         self.knob_over
             .update(time, on.then_some(()), self.drag.is_some())
     }
 
-    /// A down on the bar: on the knob a drag starts, on the track the value pages toward the pointer
-    /// ("How the PC's slider takes the mouse").
     fn press(&mut self, [x, y]: [f32; 2]) {
         if !(BAR_X[0]..=BAR_X[1]).contains(&x) || !(VIEW[0]..=VIEW[1]).contains(&y) {
             return;
@@ -448,7 +397,6 @@ impl BacklogScreen {
         self.page(y > knob);
     }
 
-    /// The scroll under a drag now at page y `y`, from the press at `from` on scroll `scroll`.
     fn drag_to(&mut self, y: f32, from: f32, scroll: f32) {
         let last = self.last();
         if last <= 0.0 {
@@ -460,20 +408,17 @@ impl BacklogScreen {
 }
 
 impl BacklogScreen {
-    /// Whether every picture is in: the screen drew whole once.
     #[must_use]
     pub const fn ready(&self) -> bool {
         !self.drawn.is_empty()
     }
 
-    /// The layers last drawn: [`crate::Engine::textures`] keeps their pictures resident.
     #[must_use]
     pub fn drawn(&self) -> &[Layer] {
         &self.drawn
     }
 
-    /// Readies the screen before it opens, one part a call: its SVG read and parsed into `dialog`, then its frame
-    /// asked for. Failures wait for [`BacklogScreen::draw`], which reports them.
+    /// One part a call, to spread the load over frames.
     pub fn prepare(dialog: &mut Option<Dialog>, pictures: &mut impl Pictures) {
         if dialog.is_none() {
             *dialog = Dialog::load(pictures, SVG).ok().flatten();
@@ -482,16 +427,13 @@ impl BacklogScreen {
         let _ = pictures.screen_picture(FRAME);
     }
 
-    /// Opens with the `dialog` [`BacklogScreen::prepare`] read.
     #[must_use]
     pub fn with_dialog(mut self, dialog: Option<Dialog>) -> Self {
         self.dialog = dialog;
         self
     }
 
-    /// The screen at `time`, in the PC's order (screens-15, f2505): black under all, Config's frame, the SVG's black
-    /// sheet, panel, track, caption and close, the entries in view, then the knob; whole, as the open's and the close's
-    /// crossfades are the engine's sweep. Nothing shows until every picture is in. Failures join `missing` once.
+    /// Nothing shows until every picture is in.
     pub fn draw(
         &mut self,
         frame: u64,
@@ -533,7 +475,6 @@ impl BacklogScreen {
                     Paint::Picture(href) => href,
                     Paint::Text { .. } => continue,
                 };
-                // The knob is the scrollbar's, drawn after the entries at the bar's value.
                 if href == KNOB_PICTURE {
                     continue;
                 }
@@ -599,7 +540,6 @@ impl BacklogScreen {
     }
 }
 
-/// A placed picture at rest with no button: Config's frame and the knob.
 const fn plain() -> scene::screen::Placed<'static> {
     scene::screen::Placed {
         paint: Paint::Fill([0; 4]),
@@ -610,12 +550,10 @@ const fn plain() -> scene::screen::Placed<'static> {
     }
 }
 
-/// Black over page rect `rect`.
 const fn fill(rect: [f32; 4], opacity: Tween) -> Layer {
     paint(rect, [0, 0, 0, 255], opacity)
 }
 
-/// `colour` over page rect `rect`.
 const fn paint(rect: [f32; 4], colour: [u8; 4], opacity: Tween) -> Layer {
     Layer {
         content: Content::Fill { colour, rect },
@@ -629,7 +567,6 @@ const fn paint(rect: [f32; 4], colour: [u8; 4], opacity: Tween) -> Layer {
     }
 }
 
-/// Display point `x`, `y` on the page: [`crate::dialog::to_display`] undone.
 fn from_display(x: f32, y: f32) -> [f32; 2] {
     [x / SCALE, (y - TOP) / SCALE]
 }
@@ -646,7 +583,6 @@ mod tests {
         BacklogItem { lines, voice }
     }
 
-    /// A screen on entries `heights` tall in SVG px, each with the lines its height holds, full width.
     fn open(heights: &[f32]) -> BacklogScreen {
         let lines: Vec<Vec<[f32; 4]>> = heights
             .iter()
@@ -667,7 +603,6 @@ mod tests {
         BacklogScreen::new(heights, &lines, &items, Opening::First)
     }
 
-    /// Twelve entries of the heights backlog-1's run drew at its top and at its end (`cut.txt`).
     fn twelve() -> BacklogScreen {
         open(&[
             64.0, 64.0, 138.0, 64.0, 64.0, 64.0, 64.0, 101.0, 101.0, 64.0, 175.0, 76.0,
@@ -699,14 +634,11 @@ mod tests {
     fn the_entries_drawn_start_at_the_first_that_ends_inside_the_view() {
         let screen = open(&[64.0; 12]);
         let shown = screen.in_view();
-        // 12 entries of 51.2 page px, the last ending on the view's bottom: entry 2 ends 2.4 px above the top.
         assert_eq!(shown.len(), 9);
         assert_eq!(shown[0].0, 3);
         assert!((shown[0].1 - 76.0).abs() < 0.01);
     }
 
-    /// backlog-1's run, `r_1_1_e`'s 12 entries in SVG px, from the entry tops of the PC's frames 3189 and 3219
-    /// (research/screens.md, "The backlog's scroll").
     const PC_HEIGHTS: [f32; 12] = [
         64.0, 64.0, 138.0, 64.0, 64.0, 64.0, 64.0, 101.0, 101.0, 64.0, 175.0, 76.0,
     ];
@@ -722,8 +654,6 @@ mod tests {
     #[test]
     fn the_entries_drawn_are_the_pcs_at_the_open_and_at_the_top() {
         let mut screen = open(&PC_HEIGHTS);
-        // f3190: six entries, the first 6.4 px above the view; the one above it, built by the PC's first insert
-        // (`0x673700`), draws nothing.
         assert_eq!(
             tops(&screen),
             [
@@ -736,7 +666,6 @@ mod tests {
             ]
         );
         screen.set(0.0);
-        // f3220: eight entries, the last running 20 px past the view's bottom, unclipped.
         assert_eq!(
             tops(&screen),
             [
@@ -754,7 +683,7 @@ mod tests {
 
     #[test]
     fn an_entry_ending_on_the_views_top_is_not_drawn() {
-        // The PC's `0x673270` keeps an entry above while its bottom is strictly below the view's top.
+        // An entry that ends on the view's top is out, as on the PC.
         let screen = open(&[100.0, 573.0]);
         assert_eq!(tops(&screen), [(1, VIEW[0])]);
     }
@@ -763,7 +692,6 @@ mod tests {
     fn the_knob_cuts_its_travel_to_whole_svg_px_as_the_pcs_reopen() {
         let mut screen = twelve();
         screen.set(464.0 * SVG_SCALE);
-        // The PC's knob top at 631 against 634 at the end: 547 x 464 / 466 = 544.65 cut to 544.
         assert!((screen.knob() - 544.0f32.mul_add(SVG_SCALE, KNOB[0])).abs() < 0.01);
         screen.set(screen.last());
         assert!((screen.knob() - KNOB[1]).abs() < 0.01);
@@ -818,7 +746,6 @@ mod tests {
         for _ in 0..6 {
             screen.input(0, Input::PageNext);
         }
-        // The last line's bottom, 37 + 25 SVG px into the last entry, less the view.
         let bottom = 11.0f32.mul_add(125.0, 62.0) * SVG_SCALE;
         assert_eq!(
             (screen.selected(), screen.offset()),
@@ -831,7 +758,6 @@ mod tests {
         );
         let knob = screen.knob();
         screen.input(0, press([932.8, knob]));
-        // Past the bar's top: the knob's whole-px cut leaves it short of the end's place.
         let [x, y] = to_display([932.8, KNOB[0] - 10.0]);
         screen.input(0, Input::Hover { x, y });
         assert!(screen.offset().abs() < 0.01);
@@ -848,8 +774,6 @@ mod tests {
         assert_eq!(screen.input(0, tap([600.0, 50.0])), (None, None));
     }
 
-    /// backlog-14: the pointer over an entry's line, or between two of its lines, marks it; a click selects it and
-    /// replays it; beside the text nothing.
     #[test]
     fn the_pointer_marks_an_entry_and_a_click_selects_and_replays_it() {
         let mut screen = twelve();
@@ -878,8 +802,6 @@ mod tests {
         assert_eq!(screen.selected(), Some((10, 0)));
     }
 
-    /// leftovers-11: the random presses reach every voice through the targets: a tap at each item's centre replays its
-    /// voice, the close's closes.
     #[test]
     fn a_tap_at_each_target_reaches_its_voice() {
         let line = |top: f32| [275.0, top, 1129.0, top + 25.0];
@@ -914,8 +836,6 @@ mod tests {
         );
     }
 
-    /// leftovers-3: an entry with two voices (message 6584 on the PC) is two items: each marks, selects and replays
-    /// alone, the open selects the last one, and the pad steps through both.
     #[test]
     fn an_entry_with_two_voices_is_an_item_a_voice() {
         let line = |top: f32| [275.0, top, 1129.0, top + 25.0];
@@ -966,8 +886,6 @@ mod tests {
         );
     }
 
-    /// reader-2: an item is one of the PC's ranges, and one with no voice sounding at its start selects on a tap and
-    /// replays nothing.
     #[test]
     fn an_item_without_a_voice_selects_and_replays_nothing() {
         let line = |top: f32| [275.0, top, 1129.0, top + 25.0];
@@ -989,8 +907,6 @@ mod tests {
         );
     }
 
-    /// run4 f3115: the pointer arriving on the knob plays `mouseover` and starts its glow, which goes when the pointer
-    /// leaves; a track click that brings the knob under the pointer does the same.
     #[test]
     fn the_pointer_on_the_knob_sounds_and_glows_until_it_leaves() {
         let mut screen = twelve();

@@ -1,7 +1,4 @@
-//! The Save and Load screen, `file/file.svg`: one screen for both modes.
-//!
-//! Six slots a page, eight pages, and what a pick on a slot asks of its caller (research/screens.md, "The Save
-//! screen, drawn" and "A load from the menu").
+//! The Save and Load screen, six slots a page.
 
 use gfx::{Blend, TextureId};
 use saves::slot::{Kind, SLOTS, Slot, State, THUMB_HEIGHT, THUMB_WIDTH};
@@ -15,45 +12,31 @@ use crate::{Input, Pictures, SystemSe, Upload};
 
 pub const SVG: &str = "screen/file/file.svg";
 pub const PER_PAGE: u32 = 6;
-/// The Save screen's pages: the story slots only.
 pub const PAGES: u32 = SLOTS / PER_PAGE;
-/// The Load screen's pages: the story slots, then the quick and the auto slots, a page each, as the PC's list of 60
-/// (files-8: `itemMax: 60`, quick base 48, auto base 54).
+/// The story slots, then a page of quick slots and a page of auto slots.
 pub const LOAD_PAGES: u32 = PAGES + 2;
 pub const QUICK_PAGE: u32 = PAGES;
 pub const AUTO_PAGE: u32 = PAGES + 1;
-/// The screen's open and close: one mask effect over the whole screen, 0.5 s, linear in time (screens-9, frames
-/// 3025-3033), through the title's masks, `center1` in and `center2` out.
 pub const MASK_MS: u32 = 500;
 pub const OPEN_MASK: &str = "center1";
 pub const CLOSE_MASK: &str = "center2";
-/// A load's black over everything, linear from the click's frame (screens-11, frames 2074-2082).
 pub const LOAD_BLACK: Micros = 500_000;
-/// The focus cursor's pulse: 0.5 to 1 and back, each half a 1,000 ms sine in-out (screens-9, frames 2133 and 2140).
 const PULSE_HALF: Micros = 1_000_000;
-/// The hover cursor's `expo` in, 300 ms (screens-9, `tween_ease` 57409).
 const HOVER: Micros = 300_000;
-/// The cursor's ease to 1 under a box: `0x63f860` over 1,000 ms (leftovers-18 i2, tween 0x1d52068).
 const AWAY: Micros = 1_000_000;
-/// A page turn's slide: the new page enters from a whole screen's width beside, `expo` out over 500 ms (files-15 run 1,
-/// next arrow: 64 and 6 px of 1280 at 215 and 376 ms).
 const SLIDE: Micros = 500_000;
 const SLIDE_FROM: f32 = 1024.0;
-/// The slot grid's step, 2 columns by 3 rows, in the page's units: 522 x 164 of the file's px under its `scale(0.8)`
-/// (screens-9, frame 2132's slot origins). `FILELIST` computes it in code the exe read has not reached, and the file
-/// holds no step: its `save_1`-`save_4` pictures sit 520 px apart, so the PC's draw list sets it.
+/// In the page's units. The SVG's own pictures sit 520 px apart, but the PC draws the slots 522 apart.
 const SLOT_STEP: [f32; 2] = [522.0 * 0.8, 164.0 * 0.8];
-/// The template's hit box, the first slot's place: `cursor` and `hit` share it.
+/// The template's hit box, which is the first slot's place.
 const HIT: &str = "hit";
 const CURSOR: &str = "./cursor.png";
 const FRAME: &str = "./frame.png";
-/// A slot's number and date sizes, the PC's glyph sizes in our label units: at them every inked glyph box lands 0 px
-/// from the PC's (files-7 run 1's `slot-glyphs.txt`; files-9).
+/// In our label units, sized so the glyph boxes match the PC's.
 const NUM_SIZE: u32 = 27;
 const DATE_SIZE: u32 = 18;
-/// A slot's comment, alone in its box, its pen at the box's top-left: no scene name beside it (saves-4).
 const COMMENT_SIZE: u32 = 20;
-/// The text a slot this build cannot load shows in its comment box: ours, the PC has no such state.
+/// Ours: the PC has no such state.
 const UNREADABLE: &str = "Unreadable";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,40 +45,30 @@ pub enum Mode {
     Load,
 }
 
-/// What a pick asks of the screen's caller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
-    /// An empty slot in Save mode: save at once, with no comment (the comment box needs a keyboard).
+    /// An empty slot in Save mode.
     Save(Slot),
-    /// A slot holding a file in Save mode: ask before saving over it. How the PC asks is unread: `mb_yesno` is
-    /// assumed (`exe+0x3181d8`).
     AskOverwrite(Slot),
-    /// A filled slot in Load mode: the 500 ms black, then the load.
     Load(Slot),
-    /// A slot in Load mode whose file this build cannot load: a box says so.
+    /// This build cannot load the slot's file.
     TellUnreadable(Slot),
-    /// Back, Escape or Circle: the screen closes.
     Back,
 }
 
-/// A place on the screen the focus and the pointer reach.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
-    /// A slot of the page on show, 0 to 5.
+    /// Of the page on show, 0 to 5.
     Slot(u32),
     Prev,
     Next,
-    /// A page's button: its dot, or the quick or the auto page's tab.
     Page(u32),
-    /// The Save or the Load tab at the top: `save_chk`, `load_chk`.
     Tab(Mode),
     Back,
 }
 
-/// The pictures [`FileScreen::prepare`] asks for a frame: Save's 19 are asked for within 4 of the menu's 10 fading frames.
 const READIED_A_FRAME: usize = 5;
 
-/// A slot's thumbnail as its texture is made.
 struct Thumbnail {
     index: u32,
     upload: Upload,
@@ -105,50 +78,40 @@ struct Thumbnail {
 
 pub struct FileScreen {
     pub mode: Mode,
-    /// Whether the Save tab takes a click: not over the title, which has no story to save.
+    /// False over the title, which has no story to save.
     pub can_save: bool,
-    /// The page on show, 0 to 7.
     pub page: u32,
-    /// The page's six slots as the store holds them.
     pub slots: Vec<State>,
-    /// `slots` were not read since the screen opened or a save changed them: no slot is picked until they are.
+    /// `slots` are out of date, so no slot can be picked until they are read again.
     pub stale: bool,
-    /// Which of `slots` show black for their thumbnail: with the 18+ scenes off, a save made where they play.
+    /// Slots that show black for their thumbnail: with the 18+ scenes off, a save made where they play.
     pub covered: Vec<bool>,
-    /// The newest save, which wears the `new` badge.
     pub newest: Option<Slot>,
-    /// The focused slot and the target under the pointer, each from the time it entered its state: the pulse and
-    /// the hover run from there.
     buttons: Buttons<Target>,
-    /// The focused slot and when it took the focus: the pulse runs from there, the pointer's entering it aside.
+    /// When the slot took the focus. The pointer entering it does not restart the pulse.
     focused: (u32, Micros),
-    /// When a box over the screen took the focus off the slots, and the cursor's alpha then: it eases to 1 from
-    /// there and holds (leftovers-19).
+    /// When a box over the screen took the focus, and the cursor's alpha then.
     away: Option<(Micros, f32)>,
     dialog: Option<Dialog>,
-    /// The page's thumbnails by slot index; freed when the page changes or the screen closes.
     thumbnails: Vec<Thumbnail>,
-    /// The thumbnails of the page before, drawn until those of the page on show are made.
+    /// The previous page's thumbnails, drawn until the new ones are made.
     leaving: Vec<Upload>,
-    /// What failed to load, reported once each.
     reported: Vec<String>,
     /// The layers last drawn, so their pictures stay resident while the screen is open.
     drawn: Vec<Layer>,
-    /// The pictures the last draw found, by href: [`FileScreen::layers_at`] builds a time inside the frame from them.
+    /// The pictures the last draw found, by href.
     resident: Vec<(String, Layer)>,
-    /// How many of its pictures [`FileScreen::prepare`] has asked for.
     readied: usize,
     pub opened: Micros,
-    /// The pick and when it was made: the close or the load's black runs from there.
+    /// The close or the load's black runs from the pick's time.
     pub picked: Option<(Command, Micros)>,
-    /// The side the next shown page enters from, -1 the left or 1 the right, set by a page turn's input.
+    /// The side the next shown page enters from: -1 the left, 1 the right.
     turn: Option<f32>,
-    /// The shown page's slide: its start and side.
+    /// The slide's start and side.
     slide: Option<(Micros, f32)>,
 }
 
 impl FileScreen {
-    /// Every place a tap takes: an id and its hit box in display pixels.
     #[must_use]
     pub fn tap_targets(&self) -> Vec<(String, [f32; 4])> {
         let slots =
@@ -201,10 +164,6 @@ impl FileScreen {
             .chain((0..LOAD_PAGES).map(Target::Page))
     }
 
-    /// Reads [`SVG`]; true once it is read, false while it is still loading.
-    ///
-    /// # Errors
-    /// The file failed to load, to parse, or holds no `hit` rect.
     pub fn load(&mut self, pictures: &mut impl Pictures) -> Result<bool, String> {
         if self.dialog.is_some() {
             return Ok(true);
@@ -219,8 +178,7 @@ impl FileScreen {
         Ok(true)
     }
 
-    /// Readies the screen before it opens, one part a call: its SVG read and parsed, then [`READIED_A_FRAME`] more of
-    /// its pictures asked for, so that they do not all arrive, and become textures, on one frame. Failures wait for [`FileScreen::draw`], which reports them.
+    /// A few pictures a call, so that they do not all become textures on one frame.
     pub fn prepare(&mut self, time: Micros, pictures: &mut impl Pictures) {
         if self.dialog.is_none() {
             let _ = self.load(pictures);
@@ -230,7 +188,6 @@ impl FileScreen {
         self.poll(time, self.readied, pictures, &mut Vec::new());
     }
 
-    /// Finds the first `count` pictures a draw at `time` shows, asking only for those not yet found.
     fn poll(
         &mut self,
         time: Micros,
@@ -256,14 +213,12 @@ impl FileScreen {
             .collect();
     }
 
-    /// Opens a screen [`FileScreen::prepare`] readied at `time`: its focus, pulse and open run from there.
     pub fn open_at(&mut self, time: Micros) {
         self.opened = time;
         self.buttons = Buttons::new(Self::targets(), Some(Target::Slot(0)), time);
         self.focused = (0, time);
     }
 
-    /// The focused slot of the page.
     #[must_use]
     pub const fn focus(&self) -> u32 {
         match self.buttons.focus() {
@@ -272,7 +227,6 @@ impl FileScreen {
         }
     }
 
-    /// The pages `mode` turns through.
     #[must_use]
     pub const fn pages(mode: Mode) -> u32 {
         match mode {
@@ -281,7 +235,7 @@ impl FileScreen {
         }
     }
 
-    /// The kind and the slot numbers of page `page`, numbers from 1 within the kind.
+    /// Numbers count from 1 within the kind.
     #[must_use]
     pub const fn page_slots(page: u32) -> (Kind, std::ops::Range<u32>) {
         match page {
@@ -291,7 +245,6 @@ impl FileScreen {
         }
     }
 
-    /// Slot `index` of the page on show.
     #[must_use]
     pub const fn slot(&self, index: u32) -> Slot {
         let (kind, numbers) = Self::page_slots(self.page);
@@ -301,7 +254,6 @@ impl FileScreen {
         }
     }
 
-    /// Slot `index`'s offset from the template's place, in the page's units.
     #[must_use]
     pub fn slot_offset(index: u32) -> [f32; 2] {
         let column = f32::from(u8::try_from(index % 2).unwrap_or(0));
@@ -309,7 +261,7 @@ impl FileScreen {
         [column * SLOT_STEP[0], row * SLOT_STEP[1]]
     }
 
-    /// Slot `index` of the page's hit box in display pixels; none before the file is read.
+    /// In display pixels, `None` before the file is read.
     #[must_use]
     pub fn slot_box(&self, index: u32) -> Option<[f32; 4]> {
         let [left, top, right, bottom] = self.dialog.as_ref()?.rect(HIT)?;
@@ -319,7 +271,6 @@ impl FileScreen {
         Some([left, top, right, bottom])
     }
 
-    /// The target under display point `x`, `y`: a slot by the template, the rest by the file's buttons.
     fn target_at(&self, x: f32, y: f32) -> Option<Target> {
         let slot = (0..PER_PAGE).find(|index| {
             self.slot_box(*index)
@@ -344,9 +295,8 @@ impl FileScreen {
             })
     }
 
-    /// Shows page `page` with `slots`, as the store read them, the focus on its first slot. A thumbnail stays
-    /// uploaded while its slot holds the same save on the same page; the others are freed. Until the new ones are made
-    /// the screen keeps what it shows.
+    /// A thumbnail stays uploaded while its slot holds the same save on the same page. The old page shows until the
+    /// new thumbnails are made.
     pub fn show(
         &mut self,
         time: Micros,
@@ -377,7 +327,6 @@ impl FileScreen {
         self.refocus(time);
     }
 
-    /// Restarts the pulse at `time` when the focus moved to another slot.
     const fn refocus(&mut self, time: Micros) {
         let focus = self.focus();
         if self.focused.0 != focus {
@@ -385,14 +334,13 @@ impl FileScreen {
         }
     }
 
-    /// Takes one input at `time`; returns the sound it plays and the page the caller must read before the next
-    /// frame. A pick lands in [`Self::picked`]. Pointer input before the file is read finds nothing.
+    /// Returns the page the caller must read before the next frame.
     pub fn input(&mut self, time: Micros, input: Input) -> (Option<SystemSe>, Option<u32>) {
         if self.picked.is_some() {
             return (None, None);
         }
         let picked = match input {
-            // The PC plays nothing when the pointer enters a slot (screens-9, 57358.7).
+            // The PC plays nothing when the pointer enters a slot.
             Input::Hover { x, y } => {
                 self.buttons.hover(time, self.target_at(x, y));
                 return (None, None);
@@ -415,7 +363,6 @@ impl FileScreen {
             }
             Input::PagePrev => Target::Prev,
             Input::PageNext => Target::Next,
-            // A right click closes the PC's screen, with no sound (screens-8 run 4, 75460.7).
             Input::Cancel | Input::Menu => Target::Back,
             Input::Confirm => Target::Slot(self.focus()),
             Input::Tap { x, y } => match self.target_at(x, y) {
@@ -425,17 +372,12 @@ impl FileScreen {
         };
         let pages = Self::pages(self.mode);
         let command = match picked {
-            // The PC's prev arrow does nothing on page 1: its hover shows, its click turns no page (files-15 run 1,
-            // Load, 44458 and 46983 ms; files-16). Save's is unread: taken as Load's.
+            // The PC's arrows do not wrap.
             Target::Prev if self.page == 0 => return (None, None),
-            // Next slides the new page in from the right (files-15 run 1). Prev from the left assumed, as a dot's
-            // toward a lower page.
             Target::Prev => {
                 self.turn = Some(-1.0);
                 return (None, Some(self.page - 1));
             }
-            // The PC's next arrow does nothing on Load's auto page, the last (files-12, run 1 of files-11). Save's last
-            // is unread: taken as Load's.
             Target::Next if self.page + 1 == pages => return (None, None),
             Target::Next => {
                 self.turn = Some(1.0);
@@ -446,10 +388,7 @@ impl FileScreen {
                     (page != self.page).then_some(if page > self.page { 1.0 } else { -1.0 });
                 return (None, Some(page));
             }
-            // The other mode's tab shows that mode on the next frame, without a slide, a sound, a mask or a new dialog,
-            // on the page shown (files-15 run 1, 51982 ms: Load's page 2 to Save's), or on page 1 from a page the mode
-            // lacks (files-12 run 2, 35315 ms: Load's quick page). Over the title the PC's Save tab takes no click,
-            // with Save's slot 1 filled too: no log, no sound, and the next slot click loads (leftovers-30 r4 run b).
+            // Over the title the PC's Save tab takes no click.
             Target::Tab(mode) if mode == self.mode || (mode == Mode::Save && !self.can_save) => {
                 return (None, None);
             }
@@ -488,9 +427,6 @@ impl FileScreen {
         (None, None)
     }
 
-    /// The focus cursor's alpha at `time`: `0.75 - 0.25 cos(pi t / 1 s)` from the focus's start; the pointer entering
-    /// the focused slot runs the hover over it and leaves the pulse running (screens-9, frames 2713-2721). Under a
-    /// box it eases from where it stood to 1 and holds.
     #[must_use]
     pub fn pulse(&self, time: Micros) -> f32 {
         let Some((left, from)) = self.away else {
@@ -517,19 +453,14 @@ impl FileScreen {
         0.25f32.mul_add(-(std::f32::consts::PI * phase).cos(), 0.75)
     }
 
-    /// A box over the screen takes the focus off the slots at `time`, as the overwrite box's `setFocus 3 SVGButton`
-    /// or the comment box's `setFocus 6 SVGUITEXTEDIT`: the PC builds a 1,000 ms `0x63f860` tween on the pulse's
-    /// target from its alpha then, so the cursor eases to 1 from a falling half as from a rising one (leftovers-18 i2,
-    /// tween 0x1d52068 at 57705.6 ms; leftovers-19).
+    /// The cursor eases to 1 and holds while a box is open, as on the PC.
     pub fn leave(&mut self, time: Micros) {
         if self.away.is_none() {
             self.away = Some((time, self.pulsing(time)));
         }
     }
 
-    /// The focus comes back to the slots at `time` (`setFocus 0 FILELIST`): the pulse's falling half starts there,
-    /// as the PC's falls from 1 at once after the comment box (w6 frames 3109-3119) and builds a 1,000 ms `0x63f190`
-    /// tween (leftovers-18 i2, 60433.7 ms).
+    /// The pulse restarts on its falling half, as on the PC.
     pub const fn come_back(&mut self, time: Micros) {
         if self.away.take().is_none() {
             return;
@@ -537,7 +468,6 @@ impl FileScreen {
         self.focused.1 = time.saturating_sub(PULSE_HALF);
     }
 
-    /// The hover cursor's alpha on `target` at `time`: `expo` in over 300 ms from entering it.
     #[must_use]
     pub fn hover(&self, target: Target, time: Micros) -> f32 {
         if self.buttons.over() != Some(target) {
@@ -555,7 +485,6 @@ impl FileScreen {
         .min(1.0)
     }
 
-    /// The shown page's x offset at `time` in the page's units: its slide toward 0, 0 when none runs.
     #[must_use]
     pub fn slide(&self, time: Micros) -> f32 {
         self.slide.map_or(0.0, |(start, side)| {
@@ -570,7 +499,6 @@ impl FileScreen {
         })
     }
 
-    /// The black over everything after a load's pick at `time`: 0 to 1 linear over 500 ms.
     #[must_use]
     pub fn load_black(&self, time: Micros) -> f32 {
         match self.picked {
@@ -579,8 +507,7 @@ impl FileScreen {
         }
     }
 
-    /// Whether the screen has done its part by `time`: the load's black whole. Back, a save and an overwrite's
-    /// question hand back at once: the caller's mask closes the screen.
+    /// Every pick but a load is done at once: the caller's mask closes the screen.
     #[must_use]
     pub const fn done(&self, time: Micros) -> bool {
         match self.picked {
@@ -592,7 +519,6 @@ impl FileScreen {
 }
 
 impl FileScreen {
-    /// Frees the page's thumbnails: at a page turn, and by the caller when the screen closes.
     pub fn free(&mut self, pictures: &mut impl Pictures) {
         let shown = self.thumbnails.drain(..).map(|thumbnail| thumbnail.upload);
         for upload in shown.chain(self.leaving.drain(..)) {
@@ -600,7 +526,6 @@ impl FileScreen {
         }
     }
 
-    /// Button `id`'s state: the mode's tab and the page on show hold `on`, the arrows and back light by the pointer.
     fn state(&self, id: &str, time: Micros) -> (&'static str, f32) {
         let tab = match self.mode {
             Mode::Save => "save_chk",
@@ -624,8 +549,6 @@ impl FileScreen {
         (name, seconds)
     }
 
-    /// Loads what `time` shows and returns its layers, the story drawing nothing under them. Failures join `missing`
-    /// once.
     pub fn draw(
         &mut self,
         frame: u64,
@@ -649,7 +572,6 @@ impl FileScreen {
         );
         self.poll(time, usize::MAX, pictures, &mut failed);
         let layers = if self.awaits_thumbnails() {
-            // The page slides in from the frame that first shows it.
             self.slide = self.slide.map(|(_, side)| (time, side));
             self.drawn.clone()
         } else {
@@ -665,8 +587,7 @@ impl FileScreen {
         layers
     }
 
-    /// The screen as it shows at `time`, a time inside the last drawn frame, from the pictures that frame found: the
-    /// slide and the cursors move to the time (the PC samples its tweens at its own frame times).
+    /// `time` is inside the last drawn frame. The PC samples its tweens at its own frame times.
     #[must_use]
     pub fn layers_at(&self, time: Micros) -> Vec<Layer> {
         if self.drawn.is_empty() || self.awaits_thumbnails() {
@@ -693,8 +614,6 @@ impl FileScreen {
         layers
     }
 
-    /// The pictures a draw at `time` asks for: the dialog's placed pictures Save shows, the header, the slot base, the
-    /// `new` badge when the page holds the newest save, and the cursor.
     fn hrefs(&self, time: Micros) -> Vec<String> {
         let Some(dialog) = &self.dialog else {
             return Vec::new();
@@ -744,13 +663,12 @@ impl FileScreen {
             .map(|(_, found)| found.clone())
     }
 
-    /// The layers last drawn: [`crate::Engine::textures`] keeps their pictures resident.
     #[must_use]
     pub fn drawn(&self) -> &[Layer] {
         &self.drawn
     }
 
-    /// The pictures the screen has found and asks for no more, drawn or not: they must stay resident.
+    /// The pictures asked for no more, drawn or not: they must stay resident.
     pub fn held(&self) -> impl Iterator<Item = &Layer> {
         self.resident.iter().map(|(_, layer)| layer)
     }
@@ -765,7 +683,6 @@ impl FileScreen {
             .any(|thumbnail| thumbnail.made.is_none())
     }
 
-    /// Takes the thumbnails made since, and frees the page before's once all are in.
     fn poll_thumbnails(&mut self, pictures: &mut impl Pictures) {
         for thumbnail in &mut self.thumbnails {
             if thumbnail.made.is_none() {
@@ -800,23 +717,19 @@ impl FileScreen {
         }
     }
 
-    /// The page under the cursors and the buttons over them, in the PC's order (screens-9, frame 2140): the base, the
-    /// frame, the header and the slots, then the cursors, then the arrows, tabs, page row and back.
+    /// The page, then what draws over the cursors.
     fn layers(&self, dialog: &Dialog, time: Micros) -> (Vec<Layer>, Vec<Layer>) {
         let placed = dialog.resolve(|id| self.state(id, time));
         let template = |id: &str| dialog.rect(id).unwrap_or_default();
         let slot_picture = self.slot_picture();
         let picture = |href: &str| self.found(href);
-        // The PC's base: a picture-less sprite over the whole page, opaque under everything (screens-9, frame
-        // 2140); its colour is unread, black assumed.
         let mut layers = vec![fill(DISPLAY, [0, 0, 0, 255], 1.0)];
         let mut buttons = Vec::new();
         for each in &placed {
             let Paint::Picture(href) = each.paint else {
                 continue;
             };
-            // Save draws neither the quick nor the auto page's tab (screens-9, frame 2140). Load loads both at its
-            // open and the lit one's `_c` picture on turning to its page (files-11 run 1, frames 2331, 2444, 2606).
+            // The PC's Save screen draws neither tab.
             let tab = href.contains("page_quick") || href.contains("page_auto");
             if href == CURSOR || (tab && self.mode == Mode::Save) {
                 continue;
@@ -885,9 +798,7 @@ impl FileScreen {
         (layers, buttons)
     }
 
-    /// The focus cursor at its pulse and the hover cursor at its ease, screen-blended over the slots; none while a
-    /// page turn's slide runs, as the PC draws none from the frame after next's click to the slide's end, its pulse
-    /// going on unseen (files-24 run 2, `cursor-curve.txt`).
+    /// No cursor shows while a page slides. Its pulse goes on unseen.
     fn cursors(&self, dialog: &Dialog, time: Micros) -> Vec<Layer> {
         if self.slide.is_some_and(|(start, _)| time < start + SLIDE) {
             return Vec::new();
@@ -915,14 +826,12 @@ impl FileScreen {
         .collect()
     }
 
-    /// The page's slot texts at `time`, in display pixels: each slot's number, unpadded as the PC's `No.1` (files-7
-    /// run 1, frame 2736: 4 glyphs), and a filled slot's date or an unreadable slot's mark.
     #[must_use]
     pub fn texts(&self, time: Micros) -> Vec<Label> {
         let Some(dialog) = &self.dialog else {
             return Vec::new();
         };
-        // A shift, not another box: the glyphs are laid out once a page, not once a frame of its slide.
+        // A shift keeps the text's box, so its glyphs are laid out once a page and not on every frame of the slide.
         let slide = self.slide(time);
         let label = |id: &str, index: u32, text: String, size: u32| {
             let [left, top, right, bottom] = dialog.rect(id)?;
@@ -969,8 +878,6 @@ impl FileScreen {
     }
 }
 
-/// A slot's number as its page shows it: the quick and the auto slots carry their kind's word before it, the exe's
-/// `Quick No.%s` and `Auto No.%s` (files-13; files-10's `quick-page-glyphs.txt`, files-11 run 1's auto page).
 fn number_text(slot: Slot) -> String {
     let number = slot.number;
     match slot.kind {
@@ -980,7 +887,6 @@ fn number_text(slot: Slot) -> String {
     }
 }
 
-/// The page a page button `id` turns to: `page_01_opt` to `page_08_opt`, then `page_quick_opt` and `page_auto_opt`.
 fn page_of(id: &str) -> Option<u32> {
     let name = id.strip_prefix("page_")?.strip_suffix("_opt")?;
     match name {
@@ -1014,7 +920,6 @@ const fn place([left, top, right, bottom]: [f32; 4], [dx, dy]: [f32; 2]) -> [f32
     [left + dx, top + dy, right + dx, bottom + dy]
 }
 
-/// A placed picture of no button at page rect `rect`, screen-blended when `add`.
 const fn plain(rect: [f32; 4], add: bool) -> Placed<'static> {
     Placed {
         paint: Paint::Fill([0; 4]),
@@ -1025,7 +930,6 @@ const fn plain(rect: [f32; 4], add: bool) -> Placed<'static> {
     }
 }
 
-/// A fill of `colour` over display rect `rect` at `alpha`.
 #[must_use]
 pub const fn fill(rect: [f32; 4], colour: [u8; 4], alpha: f32) -> Layer {
     Layer {
@@ -1040,7 +944,6 @@ pub const fn fill(rect: [f32; 4], colour: [u8; 4], alpha: f32) -> Layer {
     }
 }
 
-/// A slot's thumbnail over page rect `rect`.
 fn thumbnail(texture: TextureId, [left, top, right, bottom]: [f32; 4]) -> Layer {
     let shown = [u32::from(THUMB_WIDTH), u32::from(THUMB_HEIGHT)];
     Layer {
@@ -1066,8 +969,7 @@ fn thumbnail(texture: TextureId, [left, top, right, bottom]: [f32; 4]) -> Layer 
     }
 }
 
-/// `time`, seconds since the epoch in the player's local time, as the PC's slot draws it: month, day, year, hour and
-/// minute (files-7 run 1, frame 3076: 16 glyphs). The zero padding of a month, day or hour under 10 is unseen.
+/// `time` is in seconds since the epoch, in the player's local time.
 fn date(time: u64) -> String {
     let days = time / 86_400;
     let seconds = time % 86_400;
@@ -1105,7 +1007,6 @@ mod tests {
 
     use super::*;
 
-    /// `file.svg`'s template rects, its arrows and back, under its root scale.
     const FILE_SVG: &str = "<svg width='640px' height='360px'><g transform='scale(0.8)'>
         <g id='list_base'><image id='hit' x='124' y='172' width='508' height='148' xlink:href='./cursor.png'/></g>
         <defs><image id='save_0' x='124' y='496' width='512' height='156' xlink:href='./save_0.png'/>
@@ -1125,11 +1026,9 @@ mod tests {
         <ui:button id='save_chk' x='349' y='0' width='290' height='80'/>
         </g></svg>";
 
-    /// The file and a one-tile picture for every href; uploads count up and frees are kept.
     #[derive(Default)]
     struct Svg {
         uploads: u32,
-        /// Whether the uploads are still being made.
         making: bool,
         freed: Vec<Upload>,
     }
@@ -1167,7 +1066,6 @@ mod tests {
         }
     }
 
-    /// The display centre of the file's px box `x`, `y`, `width`, `height`.
     fn px_centre(x: f32, y: f32, width: f32, height: f32) -> (f32, f32) {
         to_display([(x + width / 2.0) * 0.8, (y + height / 2.0) * 0.8]).into()
     }
@@ -1245,7 +1143,6 @@ mod tests {
         assert!(file.done(3 + LOAD_BLACK));
     }
 
-    /// The file's `hit` rect placed on the PC's 522 x 164 px step (screens-9, frame 2132).
     #[test]
     fn the_slots_sit_on_the_pcs_grid() {
         let file = screen(Mode::Save);
@@ -1278,8 +1175,6 @@ mod tests {
         assert_eq!(FileScreen::page_slots(file.page), (Kind::Save, 43..49));
     }
 
-    /// Load turns through ten pages, the quick and the auto slots last (files-8: 60 slots, quick 48-53, auto 54-59);
-    /// Save through eight. The quick and auto tabs take a tap in Load only.
     #[test]
     fn load_has_the_quick_and_auto_pages_and_save_has_not() {
         let quick = px_centre(4.0, 673.0, 214.0, 47.0);
@@ -1338,7 +1233,6 @@ mod tests {
         assert_eq!(FileScreen::page_slots(QUICK_PAGE), (Kind::Quick, 1..7));
     }
 
-    /// Over the title the Save tab takes no click; over the story it turns Load to Save's page 1.
     #[test]
     fn the_save_tab_takes_no_click_over_the_title() {
         let tab = px_centre(349.0, 0.0, 290.0, 80.0);
@@ -1352,7 +1246,6 @@ mod tests {
         assert_eq!(story.mode, Mode::Save);
     }
 
-    /// The PC's cursor alphas at 172 and 439 ms into the pulse (screens-9, frames 2133 and 2140).
     #[test]
     fn the_focus_pulses_as_the_pcs() {
         let file = screen(Mode::Save);
@@ -1362,7 +1255,6 @@ mod tests {
         assert!((file.pulse(2_000_000) - 0.5).abs() < 1e-4);
     }
 
-    /// The PC's black at its frames' clock from the click (screens-11, frames 2075-2082), within 0.005.
     #[test]
     fn the_loads_black_is_linear_as_the_pcs() {
         let mut file = screen(Mode::Load);
@@ -1389,8 +1281,6 @@ mod tests {
         assert!(file.done(500_000));
     }
 
-    /// The opaque base first, one thumbnail for the filled slot, the focus cursor screen-blended on slot 1 at its
-    /// pulse.
     #[test]
     fn the_page_draws_over_an_opaque_base_with_its_thumbnail_and_cursor() {
         let mut pictures = Svg::default();
@@ -1427,8 +1317,6 @@ mod tests {
         assert_eq!(pictures.freed, [Upload(101)]);
     }
 
-    /// While a turned page's thumbnails are made the old page shows, its own thumbnails not freed under it, and the new
-    /// page slides in from the frame that first shows it.
     #[test]
     fn a_page_shows_once_its_thumbnails_are_made() {
         let mut pictures = Svg::default();
@@ -1453,7 +1341,6 @@ mod tests {
         assert_eq!(pictures.uploads, 2);
     }
 
-    /// A covered slot shows black in its thumbnail's place and uploads nothing; its slot's own bytes stay.
     #[test]
     fn a_covered_slot_shows_black_for_its_thumbnail() {
         let mut pictures = Svg::default();
@@ -1470,8 +1357,6 @@ mod tests {
         assert_eq!(file.slots, slots);
     }
 
-    /// Next hides the focus cursor through the page's 500 ms slide and shows it at the slide's end with its pulse gone
-    /// on, not restarted (files-24 run 2: none drawn 115 to 686 ms after the click, the 2 s cycle in phase after).
     #[test]
     fn the_cursor_hides_through_a_page_slide_and_its_pulse_goes_on() {
         let mut file = screen(Mode::Load);
@@ -1507,7 +1392,6 @@ mod tests {
         );
     }
 
-    /// Load draws its lit quick tab on the quick page (files-11 run 1, frame 2444); Save draws no tab.
     #[test]
     fn load_draws_the_lit_quick_tab_and_save_no_tab() {
         let drawn = |mode, page| {
@@ -1519,8 +1403,6 @@ mod tests {
         assert_eq!(drawn(Mode::Load, QUICK_PAGE), drawn(Mode::Save, 0) + 1);
     }
 
-    /// A turn slides the new page in from a screen's width beside, `expo` out over 500 ms, the PC's 64 and 6 px of
-    /// 1280 at 215 and 376 ms after next (files-15 run 1); a tab shows its page in place.
     #[test]
     fn a_page_turn_slides_the_new_page_in_and_a_tab_does_not() {
         let mut file = screen(Mode::Load);
@@ -1556,8 +1438,6 @@ mod tests {
         assert!(file.slide(1_300_000).abs() < f32::EPSILON);
     }
 
-    /// A click inside a slide is taken: the next page shows and its slide starts again from a whole width
-    /// (files-17 run 1: next at 46540 ms, next again at 46695, page 3's files read and a new pair of tweens).
     #[test]
     fn a_click_inside_a_slide_turns_again_from_a_whole_width() {
         let mut file = screen(Mode::Load);
@@ -1574,7 +1454,6 @@ mod tests {
         );
     }
 
-    /// Slot numbers on every slot, a date and the comment on the filled one, a mark on the unreadable one.
     #[test]
     fn the_slots_say_their_number_and_date() {
         let mut file = screen(Mode::Load);
@@ -1590,9 +1469,6 @@ mod tests {
         assert_eq!(date(1_766_403_000), "12/22/2025 11:30");
     }
 
-    /// Under a box the cursor eases from where it stood to 1 over 1,000 ms `expo` and holds, from a falling half as
-    /// from a rising one; back on the slots it falls from 1 at once, as the PC's (leftovers-18 i2: 136 when the
-    /// overwrite box opened, 212 at +112 ms, 255 held; leftovers-14 w6: 158 at 675 ms after the comment box).
     #[test]
     fn a_box_over_the_slots_eases_the_cursor_to_1_and_holds() {
         let pulse = |file: &FileScreen, time| (file.pulse(time) * 255.0).round();
@@ -1615,7 +1491,6 @@ mod tests {
         assert_eq!(pulse(&rising, 10_900_000), 255.0);
     }
 
-    /// The hover's expo in, with no sound: the PC plays none on entering a slot (screens-9, 57358.7).
     #[test]
     fn the_hover_eases_in_as_the_pcs_and_plays_nothing() {
         let mut file = screen(Mode::Save);
@@ -1635,7 +1510,6 @@ mod tests {
 mod glyph_boxes {
     use super::*;
 
-    /// Holds nothing: the labels' layout never draws.
     struct NoRenderer;
 
     impl gfx::Renderer for NoRenderer {
@@ -1672,9 +1546,7 @@ mod glyph_boxes {
         }
     }
 
-    /// A slot's inked glyph boxes against the PC's (files-7 run 1, frame 3076, the saved page's last slot), in its px
-    /// from the slot's origin at 1280x720. Needs the game's font, game data kept out of git: `MARIE_GLYPH_FONT` names
-    /// its `.otf`; skips when unset.
+    /// Needs the game's font: `MARIE_GLYPH_FONT` names its `.otf`. Skips when unset.
     #[test]
     fn the_slot_texts_stand_on_the_pcs_glyph_boxes() {
         let Some(boxes) = glyph_boxes(&[
@@ -1709,8 +1581,6 @@ mod glyph_boxes {
         );
     }
 
-    /// The quick page's first label against the PC's inked glyph boxes (files-10's `quick-page-glyphs.txt`, frame
-    /// 1562); the PC's zero-ink box for the space is not drawn by ours.
     #[test]
     fn the_quick_slot_label_stands_on_the_pcs_glyph_boxes() {
         let quick = number_text(Slot {
@@ -1736,8 +1606,6 @@ mod glyph_boxes {
         );
     }
 
-    /// The auto page's first label against the PC's inked glyph boxes (files-11 run 1, 32257 ms, text page 48;
-    /// files-13's `auto-label-glyphs.txt`); the PC's zero-ink box for the space is not drawn by ours.
     #[test]
     fn the_auto_slot_label_stands_on_the_pcs_glyph_boxes() {
         let auto = number_text(Slot {
@@ -1762,9 +1630,7 @@ mod glyph_boxes {
         );
     }
 
-    /// A comment character the font lacks: the PC draws a `.notdef` box per UTF-16 unit, 18x24 at 367 and 388 of the
-    /// filled slot's page (saves-4 `pc/placed-missing.txt`); ours lays it out the same, with no error. Needs
-    /// `MARIE_GLYPH_FONT`, as above.
+    /// The PC draws a `.notdef` box per UTF-16 unit.
     #[test]
     fn a_comment_character_the_font_lacks_draws_a_box_per_utf16_unit() {
         let Some(boxes) =
@@ -1779,9 +1645,6 @@ mod glyph_boxes {
         assert!((0..2).all(|unit| (boxes[unit + 1][0] - pc[unit]).abs() <= 1.0));
     }
 
-    /// The comment field's caret, a 2x41 bar at the field's top: at its left on an empty field, past the text after
-    /// `ab12`, as the PC's (saves-4 `pc/caret.txt`: x 330 and 423, y 231), within 1 px, inverting the field as the PC's.
-    /// Needs `MARIE_GLYPH_FONT`.
     #[test]
     fn the_comment_fields_caret_stands_at_the_texts_pen_end() {
         let Some(font) = std::env::var_os("MARIE_GLYPH_FONT") else {
@@ -1820,13 +1683,12 @@ mod glyph_boxes {
             );
             assert!((top - 231.0).abs() <= 1.0, "{text:?}: top {top}");
             assert!((right - left - 2.0).abs() < 0.01 && (bottom - top - 41.0).abs() < 0.01);
-            // The PC fills it white with `INVDESTCOLOR`, `ZERO` (`0x52cc80`, `0x62dac0`): black on the white field.
+            // The PC inverts the field under the caret.
             assert_eq!((caret.colour, caret.blend), ([1.0; 4], gfx::Blend::Invert));
         }
     }
 
-    /// The inked glyph boxes of `texts` (text, size, the slot's box as left, top, width, height) in the PC's px,
-    /// laid out with `MARIE_GLYPH_FONT`; none when the font is not set.
+    /// In the PC's px. `None` when `MARIE_GLYPH_FONT` is not set.
     fn glyph_boxes(texts: &[(&str, u32, [f32; 4])]) -> Option<Vec<[f32; 4]>> {
         let Some(font) = std::env::var_os("MARIE_GLYPH_FONT") else {
             eprintln!(

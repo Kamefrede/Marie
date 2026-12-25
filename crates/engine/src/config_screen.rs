@@ -1,9 +1,4 @@
-//! Config, `config/config.svg`: four tabs and a close button over one page SVG at a time.
-//!
-//! The facts are research/screens.md's "Config's items, keys and defaults" and "Config's handler".
-//!
-//! An option applies on its click and lands in the system file by the PC's key name. A tab click on another page
-//! crossfades the two over 300 ms. A touch on a slider (`ui:scrollbar`) sets the step under it.
+//! Config: four tabs and a close button over one page SVG at a time.
 
 use gfx::Blend;
 use saves::system::System;
@@ -16,9 +11,7 @@ use crate::title_screen::layer;
 use crate::{Input, Pictures, SystemSe, config};
 
 pub const SVG: &str = "screen/config/config.svg";
-/// A tab switch's `<effect class='overlap' time='0.3'>` (`0x57d2d0`).
 pub const CROSSFADE: Micros = 300_000;
-/// The frame and its pages sit at the page's origin.
 const ORIGIN: [f32; 2] = [0.0, 0.0];
 const CLOSE: &str = "close_btn";
 
@@ -45,7 +38,6 @@ impl Page {
             .map_or("", |(_, name)| name)
     }
 
-    /// The page tab `id` (`tab_<page>_opt`) shows.
     fn of_tab(id: &str) -> Option<Self> {
         let name = id.strip_prefix("tab_")?.strip_suffix("_opt")?;
         Self::ALL
@@ -60,16 +52,13 @@ impl Page {
     }
 }
 
-/// Option `id` (`<item>_<value>_opt`) as the Config item it sets and the value it stores.
 fn option(id: &str) -> Option<(&'static str, &'static str)> {
     let item = id.strip_suffix("_opt")?;
     Some(match item {
-        // The handler stores `high` as 1 (`0x57db92`, `0x57dbd2`).
         "cheffect_normal" => ("CharaEffectSkip", "FALSE"),
         "cheffect_high" => ("CharaEffectSkip", "TRUE"),
         "cgeffect_normal" => ("CGEffectSkip", "FALSE"),
         "cgeffect_high" => ("CGEffectSkip", "TRUE"),
-        // Assumed: `normal` shows the window's animation, the default 1; its command map is unread.
         "mweffect_normal" => ("EnableShowAnimation", "TRUE"),
         "mweffect_high" => ("EnableShowAnimation", "FALSE"),
         "aspect_16_9" => ("AspectRatio", "16:9"),
@@ -97,12 +86,11 @@ fn option(id: &str) -> Option<(&'static str, &'static str)> {
     })
 }
 
-/// The settings light's Config lacks, each a global flag of the script (`format::splice`).
+/// The settings the PC's Config lacks, each a global flag of the script.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Switch {
-    /// The extra branch: on opens it.
     Branch,
-    /// The 18+ scenes: off plays the all-ages version of each.
+    /// Off plays the all-ages version of each scene.
     AdultScenes,
 }
 
@@ -115,7 +103,6 @@ impl Switch {
         }
     }
 
-    /// Whether the script's flag is set while the switch is `on`, or the reverse.
     #[must_use]
     pub const fn flag_set(self, on: bool) -> bool {
         match self {
@@ -124,7 +111,6 @@ impl Switch {
         }
     }
 
-    /// The switch and the position option `id` sets.
     fn of(id: &str) -> Option<(Self, bool)> {
         Some(match id {
             "branch_yes_opt" => (Self::Branch, true),
@@ -136,7 +122,6 @@ impl Switch {
     }
 }
 
-/// Each [`Switch`]'s position.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Switches {
     pub branch: bool,
@@ -161,33 +146,26 @@ impl Switches {
     }
 }
 
-/// The branch switch's options: the row's buttons as the game page names them, and as ours.
+/// The row's buttons as the game page names them, and as ours.
 const BRANCH_OPTIONS: [(&str, &str); 2] = [
     ("screen_window_opt", "branch_yes_opt"),
     ("screen_full_opt", "branch_no_opt"),
 ];
-/// The branch switch's label.
 const BRANCH_LABEL: &str = "Bonus story branch";
-/// The label's box in the page's units, its size and lean: its neighbours' cap height, baseline, left edge and slant.
+/// In the page's units, aligned with the labels beside it.
 const BRANCH_LABEL_BOX: [f32; 4] = [74.0, 160.0, 580.0, 209.0];
 const LABEL_SIZE: u32 = 28;
 const LABEL_SLANT: f32 = 0.2;
-/// The game page's picture of every label, with nothing behind their letters.
 const LABELS_PICTURE: &str = "./game_base.png";
-/// That picture's place on the page and its width.
 const LABELS_AT: [f32; 2] = [0.0, 100.0];
 const LABELS_WIDTH: f32 = 1228.0;
-/// The Window Mode label in it, in the page's units.
 const OLD_LABEL_BOX: [f32; 4] = [70.0, 166.0, 300.0, 212.0];
 
-/// The game page's `svg` with our two switches.
 pub(crate) fn with_switches(svg: String) -> String {
     with_adult_switch(with_branch_switch(svg))
 }
 
-/// The game page with its Window Mode row made the extra branch's switch: a Vita has one screen mode, and the row is
-/// the one the Hint option of light's Android port would need. The buttons keep their place and take the art of the
-/// Yes and No pairs beside them.
+/// The Window Mode row becomes the extra branch's switch: a Vita has one screen mode.
 fn with_branch_switch(mut svg: String) -> String {
     for (old, art, state, [x, y, width], filter) in [
         ("screen_window", "yes", "n", [100, 220, 240], ""),
@@ -227,18 +205,15 @@ fn with_branch_switch(mut svg: String) -> String {
     svg
 }
 
-/// The 18+ scenes' switch: its label and the label's box.
 const ADULT_LABEL: &str = "18+ scenes";
 const ADULT_LABEL_BOX: [f32; 4] = [74.0, 648.0, 340.0, 697.0];
-/// Its pills, beside the label in the strip under the rows: the left column's second pill, then one more a step right,
-/// clear of the close button at 940.
+/// The last value is the left edge, clear of the close button at 940.
 const ADULT_PILLS: [(&str, &str, u32); 2] = [("adult_yes", "yes", 352), ("adult_no", "no", 604)];
 const ADULT_PILLS_TOP: u32 = 648;
-/// The Window Mode label's red arrow in [`LABELS_PICTURE`], in the page's units, and how far down the switch's is.
+/// In the page's units.
 const ARROW_BOX: [f32; 4] = [44.0, 172.0, 70.0, 206.0];
 const ADULT_ARROW_DOWN: f32 = 488.0;
 
-/// The game page with the 18+ scenes' switch after its last row.
 fn with_adult_switch(mut svg: String) -> String {
     let Some(end) = svg.rfind("</svg>").and_then(|end| svg[..end].rfind("</g>")) else {
         return svg;
@@ -251,7 +226,6 @@ fn with_adult_switch(mut svg: String) -> String {
     svg
 }
 
-/// A Yes or No pill as the game page's `savecomment` row draws one: option `<id>_opt`, its states and its art.
 fn pill(id: &str, art: &str, left: u32, top: u32) -> String {
     let glow_left = if art == "yes" { left - 4 } else { left };
     let width = if art == "yes" { 240 } else { 244 };
@@ -296,11 +270,9 @@ fn pill(id: &str, art: &str, left: u32, top: u32) -> String {
     )
 }
 
-/// `area` of the page's units in the pixels of [`LABELS_PICTURE`], whose layer's scale is `scale`.
 fn label_pixels(area: [f32; 4], [scale_x, scale_y]: [f32; 2]) -> [f32; 4] {
     let [left, top, right, bottom] = area;
     let [x, y] = LABELS_AT;
-    // A picture's scale takes its pixels to parts of its width, on both axes.
     let pixels = |units: f32, scale: f32| units / LABELS_WIDTH / scale;
     [
         pixels(left - x, scale_x),
@@ -310,7 +282,6 @@ fn label_pixels(area: [f32; 4], [scale_x, scale_y]: [f32; 2]) -> [f32; 4] {
     ]
 }
 
-/// The game page's labels without the Window Mode one.
 fn without_old_label(mut picture: Layer) -> Layer {
     if let Content::Picture(tiles) = picture.content {
         picture.content = Content::Holed {
@@ -321,7 +292,6 @@ fn without_old_label(mut picture: Layer) -> Layer {
     picture
 }
 
-/// The Window Mode label's arrow alone.
 fn arrow(mut picture: Layer) -> Layer {
     if let Content::Picture(tiles) = picture.content {
         picture.content = Content::Part {
@@ -332,10 +302,8 @@ fn arrow(mut picture: Layer) -> Layer {
     picture
 }
 
-/// What our own switches add beside the game page's labels, `picture`: their labels and the 18+ one's arrow.
 fn own_labels(placed: &Placed<'_>, picture: &Layer, opacity: f32) -> [Layer; 3] {
     let [left, top, right, bottom] = placed.rect;
-    // The page's root scales its units by 0.8.
     let down = ADULT_ARROW_DOWN * 0.8;
     let rect = [left, top + down, right, bottom + down];
     [
@@ -350,9 +318,7 @@ fn own_labels(placed: &Placed<'_>, picture: &Layer, opacity: f32) -> [Layer; 3] 
     ]
 }
 
-/// A switch's label at `opacity`, in `area` of the page's units.
 fn switch_label(text: &str, area: [f32; 4], opacity: f32) -> Layer {
-    // The page's root scales its units by 0.8.
     let [left, top, right, bottom] = area.map(|units| units * 0.8);
     let [left, top] = dialog::to_display([left, top]);
     let [right, bottom] = dialog::to_display([right, bottom]);
@@ -369,7 +335,6 @@ fn switch_label(text: &str, area: [f32; 4], opacity: f32) -> Layer {
     }]))
 }
 
-/// The voice page's checkbox `id` (`chara<nn>_chk`) as its item: on unless the player turned it off.
 fn chara(id: &str) -> Option<&'static str> {
     let number: usize = id
         .strip_prefix("chara")?
@@ -379,19 +344,15 @@ fn chara(id: &str) -> Option<&'static str> {
     config::CHARAS.get(number.checked_sub(1)?).copied()
 }
 
-/// Whether `id` is a sound page speaker the PC leaves inert: reader-12's `box` run hovered and clicked the voice and env
-/// speakers at their centres and got no `mouseover` and no sound, while the movie speaker beside them took both. The
-/// exe binds both ids (`0x581d27`) and their test files exist; why they take no pointer is unread.
+/// The PC's voice and env speakers take no pointer, though their test files exist.
 fn inert(id: &str) -> bool {
     matches!(id, "playvoice_chk" | "playenv_chk")
 }
 
-/// Whether `id` is a voice page box with no character: the PC does not draw it.
 fn no_character(id: &str) -> bool {
     id.starts_with("chara") && id.ends_with("_chk") && chara(id).is_none()
 }
 
-/// The Config item slider `id` (`<item>_vol`) sets.
 fn slider(id: &str) -> Option<&'static str> {
     Some(match id.strip_suffix("_vol")? {
         "textspeed" => "MessageSpeed",
@@ -408,19 +369,15 @@ fn slider(id: &str) -> Option<&'static str> {
     })
 }
 
-/// The sound page's speaker buttons, each playing its lane's test (`0x580040`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Speaker {
-    /// `SeTest`.
     Se,
-    /// Sound 0, `ok`: the button never stays on.
+    /// The button never stays on.
     SystemSe,
-    /// `preview.webm` in the page's preview.
     Movie,
 }
 
 impl Speaker {
-    /// The speaker button `id` (`play<lane>_chk`).
     fn of(id: &str) -> Option<Self> {
         Some(match id.strip_prefix("play")?.strip_suffix("_chk")? {
             "se" => Self::Se,
@@ -431,26 +388,13 @@ impl Speaker {
     }
 }
 
-/// The sound page's movie preview below `data/`: `malie.ini [CONFIG]`'s movie test.
 pub const PREVIEW: &str = "screen/config/preview.webm";
-/// Config's close fade.
-///
-/// `hideFrame` and the dialogs' 300 ms close (`0x63f860`), then `App_EndModal` destroys the screen,
-/// and the preview's sound with it (reader-16 `prev3`: `cancel` +17 ms, the picture's last frame +53, the sound's stop
-/// +342; reader-13: 323).
 pub const CLOSE_FADE: Micros = 300_000;
-/// The preview's box on the display, in pixels.
-///
-/// `sound#moviepreview`'s 192x109 SVG px at the page's 0.8 scale, times
-/// [`crate::dialog::SCALE`] (960/1024), rounded up to whole pixels. The movie is stretched to it, as the `<m:movie>`
-/// element the exe writes gives the rect's width and height (`0x723390`).
+/// In display pixels.
 pub const PREVIEW_BOX: (u16, u16) = (144, 82);
-/// Where the preview plays (`0x580098` finds `sound#moviepreview` and places the movie on its rect).
 const PREVIEW_RECT: &str = "moviepreview";
-/// The movie speaker: on while the preview plays (`0x637910(..., id, 1)`).
 const MOVIE_SPEAKER: &str = "playmovie_chk";
 
-/// Black over the whole display.
 const fn black() -> Layer {
     Layer {
         content: Content::Fill {
@@ -467,74 +411,58 @@ const fn black() -> Layer {
     }
 }
 
-/// What an input asks of the screen's caller.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
-    /// Config item `key` takes `value` now.
     Set {
         key: &'static str,
         value: &'static str,
     },
-    /// One of our own switches turns on or off now.
     Switch(Switch, bool),
-    /// A voice page item turns over now.
     Toggle {
         key: &'static str,
     },
-    /// A slider's item takes `value` now.
     Slide {
         key: &'static str,
         value: String,
     },
-    /// A speaker button's press: it stops the test playing, and starts its own unless it was that one.
     Test(Speaker),
     Close,
 }
 
 pub struct ConfigScreen {
     pub page: Page,
-    /// The page shown before the last tab switch and when the switch started: the two crossfade from there.
+    /// The page shown before and when the switch started.
     pub switched: Option<(Page, Micros)>,
-    /// The switch waits for the new page's first whole frame: its crossfade starts there.
+    /// The crossfade starts at the new page's first whole frame.
     fade_waits: bool,
-    /// The switch's new page has just drawn its first whole frame: the button under the pointer arrives again.
+    /// The new page has just drawn its first whole frame, so the button under the pointer is entered again.
     page_live: bool,
     frame: Option<Dialog>,
-    /// Each page as it loads, kept while the screen is open.
     pages: Vec<(Page, Dialog)>,
-    /// Every button id read so far, the frame's and each loaded page's: [`Self::buttons`] keys by place here.
+    /// `buttons` keys by place here.
     ids: Vec<String>,
-    /// The focus and the pointer, by place in `ids`.
     buttons: Buttons<usize>,
     /// The layers last drawn, so their pictures stay resident while the screen is open.
     drawn: Vec<Layer>,
-    /// What failed to load, reported once each.
     reported: Vec<String>,
-    /// The pointer is down: its lift ends what the press began rather than pressing again.
+    /// The pointer is down: its lift ends what the press began.
     held: bool,
-    /// A drag of a slider's knob: its id, the press's display x and the value then.
+    /// The slider's id, the press's display x and the value then.
     drag: Option<(String, f32, f32)>,
-    /// A press held on a slider's track: its id, the pointer's display x, the side it steps toward, and when it steps next.
+    /// The slider's id, the pointer's display x, whether it steps up, and when it steps next.
     held_step: Option<(String, f32, bool, Micros)>,
-    /// The pointer's last display point.
     pointer: Option<[f32; 2]>,
-    /// The slider whose knob the pointer stands on.
     knob_over: KnobOver<String>,
-    /// The preview's movie once resident: asked for from the sound page's first draw, kept while the screen is open.
+    /// Kept resident while the screen is open, so a press starts it on its frame.
     preview: Option<Box<Layer>>,
-    /// When the preview started; none while it does not play.
     preview_start: Option<Micros>,
-    /// Our own switches, as the caller last read the script's flags.
     pub switches: Switches,
 }
 
-/// A held track steps again this long after the press (`ScrollBar3D`'s timer, `0x66a52a`)...
 const REPEAT_FIRST: Micros = 500_000;
-/// ...then this often while held (`0x66ad77`).
 const REPEAT_NEXT: Micros = 100_000;
 
 impl ConfigScreen {
-    /// Every place a tap takes: an id and its hit box in display pixels.
     #[must_use]
     pub fn tap_targets(&self) -> Vec<(String, [f32; 4])> {
         self.frame
@@ -569,19 +497,16 @@ impl ConfigScreen {
         }
     }
 
-    /// Whether the preview plays.
     #[must_use]
     pub const fn previewing(&self) -> bool {
         self.preview_start.is_some()
     }
 
-    /// The preview's movie, held resident while the screen is open so a press starts it on its frame.
     #[must_use]
     pub fn preview(&self) -> Option<&Layer> {
         self.preview.as_deref()
     }
 
-    /// Starts the preview at `time`, once, from its first frame; false while its movie is not resident.
     pub const fn start_preview(&mut self, time: Micros) -> bool {
         if self.preview.is_none() {
             return false;
@@ -590,13 +515,10 @@ impl ConfigScreen {
         true
     }
 
-    /// Stops the preview at once, with no fade (`0x581ab0`); true when it played.
     pub const fn stop_preview(&mut self) -> bool {
         self.preview_start.take().is_some()
     }
 
-    /// Stops the preview once its movie has played to its end at `time`, as the frame update runs the second press's
-    /// stop (`0x57fa40` calls `0x581580`); true when it ends now.
     pub fn end_preview(&mut self, time: Micros) -> bool {
         let Some(start) = self.preview_start else {
             return false;
@@ -612,7 +534,6 @@ impl ConfigScreen {
         true
     }
 
-    /// The preview playing since `start`, placed on the sound page's `moviepreview` rect.
     fn preview_layer(&self, start: Micros) -> Result<Option<Layer>, String> {
         let Some(mut layer) = self.preview.as_deref().cloned() else {
             return Ok(None);
@@ -641,10 +562,7 @@ impl ConfigScreen {
         Ok(Some(layer))
     }
 
-    /// Reads the frame and the page on show; true once both are read, false while either is still loading.
-    ///
-    /// # Errors
-    /// A file failed to load or to parse.
+    /// True once the frame and the page are both read.
     pub fn load(&mut self, pictures: &mut impl Pictures) -> Result<bool, String> {
         if self.frame.is_none() {
             let Some(frame) = Dialog::load(pictures, SVG)? else {
@@ -667,14 +585,12 @@ impl ConfigScreen {
         };
         self.pages.push((self.page, page));
         self.know_ids(self.page);
-        // The PC opens with the focus on the first page's first stop: dialog-19 frame 3743 draws `screen_window_o`, now the switch's Yes.
         if self.buttons.focus().is_none() {
             self.focus_first(0);
         }
         Ok(true)
     }
 
-    /// Puts the focus on the page's first stop; on none while the page still loads, so its load puts it there.
     fn focus_first(&mut self, time: Micros) {
         let first = self
             .dialog(self.page)
@@ -683,7 +599,6 @@ impl ConfigScreen {
         self.buttons.set(time, focus, self.buttons.over());
     }
 
-    /// Adds the frame's and page `page`'s button ids to `ids`, each at rest.
     fn know_ids(&mut self, page: Page) {
         let frame = self.frame.iter();
         let page = self.dialog(page).into_iter();
@@ -701,7 +616,6 @@ impl ConfigScreen {
         self.ids.iter().position(|each| each == id)
     }
 
-    /// The pad's stops in file order: the frame's tabs, the page's stops, then close.
     fn stops(&self) -> Vec<usize> {
         let frame = self.frame.iter().flat_map(Dialog::tab_stops);
         let page = self
@@ -723,7 +637,6 @@ impl ConfigScreen {
             .map(|(_, dialog)| dialog)
     }
 
-    /// The alphas of the page on show and of the page it replaces at `time`: linear over [`CROSSFADE`].
     #[must_use]
     pub fn crossfade(&self, time: Micros) -> (f32, Option<(Page, f32)>) {
         let Some((old, at)) = self.switched else {
@@ -741,8 +654,6 @@ impl ConfigScreen {
         (alpha, Some((old, 1.0 - alpha)))
     }
 
-    /// Whether option `id` is on: a tab when its page is on show, an item's option when it is the value the item holds in
-    /// `system`. Its `on` states show.
     #[must_use]
     pub fn checked(&self, system: &System, id: &str) -> bool {
         if id == MOVIE_SPEAKER {
@@ -760,7 +671,6 @@ impl ConfigScreen {
         option(id).is_some_and(|(key, value)| config::get(system, key) == value)
     }
 
-    /// The ids under display point `x`, `y`: the frame's buttons, then the page's.
     fn hit(&self, x: f32, y: f32) -> Option<String> {
         let frame = self.frame.as_ref()?;
         let page = self.dialog(self.page);
@@ -771,7 +681,6 @@ impl ConfigScreen {
             .map(str::to_owned)
     }
 
-    /// Takes one input at `time`, the items' values in `system`: the sound it plays and what it asks of the caller.
     pub fn input(
         &mut self,
         time: Micros,
@@ -801,9 +710,7 @@ impl ConfigScreen {
             Input::Hover { x, y } => {
                 let id = self.hit(x, y);
                 let over = id.as_deref().and_then(|id| self.key(id));
-                // reader-13 `hover` run: `mouseover` on each arrival at a tab (the lit one too), the close, an option
-                // (on or off), a character's box and a speaker that takes the pointer. A slider sounds on its knob
-                // alone (`Self::knob`).
+                // As on the PC, a slider sounds on its knob alone.
                 let enters = self.buttons.hover(time, over);
                 let button = id.as_deref().is_some_and(|id| slider(id).is_none());
                 return ((enters && button).then_some(SystemSe::Mouseover), None);
@@ -818,8 +725,7 @@ impl ConfigScreen {
             Input::PagePrev | Input::PageNext => {
                 let turned = self.turned(input == Input::PageNext);
                 let pressed = self.press(time, &format!("tab_{}_opt", turned.name()));
-                // L and R are ours, the PC has none: the focus goes to the new page's first stop, as when Config
-                // opens. On the PC a page's turn leaves the focus on nothing of the new page.
+                // The PC has no L and R. Its page turns leave the focus on nothing.
                 self.focus_first(time);
                 return pressed;
             }
@@ -828,13 +734,11 @@ impl ConfigScreen {
                 self.held_step = None;
                 let held = std::mem::take(&mut self.held);
                 let id = self.hit(x, y);
-                // The PC moves the focus to the button clicked: dialog-19 frames 4392, 5647, 9879 draw the clicked
-                // tab's `_o`.
                 if let Some(key) = id.as_deref().and_then(|id| self.key(id)) {
                     self.buttons.set(time, Some(key), self.buttons.over());
                 }
                 if let Some(slider) = id.as_deref().filter(|id| slider(id).is_some()) {
-                    // The press did the slider's work; a lift with no press before is a press and its lift.
+                    // The press did the slider's work. A lift with no press before is both.
                     let set = if held {
                         None
                     } else {
@@ -858,9 +762,7 @@ impl ConfigScreen {
         self.press(time, &id)
     }
 
-    /// `mouseover` once a tab switch's new page draws its first whole frame, when the pointer stands on a button but
-    /// a slider. reader-13 `hover` run: each switch's `page`, then `mouseover` 1 to 3 frames later (82 to 371 ms, so
-    /// not the 300 ms crossfade's end) with the pointer still on the tab. A touch leaves no button under the pointer.
+    /// The PC plays `mouseover` again when a new page shows under a resting pointer.
     pub fn page_arrival(&mut self, time: Micros) -> Option<SystemSe> {
         if !std::mem::take(&mut self.page_live) {
             return None;
@@ -874,8 +776,6 @@ impl ConfigScreen {
         (enters && over == key).then_some(SystemSe::Mouseover)
     }
 
-    /// Whether the pointer now stands on a slider's knob at its value in `system`, the input and the held track's
-    /// steps applied: `mouseover` when it just arrived, by the pointer, a track click or a drag.
     pub fn knob(&mut self, time: Micros, system: &System) -> Option<SystemSe> {
         let [x, y] = self.pointer?;
         let on = self.hit(x, y).filter(|id| self.on_knob(system, id, x));
@@ -884,7 +784,6 @@ impl ConfigScreen {
             .then_some(SystemSe::Mouseover)
     }
 
-    /// Whether display x `x` falls on slider `id`'s knob at its value in `system`.
     fn on_knob(&self, system: &System, id: &str, x: f32) -> bool {
         let Some(key) = slider(id) else {
             return false;
@@ -899,7 +798,6 @@ impl ConfigScreen {
             == Some(None)
     }
 
-    /// Moves the focus one stop; the focus sound when it moved.
     fn step(&mut self, time: Micros, forward: bool) -> Option<SystemSe> {
         let stops = self.stops();
         self.buttons
@@ -907,7 +805,6 @@ impl ConfigScreen {
             .then_some(SystemSe::Focus)
     }
 
-    /// The focused slider one line up or down from its value in `system`; `None` when no slider has the focus.
     fn nudge(&self, system: &System, up: bool) -> Option<Command> {
         let id = self.ids.get(self.buttons.focus()?)?;
         let key = slider(id)?;
@@ -923,7 +820,6 @@ impl ConfigScreen {
         })
     }
 
-    /// The page L (`up` false) or R turns to from the one on show, wrapping as the tabs sit.
     fn turned(&self, up: bool) -> Page {
         let at = Page::ALL
             .iter()
@@ -934,14 +830,12 @@ impl ConfigScreen {
         Page::ALL[next].0
     }
 
-    /// The layers last drawn: [`crate::Engine::textures`] keeps their pictures resident.
     #[must_use]
     pub fn drawn(&self) -> &[Layer] {
         &self.drawn
     }
 
-    /// Loads what `time` shows and returns, over a black base, the whole frame, then the page (the page replaced
-    /// crossfading under it), each option in the state `system` gives it. Failures join `missing` once.
+    /// A page still loading keeps the last whole frame on show.
     pub fn draw(
         &mut self,
         frame: u64,
@@ -985,15 +879,12 @@ impl ConfigScreen {
                 ))
             })
             .collect();
-        // The PC's draw list (dialog-19's run, all four pages): the whole frame, its close and tabs included, then the
-        // page over it.
         let groups = std::iter::once((frame_dialog, frame_placed.iter().collect::<Vec<_>>(), 1.0))
             .chain(
                 pages
                     .iter()
                     .map(|(dialog, placed, alpha)| (*dialog, placed.iter().collect(), *alpha)),
             );
-        // The screen's black base, as the Save screen has: no story shows at the page's edges.
         let mut layers = vec![black()];
         let mut loading = false;
         for (dialog, placed, alpha) in groups {
@@ -1032,7 +923,7 @@ impl ConfigScreen {
                 Err(error) => failed.push(error),
             }
         }
-        // The movie joins `moviepreview`'s own parent (`0x623b90`), so it draws over the page.
+        // The movie draws over the page, as on the PC.
         if let Some(start) = self.preview_start {
             match self.preview_layer(start) {
                 Ok(preview) => layers.extend(preview),
@@ -1045,7 +936,6 @@ impl ConfigScreen {
                 self.reported.push(error);
             }
         }
-        // A page whose pictures are still loading is never half-shown: the last whole frame stays.
         if loading && !self.drawn.is_empty() {
             return self.drawn.clone();
         }
@@ -1054,8 +944,6 @@ impl ConfigScreen {
         layers
     }
 
-    /// Button `id`'s state name at `time`, `on` when it is checked, its focus and the pointer added as the SVG names
-    /// them, with the seconds since it entered that state: its animates run from there.
     fn state(&self, system: &System, id: &str, time: Micros) -> (&'static str, f32) {
         #[expect(
             clippy::cast_precision_loss,
@@ -1087,10 +975,7 @@ impl ConfigScreen {
         (name, seconds(since))
     }
 
-    /// A press at display x `x` on slider `id`, as the PC's `ScrollBar3D` takes a down (`0x66a940`): on the knob it
-    /// starts a drag; on the track it steps the value one `page` toward the pointer (track parts 4 and 5 notify codes 3
-    /// and 2, which `SVGScrollBar`'s handler `0x679b10` turns into the value less or plus `page`; an arrow part's codes 1
-    /// and 0 move it by 1, and this Config draws no arrows). A held track steps again by [`ConfigScreen::repeat`].
+    /// On the knob a press starts a drag. On the track it steps the value one `page` toward the pointer.
     fn press_slider(&mut self, time: Micros, system: &System, id: &str, x: f32) -> Option<Command> {
         let key = slider(id)?;
         if let Some(focus) = self.key(id) {
@@ -1116,8 +1001,7 @@ impl ConfigScreen {
         })
     }
 
-    /// The held track's next step at `time`, as the PC's timer (`0x66ad10`) steps again while the pointer is still on
-    /// the side of the knob it went down on; none once the knob has reached the pointer.
+    /// A held track steps until the knob reaches the pointer.
     pub fn repeat(&mut self, time: Micros, system: &System) -> Option<Command> {
         let (id, x, up, next) = self.held_step.as_ref()?;
         if time < *next {
@@ -1144,7 +1028,6 @@ impl ConfigScreen {
         })
     }
 
-    /// The drag's slider at display x `x`: its item set as it moves, nothing while the value stands.
     fn drag_to(&self, system: &System, x: f32) -> Option<Command> {
         let (id, from_x, from_value) = self.drag.as_ref()?;
         let key = slider(id)?;
@@ -1164,7 +1047,6 @@ impl ConfigScreen {
 
     fn press(&mut self, time: Micros, id: &str) -> (Option<SystemSe>, Option<Command>) {
         if id == CLOSE {
-            // The handler's sound 1 (`0x57f7b5`), CANCEL in the exe's table.
             return (Some(SystemSe::Cancel), Some(Command::Close));
         }
         if let Some(page) = Page::of_tab(id) {
@@ -1175,16 +1057,12 @@ impl ConfigScreen {
             self.fade_waits = true;
             self.preview_start = None;
             self.page = page;
-            // reader-13 `hover` run: each switch played `page` 11-77 ms after the click (4 of 4); the lit tab's click
-            // played nothing.
             return (Some(SystemSe::Page), None);
         }
         if let Some(speaker) = Speaker::of(id) {
-            // No click sound of its own besides the test (`0x580082`-`0x580261`).
             return (None, Some(Command::Test(speaker)));
         }
         if let Some(key) = chara(id) {
-            // The handler flips the character's flag, then plays sound 6, `check` (`0x57d42e`-`0x57d538`).
             return (Some(SystemSe::Check), Some(Command::Toggle { key }));
         }
         if let Some((switch, on)) = Switch::of(id) {
@@ -1193,7 +1071,6 @@ impl ConfigScreen {
         let Some((key, value)) = option(id) else {
             return (None, None);
         };
-        // The handler's sound 6 (`0x6262a0(6)`), CHECK in the exe's table.
         (Some(SystemSe::Check), Some(Command::Set { key, value }))
     }
 }
@@ -1202,7 +1079,6 @@ impl ConfigScreen {
 mod tests {
     use super::*;
 
-    /// A frame with its close button and two tabs, and a text page with one option pair, under the root's scale.
     struct Svg(bool);
 
     impl Pictures for Svg {
@@ -1260,7 +1136,6 @@ mod tests {
         }
     }
 
-    /// The fill shades a draw shows in order: 0 the base, 1 the frame's background, 2 the page, 3 a button.
     fn shades(layers: &[Layer]) -> Vec<u8> {
         layers
             .iter()
@@ -1271,15 +1146,12 @@ mod tests {
             .collect()
     }
 
-    /// The PC's order: black, the whole frame with its tabs and close, then the page; a page still loading keeps the
-    /// last whole frame.
     #[test]
     fn the_page_draws_over_the_whole_frame_over_black() {
         let mut screen = ConfigScreen::new(Page::Text);
         let system = System::default();
         let mut missing = Vec::new();
         let layers = screen.draw(0, 0, &system, &mut Svg(false), &mut missing);
-        // The slider's knob draws once, in the page, at its value, and never at the page's corner.
         assert_eq!(shades(&layers), [0, 1, 3, 3, 3, 2, 3, 3, 3, 3]);
         assert!(missing.is_empty(), "{missing:?}");
 
@@ -1288,8 +1160,6 @@ mod tests {
         assert_eq!(shades(&loading), shades(&layers));
     }
 
-    /// Every option pair shows its item's value on: the game page's at their defaults, the voice page's boxes on until
-    /// a click turns one off.
     #[test]
     fn the_game_and_voice_pages_show_their_values() {
         let mut system = System::default();
@@ -1334,7 +1204,6 @@ mod tests {
         assert!(screen.checked(&system, "chara01_chk"));
     }
 
-    /// A page still loading holds the last frame, and its crossfade starts on its own first whole frame.
     #[test]
     fn a_crossfade_starts_on_the_new_pages_first_whole_frame() {
         let mut screen = ConfigScreen::new(Page::Text);
@@ -1348,13 +1217,11 @@ mod tests {
         assert_eq!(screen.crossfade(900_000 + CROSSFADE), (1.0, None));
     }
 
-    /// The display point at the centre of a box at 1280x720 point `x`, `y`, `width` by `height`.
     fn centre(x: f32, y: f32, width: f32, height: f32) -> Input {
         let [x, y] = crate::dialog::to_display([(x + width / 2.0) * 0.8, (y + height / 2.0) * 0.8]);
         Input::Tap { x, y }
     }
 
-    /// An option click sets its item at once with `check`; the item reads back on; close and Escape close.
     #[test]
     fn an_option_applies_on_its_click_and_close_closes() {
         let mut screen = ConfigScreen::new(Page::Text);
@@ -1378,7 +1245,6 @@ mod tests {
         assert_eq!(escape, (Some(SystemSe::Cancel), Some(Command::Close)));
     }
 
-    /// Display Aspect Ratio is a row as every other, on a Vita's pad and touch as on the PC's keys and mouse.
     #[test]
     fn the_aspect_row_takes_the_focus_a_press_and_a_tap() {
         let mut system = System::default();
@@ -1391,7 +1257,6 @@ mod tests {
         let mut missing = Vec::new();
         let layers = screen.draw(0, 0, &system, &mut Svg(false), &mut missing);
         assert!(missing.is_empty(), "{missing:?}");
-        // The 18+ switch's two pills draw last.
         let row = &layers[layers.len() - 5..layers.len() - 2];
         assert!(
             row.iter()
@@ -1415,8 +1280,6 @@ mod tests {
         assert!(screen.checked(&system, "aspect_4_3_opt"));
     }
 
-    /// A press held on a slider's track steps again 500 ms after it, then every 100 ms, as the PC's timer does, until the
-    /// knob reaches the pointer; the lift stops it.
     #[test]
     fn a_held_track_steps_again_after_500_ms_then_every_100_ms() {
         let mut screen = ConfigScreen::new(Page::Text);
@@ -1461,8 +1324,6 @@ mod tests {
         );
     }
 
-    /// A slider takes a touch as the PC's takes the mouse: a press on the track steps a page toward it, a press on the
-    /// knob drags it with the press's offset kept and its item set as it moves, and the lift does no more.
     #[test]
     fn a_slider_steps_on_its_track_and_its_knob_follows_a_drag() {
         let mut screen = ConfigScreen::new(Page::Text);
@@ -1486,7 +1347,6 @@ mod tests {
         );
         assert_eq!(screen.input(2, tap(592.0), &system).1, slide("60"));
 
-        // The knob at 50 is centred at 346.5 (dialog-19 `config-knobs.txt`); its travel is 493 less 29.
         let [x, y] = point(340.0);
         assert_eq!(
             screen.input(3, Input::Press { x, y }, &system).1,
@@ -1522,9 +1382,6 @@ mod tests {
         );
     }
 
-    /// A slider's knob takes `slider-over` with `mouseover` when the pointer arrives on it or a track click brings it
-    /// under the pointer, not on the track around it; a focused slider's knob shows `slider-focus` (`sound.svg`,
-    /// `text.svg`).
     #[test]
     fn a_knob_shows_its_over_state_under_the_pointer_and_its_focus_state_focused() {
         let mut screen = ConfigScreen::new(Page::Text);
@@ -1543,7 +1400,6 @@ mod tests {
         };
         assert_eq!(hover(&mut screen, &system, 1, 300.0), None, "the track");
         assert_eq!(knob(&screen, &system, 1).0, "slider-normal");
-        // The knob at 50 is centred at 346.5, 29 wide.
         assert_eq!(
             hover(&mut screen, &system, 10, 346.5),
             Some(SystemSe::Mouseover)
@@ -1553,7 +1409,6 @@ mod tests {
         assert_eq!(hover(&mut screen, &system, 30, 300.0), None);
         assert_eq!(knob(&screen, &system, 30).0, "slider-normal", "left");
 
-        // At 60 the knob is centred at 392.5: a click at 390 pages it under the pointer.
         let [x, y] = point(390.0);
         screen.input(40, Input::Press { x, y }, &system);
         assert_eq!(screen.knob(40, &system), None, "not yet applied");
@@ -1567,8 +1422,6 @@ mod tests {
         assert_eq!(knob(&screen, &system, 500_050), ("slider-focus", 0.5));
     }
 
-    /// The pad steps the focus over the tabs, the page's stops and close in file order; Left and Right move a focused
-    /// slider by a line and step the focus elsewhere; L and R turn the tabs.
     #[test]
     fn the_pad_steps_the_focus_moves_a_focused_slider_and_turns_the_tabs() {
         let system = System::default();
@@ -1634,8 +1487,6 @@ mod tests {
         );
     }
 
-    /// A tab on another page switches to it and the two pages crossfade linearly over 300 ms; the tab on show does
-    /// nothing.
     #[test]
     fn a_tab_switches_the_page_with_a_300_ms_crossfade() {
         let mut screen = ConfigScreen::new(Page::Text);
@@ -1658,8 +1509,6 @@ mod tests {
         assert!(screen.load(&mut Svg(false)).unwrap(), "the new page loads");
     }
 
-    /// The Window Mode row takes the switch's ids and the Yes and No pills, a hover's glow where the pill's own row has
-    /// it, and leaves a row that shares the old glow alone.
     #[test]
     fn the_window_mode_row_becomes_the_extra_branchs_switch() {
         let other = "<image id='cheffect_high_o' x='348' y='340' width='244' height='56' xlink:href='./screen_full_o.png' opacity='1'/>";
@@ -1678,7 +1527,6 @@ mod tests {
         );
     }
 
-    /// The game page's 18+ switch, on by default: its pills take the touch, and the pad after the last row.
     #[test]
     fn the_game_page_ends_with_the_18_plus_switch() {
         let system = System::default();

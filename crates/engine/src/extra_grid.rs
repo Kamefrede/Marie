@@ -1,13 +1,9 @@
-//! Extra's grid, one for the CG and movie tabs: 20 tiles a page in 5 columns by 4 rows.
-//!
-//! Read in research/screens.md, "The grid, read in `exe.dis`", and placed from extra-2's unlocked run through every
-//! draw's transform (extra-3's `placed.py`). Places are in the PC's 1280x720 frame.
+//! Extra's grid. Places are in the PC's 1280x720 frame.
 
 pub const COLUMNS: usize = 5;
 pub const ROWS: usize = 4;
 pub const PER_PAGE: usize = COLUMNS * ROWS;
 
-/// Tile `at`'s thumbnail on its page, x, y, w, h in the 1280×720 frame (`0x56c550`, less its page's 1280 offset).
 #[must_use]
 pub fn thumbnail(at: usize) -> [f32; 4] {
     let on_page = at % PER_PAGE;
@@ -18,7 +14,7 @@ pub fn thumbnail(at: usize) -> [f32; 4] {
     [f32::from(x), f32::from(y), 197.0, 111.0]
 }
 
-/// One picture the grid draws: a screen picture of `screen/extra/` or a thumbnail, at `rect` (x, y, w, h).
+/// `rect` is x, y, width, height.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Quad {
     pub picture: Picture,
@@ -28,13 +24,11 @@ pub struct Quad {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Picture {
-    /// `screen/extra/<name>.dzi`.
     Screen(&'static str),
-    /// `picture/event/thumbnl/<name>.png`.
     Thumbnail(String),
 }
 
-/// What a tile shows: its thumbnail's name and its variant count (0 on the movie tab, which draws no dots).
+/// The movie tab has no variants and draws no dots.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
     pub thumbnail: String,
@@ -48,15 +42,12 @@ const DOT_PITCH: f32 = 7.37;
 const PAGE_DOT: [f32; 2] = [24.0, 28.0];
 const PAGE_DOT_SMALL: f32 = 20.0 / 24.0;
 const PAGE_DOT_PITCH: f32 = 34.0;
-/// The row's middle: its first dot sits at 466 for the CG tab's 11 pages and at 602 for the movie tab's 3 (extra-10).
 const PAGE_DOTS_CENTRE: f32 = 648.0;
 const DIGITS: [&str; 10] = [
     "num_0", "num_1", "num_2", "num_3", "num_4", "num_5", "num_6", "num_7", "num_8", "num_9",
 ];
 
-/// The percent's digits, laid right to left from x 280: a `1` advances 18, any other 22, and a digit sits at the left of
-/// its advance; `1` is 12 wide and the rest 24 (extra-2's `100`: 218, 236, 258; extra-3's locked `1` at 262 and `0` at
-/// 258, y 672). The advance of 2 to 9 is the `0`'s, unseen.
+/// Laid right to left: a `1` advances 18 and any other digit 22.
 fn digits(percent: u32) -> Vec<Quad> {
     let mut right = 280.0;
     let mut quads: Vec<Quad> = percent
@@ -82,7 +73,6 @@ fn digits(percent: u32) -> Vec<Quad> {
     quads
 }
 
-/// What a press on the cursor's tile asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pick {
     Locked,
@@ -90,10 +80,8 @@ pub enum Pick {
 }
 
 pub struct Grid {
-    /// Per entry: a CG row unlocks with any variant seen (`0x647f10`), a movie when seen.
     entries: Vec<Entry>,
     pub page: usize,
-    /// The cursor's tile on its page.
     pub cursor: usize,
 }
 
@@ -112,14 +100,12 @@ impl Grid {
         self.entries.len().div_ceil(PER_PAGE).max(1)
     }
 
-    /// The entries the shown page holds.
     #[must_use]
     pub fn shown(&self) -> std::ops::Range<usize> {
         let first = self.page * PER_PAGE;
         first..(first + PER_PAGE).min(self.entries.len())
     }
 
-    /// Turns the page by one, wrapping; the cursor stays on a tile the new page has.
     pub fn turn(&mut self, next: bool) {
         let pages = self.pages();
         self.page = if next {
@@ -130,7 +116,6 @@ impl Grid {
         self.cursor = self.cursor.min(self.shown().len().saturating_sub(1));
     }
 
-    /// Moves the cursor by `columns` and `rows` inside the page, stopping at its edges; whether it moved.
     pub fn step(&mut self, columns: isize, rows: isize) -> bool {
         let count = self.shown().len();
         let column = (self.cursor % COLUMNS)
@@ -158,8 +143,7 @@ impl Grid {
     }
 }
 
-/// A page turn under way: the page it leaves, the side the new page enters from, and how far it has come (0 to 1,
-/// eased).
+/// The page it leaves, the side the new page enters from, and the eased progress from 0 to 1.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Slide {
     pub from: usize,
@@ -167,16 +151,10 @@ pub struct Slide {
     pub progress: f32,
 }
 
-/// A page's width in the 1280x720 frame: the pages sit side by side (`0x56c550`).
 const PAGE_WIDTH: f32 = 1280.0;
 
 impl Grid {
-    /// The shown page's quads in the PC's order, the cursor at `cursor_alpha` when it shows and the pointer's tile's
-    /// cursor over it at its alpha: the tiles last to first,
-    /// each its frame, a seen one's thumbnail and its variant dots (one a variant); the cursor; one page dot a page,
-    /// the current one full size with `p_on` over it; the percent's digits. During `slide` the page it leaves draws
-    /// first, the two 1280 apart; the dot it leaves shrinks and the one it enters grows, each with its own `p_on` at
-    /// its growth's alpha (extra-2 at 32.371 s: `p_on` 0x13 on a dot 0.075 grown, 0xeb on the other).
+    /// In the PC's drawing order. The tiles go last to first.
     #[must_use]
     pub fn quads(
         &self,
@@ -211,7 +189,7 @@ impl Grid {
         quads
     }
 
-    /// One page dot a page, none on a grid of one page (the scene tab, extra-2: no dots, no arrows).
+    /// A grid of one page has no dots.
     fn page_dots(&self, slide: Option<Slide>) -> Vec<Quad> {
         let mut quads = Vec::new();
         if self.pages() == 1 {
@@ -254,7 +232,6 @@ impl Grid {
         quads
     }
 
-    /// Page `page`'s tiles last to first, shifted `dx` across.
     fn tiles(&self, page: usize, dx: f32, quads: &mut Vec<Quad>) {
         let first = page * PER_PAGE;
         for at in (first..(first + PER_PAGE).min(self.entries.len())).rev() {
@@ -289,7 +266,6 @@ impl Grid {
         }
     }
 
-    /// The thumbnails of page `page`'s seen entries: none past the last page.
     #[must_use]
     pub fn thumbnails(&self, page: usize) -> Vec<&str> {
         self.entries
@@ -310,7 +286,6 @@ fn lerp(from: [f32; 4], to: [f32; 4], at: f32) -> [f32; 4] {
 mod tests {
     use super::*;
 
-    /// 213 CG rows make 11 pages; the last holds 13 tiles, so the cursor keeps to them, and the pages wrap.
     #[test]
     fn the_pages_turn_and_the_cursor_keeps_to_the_tiles() {
         let mut entries = vec![entry(false, 1); 213];
@@ -338,8 +313,6 @@ mod tests {
         }
     }
 
-    /// Page 1 of 11, every row seen, as extra-2's frame at 31.76 s draws it: the first tile's 8 dots, the cursor at
-    /// 124,168, 12 page dots, then `100`.
     #[test]
     fn page_one_is_drawn_as_the_pc_draws_it() {
         let mut entries = vec![entry(true, 3); 213];
@@ -381,7 +354,6 @@ mod tests {
         );
     }
 
-    /// A lone `1` and a lone `0` as extra-3's locked run draws them on its movie and CG tabs; `10` and `11` follow.
     #[test]
     fn the_percent_is_laid_from_the_right_by_each_digits_advance() {
         let places =
@@ -398,9 +370,6 @@ mod tests {
         );
     }
 
-    /// The PC's page count is `(rows - 1 + 20) / 20` for both tabs (`0x56755a` CG, `0x56c26a` movie), and `0x569250`
-    /// draws one `p_off` a page and `p_on` over the current one only past one page: 11 and 3 pages for 213 CG and 58
-    /// movie rows, none for 20 (leftovers-17).
     #[test]
     fn the_page_dots_follow_the_pcs_page_count() {
         let dots = |rows: usize| {
@@ -419,7 +388,6 @@ mod tests {
         assert_eq!(dots(20), (0, 0));
     }
 
-    /// Mid-slide, each of the two dots wears its own `p_on` at its growth, over its `p_off` (extra-2 at 32.371 s).
     #[test]
     fn a_slide_fades_p_on_across_the_two_dots() {
         let mut grid = Grid::new(vec![entry(true, 1); 213]);
@@ -446,7 +414,6 @@ mod tests {
         );
     }
 
-    /// The PC's tile origins (extra-3): x 125 to 961 on a 209 pitch, y 171 to 540 on 123.
     #[test]
     fn the_tiles_sit_where_the_pc_draws_them() {
         assert_eq!(thumbnail(0), [125.0, 171.0, 197.0, 111.0]);

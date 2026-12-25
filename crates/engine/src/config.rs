@@ -1,14 +1,9 @@
-//! Config's items as the PC keeps them, in the system file's `config` section.
-//!
-//! Each sits by its registry key name, its value the registry's string. A key the player never set reads as the PC's
-//! fresh-install default (research/screens.md, "Config's items, keys and defaults").
+//! Config's items, by the PC's registry key names and string values.
 
 use format::tf::Aspect;
 use saves::system::System;
 
-/// Every item the four pages set, with the default a fresh install runs on, given data4's `malie.ini` as shipped.
-/// The sound channels sit in the PC's `Sound` section by `malie.ini [SOUNDDEFAULTVOLUME]`'s names (`0x629910` reads
-/// them at boot, 100 for a missing key); the ini leaves out the master's `MASTER`, so it starts at 100.
+/// A fresh install's values, as the PC ships them.
 const DEFAULTS: [(&str, &str); 25] = [
     ("FullScreen", "FALSE"),
     ("CharaEffectSkip", "FALSE"),
@@ -37,14 +32,10 @@ const DEFAULTS: [(&str, &str); 25] = [
     ("SystemVoice", "0"),
 ];
 
-/// The colour of text read and options picked before under `EnableReadColor`: the owner's pick, lighter than data4's
-/// `malie.ini [SYSTEM] ReadColor`, `#ae1dac`, which is hard to read on a choice's button.
+/// Lighter than the PC's `#ae1dac`, which is hard to read on a choice's button.
 pub const READ_COLOUR: [f32; 3] = [214.0 / 255.0, 150.0 / 255.0, 1.0];
 
-/// The voice page's boxes with a character, `chara01_chk` on.
-///
-/// data4's `malie.ini [CONFIG]` names 22, and the PC draws only those (dialog-19's run). The PC keeps each as the mute flag of the
-/// character's `Sound` entry (`0x6293e0`, a box shows on when it is clear, `0x58045e`); ours are on until the player turns them off.
+/// The voice page's characters, `chara01_chk` on.
 pub const CHARAS: [&str; 22] = [
     "Voice/CHARA01",
     "Voice/CHARA02",
@@ -70,12 +61,10 @@ pub const CHARAS: [&str; 22] = [
     "Voice/CHARA22",
 ];
 
-/// The characters data4's `malie.ini [SOUNDDEFAULTVOLUME]` gives a volume: `CHARA01` to `CHARA16`, 100 each.
+/// `CHARA01` to `CHARA16`.
 const CHARACTERS_AT_FULL: usize = 16;
 
-/// A character's own voice volume, with no slider in this Config: the ini's, or 80 for one it leaves out, as the PC's
-/// loader reads them (`0x629ae0`, default `0x50`). With the voice's 90 the first 16 play at 90 (main-12's voices: -40
-/// hundredths of a dB) and the rest at 72 (sound-volume run 1, characters 17 and 22: -313).
+/// The PC's volume is 80 for a character its ini leaves out.
 fn character_volume(character: Option<usize>) -> f32 {
     if character.is_some_and(|index| index < CHARACTERS_AT_FULL) {
         100.0
@@ -84,7 +73,6 @@ fn character_volume(character: Option<usize>) -> f32 {
     }
 }
 
-/// Whether `character`'s box on Config's voice page is off.
 #[must_use]
 pub fn muted(system: &System, character: Option<usize>) -> bool {
     character
@@ -92,15 +80,8 @@ pub fn muted(system: &System, character: Option<usize>) -> bool {
         .is_some_and(|key| !flag(system, key))
 }
 
-/// The mixer's kind volumes from the sound page, for a voice of `character` (an index into [`characters`]) under
-/// which a voice of `fading` fades out.
-///
-/// The PC's kind volume (`0x626ac0`, the mixer's callback each tick, `0x64a7d0`) is the lane's slider times the
-/// master's over 100, linear; a voice's lane is its character's volume times the voice slider's over 100, and 0 while
-/// the character's box is off (a new voice of that character does not start, reader-12 `mute`). No system voice sounds:
-/// the PC plays one by `0x6262a0`, `skip` once in kind 2 (`0x64aab0`) and the rest as a story voice (`0x626e80`, the
-/// character's lane), but the data's `systemvoice.csv` names no file, so none starts even with `SystemVoice` 1
-/// (leftovers-20 i7).
+/// A muted character's voice plays at 0.
+/// The game's data names no system voice files, so none sounds here either.
 #[must_use]
 pub fn volumes(system: &System, character: Option<usize>, fading: Option<usize>) -> audio::Volumes {
     #[expect(
@@ -127,7 +108,7 @@ pub fn volumes(system: &System, character: Option<usize>, fading: Option<usize>)
     }
 }
 
-/// The character codes of `malie.ini [CONFIG] CHARA<nn>`, in the file's order; the last is the PC's `others`.
+/// In the file's order. The last is the PC's `others`.
 #[must_use]
 pub fn characters(ini: &str) -> Vec<String> {
     let mut in_section = false;
@@ -156,10 +137,7 @@ pub fn characters(ini: &str) -> Vec<String> {
     codes
 }
 
-/// The character voice `name` belongs to, an index into `codes`; `None` when `codes` is empty.
-///
-/// As the PC's `0x627170` and `0x629350` find it: the letters after a leading `v_`, matched against `codes` without case
-/// (`_wcsicmp`), else the last code, `others`.
+/// The letters after `v_`, matched without case, else the last code. `None` when `codes` is empty.
 #[must_use]
 pub fn character(codes: &[String], name: &str) -> Option<usize> {
     let code = name.strip_prefix("v_").map_or("", |rest| {
@@ -174,7 +152,6 @@ pub fn character(codes: &[String], name: &str) -> Option<usize> {
         .or_else(|| codes.len().checked_sub(1))
 }
 
-/// Item `key`'s value: the player's, else the default; an unknown key reads empty.
 #[must_use]
 pub fn get<'s>(system: &'s System, key: &str) -> &'s str {
     system
@@ -192,13 +169,11 @@ pub fn get<'s>(system: &'s System, key: &str) -> &'s str {
         .unwrap_or("")
 }
 
-/// A bool item, true when its value is `TRUE`, as the PC's loader reads it (`0x62b700`).
 #[must_use]
 pub fn flag(system: &System, key: &str) -> bool {
     get(system, key) == "TRUE"
 }
 
-/// Display Aspect Ratio: the stage's shape.
 #[must_use]
 pub fn aspect(system: &System) -> Aspect {
     if get(system, "AspectRatio") == "4:3" {
@@ -208,7 +183,7 @@ pub fn aspect(system: &System) -> Aspect {
     }
 }
 
-/// An int item, its leading digits as `_wtoi` reads them, 0 when it has none.
+/// The leading digits, as `_wtoi` reads them, 0 when there are none.
 #[must_use]
 pub fn int(system: &System, key: &str) -> u32 {
     let value = get(system, key);
@@ -218,7 +193,6 @@ pub fn int(system: &System, key: &str) -> u32 {
     value[..digits].parse().unwrap_or(0)
 }
 
-/// Sets item `key` to `value`, as an option or slider does on the click.
 pub fn set(system: &mut System, key: &str, value: String) {
     match system.config.iter_mut().find(|(each, _)| each == key) {
         Some((_, old)) => *old = value,
@@ -230,7 +204,6 @@ pub fn set(system: &mut System, key: &str, value: String) {
 mod tests {
     use super::*;
 
-    /// A fresh install runs on the PC's defaults; what the player sets reads back, and survives the system file.
     #[test]
     fn items_read_their_defaults_until_set_and_survive_the_system_file() {
         let mut system = System::default();
@@ -247,7 +220,6 @@ mod tests {
         assert_eq!(back.config.len(), 2);
     }
 
-    /// A voice's character is the letters after `v_` in its name, matched without case; an unknown or absent code is `others`.
     #[test]
     fn a_voice_finds_its_character_by_its_name() {
         let ini = "[SYSTEM]\r\nCHARA01=zz\r\n[CONFIG]\r\nVoiceTest=x\r\nCHARA01=aa\r\nCHARA02 = BB\r\nCHARA03=others\r\n";

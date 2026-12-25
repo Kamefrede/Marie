@@ -1,10 +1,4 @@
-//! Extra, `extra/extra.svg`: four tabs and a close button over the title (research/screens.md, "Extra on the PC, read
-//! from a run's draw list").
-//!
-//! On the CG and movie tabs the grid of [`crate::extra_grid`] shows with `extra/cg.svg`'s arrows.
-//!
-//! The title stays drawn under it, then a black quad, then the frame. A tab's change fades the page over 0.3 s,
-//! silent; close, Escape and Circle leave with `cancel`.
+//! Extra: four tabs and a close button over the title.
 
 use gfx::Blend;
 use saves::system::System;
@@ -19,29 +13,20 @@ use crate::title_screen::layer;
 use crate::{Audio, Input, Pictures, SystemSe};
 
 pub const SVG: &str = "screen/extra/extra.svg";
-/// The CG and movie tabs' page: the arrows (the movie tab opens it again, extra-2).
 pub const GRID_SVG: &str = "screen/extra/cg.svg";
-/// The open and the close: `mask_tick time 0.5` (extra-3, 26.03 s and 69.24 s).
 pub const MASK_MS: u32 = 500;
-/// A tab's change: the exe's `<effect class='overlap' time='0.3'>` (`0x722f58`, pushed at `0x57b149`), which has no mask.
 pub const TAB_FADE_MS: u32 = 300;
-/// The title's track fades out over this as Extra opens (`ds_stop` 0.3 s after `sound stop`, extra-3).
 pub const MUSIC_OUT_S: f32 = 0.3;
-/// A page turn's slide: `expo` (curve `0x63f860`) over 300 ms (extra-8).
 const SLIDE: Micros = 300_000;
-/// The pointer's tile's cursor: `expo` in over 300 ms (extra-3 locked, tween at frame 835), drawn over the focus's.
 const HOVER: Micros = 300_000;
-/// The cursor's pulse, 0x7f to 0xfe: each half a 1 s sine in-out, sampled a frame late, and running on across a tab's
-/// change (extra-2, frames 1150 to 1227: evidence/extra-10/pulse.txt).
+/// The pulse runs on across a tab's change.
 const PULSE_HALF: Micros = 1_000_000;
-/// A click's move of the focus: its cursor rises `expo` from where it was to 0xfe over 500 ms, then pulses on from
-/// that peak (extra-3 locked, frames 840 to 851).
 const RISE: Micros = 500_000;
 const ORIGIN: [f32; 2] = [0.0, 0.0];
 const CLOSE: &str = "close_btn";
 const PREV: &str = "pageprev_btn";
 const NEXT: &str = "pagenext_btn";
-/// The 1280x720 frame the grid is placed in, to the page's 1024x576 units.
+/// The grid's 1280x720 frame to the page's 1024x576 units.
 const TO_PAGE: f32 = 1024.0 / 1280.0;
 const HEADER: [f32; 4] = [0.0, 96.0, 1228.0, 48.0];
 const FOOTER: [f32; 4] = [0.0, 656.0, 324.0, 52.0];
@@ -76,14 +61,12 @@ impl Tab {
             .map_or(CLOSE, |(_, id)| id)
     }
 
-    /// The tabs in their order: with the 18+ scenes off there is no scene tab, as it replays nothing else.
     fn shown(adult_scenes: bool) -> impl Iterator<Item = (Self, &'static str)> {
         Self::ALL
             .into_iter()
             .filter(move |(tab, _)| adult_scenes || *tab != Self::Scene)
     }
 
-    /// The tab L (`up` false) or R turns to, wrapping as the tabs sit.
     fn turned(self, up: bool, adult_scenes: bool) -> Self {
         let tabs: Vec<Self> = Self::shown(adult_scenes).map(|(tab, _)| tab).collect();
         let at = tabs.iter().position(|tab| *tab == self).unwrap_or(0);
@@ -91,7 +74,6 @@ impl Tab {
         tabs[if up { at + 1 } else { at + count - 1 } % count]
     }
 
-    /// The grid this tab shows, by place in [`ExtraScreen`]'s grids, and its header and footer pictures.
     const fn grid(self) -> Option<(usize, &'static str, &'static str)> {
         match self {
             Self::Cg => Some((0, "cg_text01", "cg_text02")),
@@ -102,10 +84,9 @@ impl Tab {
     }
 }
 
-/// How far the music tab moves left to stand where the scene tab was.
 const TAB_STEP: u32 = 296;
 
-/// `extra.svg` without the scene tab: the music tab takes its place, so the row has no hole.
+/// The music tab takes the scene tab's place, so the row has no hole.
 pub(crate) fn without_scene_tab(mut svg: String) -> String {
     if let Some(start) = svg.find("<ui:button id='tab_scene_opt'")
         && let Some(len) = svg[start..].find("/>")
@@ -131,66 +112,50 @@ pub(crate) fn without_scene_tab(mut svg: String) -> String {
     svg
 }
 
-/// What an input asks of the screen's caller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
-    /// Another tab shows: the caller fades it in over [`TAB_FADE_MS`].
     Switched,
     Close,
-    /// The CG viewer opens over Extra: the caller sweeps it in through [`VIEWER_MASK`] over [`MASK_MS`].
     View,
-    /// The viewer shows its next variant: the caller fades it in over [`MASK_MS`], no mask.
     Stepped,
-    /// The viewer closes back to the grid through [`VIEWER_MASK`] over [`MASK_MS`].
     Unview,
-    /// A movie opens over Extra: the caller sweeps it in through [`MOVIE_IN_MASK`] over [`MASK_MS`].
     Play,
-    /// The movie ends back to the grid through [`MOVIE_OUT_MASK`] over [`MASK_MS`].
     Unplay,
-    /// The scene tab's row replays: the caller closes Extra and the title and starts the row's label.
     Replay(usize),
 }
 
-/// A movie's open and close masks (extra-3 unlocked-2: `center1` in, `center2` out, 0.5 s each).
 pub const MOVIE_IN_MASK: &str = "center1";
 pub const MOVIE_OUT_MASK: &str = "center2";
 
-/// A movie of the movie tab playing full screen: its name, when it opened, and when it ends once its layer has told.
 struct Playing {
     name: String,
     since: Micros,
     end: Option<Micros>,
 }
 
-/// The CG viewer's open and close mask (extra-3 unlocked-1 and unlocked-2: `lrp`, 0.5 s each).
 pub const VIEWER_MASK: &str = "lrp";
 
-/// The CG viewer: a row's seen variants, the shown one, and when the last mask or fade began, during which a click
-/// is dropped.
+/// A click during the last mask or fade is dropped.
 struct Viewer {
     variants: Vec<String>,
     shown: usize,
     since: Micros,
-    /// How far the picture is moved up, in 1280x720 frame units: [`PAN_REST`] at the open, 0 to [`PAN_MAX`].
+    /// How far the picture is moved up, in 1280x720 frame units.
     pan: f32,
-    /// A press's display x and y and the pan then, while the button is down.
+    /// The press's display x and y and the pan then.
     drag: Option<(f32, f32, f32)>,
 }
 
-/// The viewer's 4:3 picture, 1280x960 in the 1280x720 frame, drawn from y -76.8 at the open (extra-3 unlocked-2,
-/// draws 10 and 11).
+/// Where the picture rests at the open, as on the PC.
 const PAN_REST: f32 = 76.8;
-/// The drag's clamp: 0 to the picture's height less the view's (`0x66ff20`).
 const PAN_MAX: f32 = 960.0 - 720.0;
-/// A pad press's move: a quarter of the range. The PC's handler takes no keys (`0x66f5b0`), so the step is ours.
+/// The PC's viewer takes no keys, so the step is ours.
 const PAN_STEP: f32 = PAN_MAX / 4.0;
 /// Display pixels to 1280x720 frame units.
 const TO_FRAME: f32 = 1280.0 / 960.0;
-/// A lift steps when it lands this close to its press, squared, in 1280x720 frame units: `0x66f9c8` posts code 11 while
-/// the squared travel is below the float 16.0 at `0x7a325c`; a drag of 4 units or more pans only.
+/// A lift this close to its press steps, in 1280x720 frame units. A longer drag only pans.
 const STEP_TRAVEL_SQUARED: f32 = 16.0;
 
-/// A page turn: its start, the page it left, and whether it went to the next.
 #[derive(Clone, Copy)]
 struct Turn {
     start: Micros,
@@ -200,43 +165,36 @@ struct Turn {
 
 pub struct ExtraScreen {
     pub tab: Tab,
-    /// Whether the 18+ scenes are on: their pictures are listed and the scene tab shows.
     adult_scenes: bool,
     frame: Option<Dialog>,
     arrows: Option<Dialog>,
-    /// `extra.svg`'s buttons, then `cg.svg`'s.
     ids: Vec<String>,
-    /// The focus and the pointer, by place in `ids`; no focus while the grid's cursor holds it.
+    /// By place in `ids`. No focus while the grid's cursor holds it.
     buttons: Buttons<usize>,
-    /// The CG tab's grid, the movie tab's, then the scene tab's: each keeps its own page.
     grids: [Grid; 3],
     percents: [u32; 3],
     /// When the cursor's pulse starts, `None` while a button holds the focus.
     cursor: Option<Micros>,
-    /// A click's rise of the focus's cursor: when it began and the alpha it began from.
+    /// When a click's rise began and the alpha it began from.
     rise: Option<(Micros, f32)>,
-    /// The tile the pointer last entered on the shown page and when: its cursor stays as the pointer leaves for a
-    /// button (extra-3 locked, 43.8 s; unlocked-2, 39.9 s) and goes with the tab or the page.
+    /// The cursor stays when the pointer leaves the tile for a button, as on the PC.
     hover: Option<(usize, Micros)>,
     turn: Option<Turn>,
     /// The layers last drawn, so their pictures stay resident while the screen is open.
     drawn: Vec<Layer>,
-    /// The thumbnails of the shown page's neighbours, asked for ahead and kept resident so a slide never waits.
+    /// The neighbour pages' thumbnails, kept resident so a slide never waits.
     ahead: Vec<Layer>,
-    /// The tab and page whose neighbours [`Self::ahead`] holds whole: no draw asks for them again.
+    /// The tab and page whose neighbours `ahead` holds whole.
     ahead_whole: Option<(Tab, usize)>,
     reported: Vec<String>,
-    /// Each CG row's seen variants, the viewer's steps.
     seen_variants: Vec<Vec<String>>,
     viewer: Option<Viewer>,
-    /// The movie tab's names, in its tiles' order.
     movies: Vec<String>,
     playing: Option<Playing>,
     music: Music,
 }
 
 impl ExtraScreen {
-    /// Every place a tap takes: an id and its hit box in display pixels.
     #[must_use]
     pub fn tap_targets(&self) -> Vec<(String, [f32; 4])> {
         if self.viewer.is_some() {
@@ -268,7 +226,6 @@ impl ExtraScreen {
         buttons.chain(tiles).chain(music).collect()
     }
 
-    /// The CG tab shows first (extra-3), each grid from `gallery` and what `system` marks seen.
     #[must_use]
     pub fn new(time: Micros, gallery: &Gallery, system: &System, adult_scenes: bool) -> Self {
         let rows = gallery.cgs_shown(adult_scenes);
@@ -318,8 +275,7 @@ impl ExtraScreen {
                 percent(scenes_seen, scenes.len()),
             ],
             grids: [Grid::new(cgs), Grid::new(movies), Grid::new(scenes)],
-            // The PC's pulse at the grid's focus is at its peak, falling: its trough comes 0.8 to 1.0 s after
-            // `setFocus 0 CGLIST` (extra-2 and extra-3 locked; evidence/extra-10/report.md).
+            // The PC's pulse opens at its peak, falling.
             cursor: Some(time.saturating_sub(PULSE_HALF)),
             rise: None,
             hover: None,
@@ -336,8 +292,7 @@ impl ExtraScreen {
         }
     }
 
-    /// Extra as a replay's end opens it (title.nut's `restoreScene`): the scene tab, the focus on tile `row`. When the 18+
-    /// scenes were turned off inside the replay, it opens as [`Self::new`] does.
+    /// When the 18+ scenes were turned off inside the replay, it opens as [`Self::new`] does.
     #[must_use]
     pub fn restore(
         time: Micros,
@@ -388,7 +343,6 @@ impl ExtraScreen {
         self.ids.iter().position(|each| each == id)
     }
 
-    /// The shown tab's grid.
     fn grid(&self) -> Option<&Grid> {
         self.tab.grid().map(|(at, ..)| &self.grids[at])
     }
@@ -404,7 +358,6 @@ impl ExtraScreen {
             .map(str::to_owned)
     }
 
-    /// The shown page's tile under display point `x`, `y`.
     fn tile(&self, x: f32, y: f32) -> Option<usize> {
         let grid = self.grid()?;
         (0..grid.shown().len()).find(|&at| {
@@ -415,7 +368,6 @@ impl ExtraScreen {
         })
     }
 
-    /// The pad's stops in file order: the tabs, then close.
     fn stops(&self) -> Vec<usize> {
         Tab::shown(self.adult_scenes)
             .map(|(_, id)| id)
@@ -424,7 +376,6 @@ impl ExtraScreen {
             .collect()
     }
 
-    /// Takes one input at `time`: the sound it plays and what it asks of the caller.
     pub fn input(&mut self, time: Micros, input: Input) -> (Option<SystemSe>, Option<Command>) {
         if self.viewer.is_some() {
             return self.view_input(time, input);
@@ -445,11 +396,9 @@ impl ExtraScreen {
                 if let Some(tile) = self.tile(x, y) {
                     self.buttons.hover(time, None);
                     self.hover_tile(time, tile);
-                    // Silent, the focus left where it is (extra-3 locked, 39.67 s).
                     return (None, None);
                 }
                 let over = self.hit(x, y).and_then(|id| self.key(&id));
-                // `mouseover.ogg` on the hover (extra-3).
                 let enters = self.buttons.hover(time, over);
                 return (enters.then_some(SystemSe::Mouseover), None);
             }
@@ -503,8 +452,7 @@ impl ExtraScreen {
         self.tab.grid().map(|(at, ..)| &mut self.grids[at])
     }
 
-    /// Puts the pointer's cursor on tile `at` from `time` when it entered there; another tile than the focus's restarts
-    /// the focus's pulse (extra-3 locked: the pulse's tweens rebuilt at frame 835, the hover's).
+    /// Entering another tile than the focus's restarts the focus's pulse, as on the PC.
     fn hover_tile(&mut self, time: Micros, at: usize) {
         if self.hover.is_some_and(|(tile, _)| tile == at) {
             return;
@@ -516,8 +464,6 @@ impl ExtraScreen {
         }
     }
 
-    /// Puts the focus on tile `at` from a click at `time`: when it moved there, its cursor rises from its alpha then to
-    /// the pulse's peak over [`RISE`] and pulses on from there.
     fn focus_tile(&mut self, time: Micros, at: usize) {
         let moved = self.grid_cursor() != Some(at) || self.cursor.is_none();
         let from = self.cursor_alpha(time).unwrap_or(0.0);
@@ -531,7 +477,6 @@ impl ExtraScreen {
         }
     }
 
-    /// The focus's cursor's alpha at `time`, `None` while a button holds the focus or before its pulse starts.
     fn cursor_alpha(&self, time: Micros) -> Option<f32> {
         let from = self.cursor?;
         if let Some((start, alpha)) = self.rise
@@ -549,9 +494,6 @@ impl ExtraScreen {
         (time >= from).then(|| pulse(time - from))
     }
 
-    /// A pick on the cursor's tile: a locked one plays `error.ogg` and an unlocked one `ok.ogg` (extra-3).
-    /// A pick on the cursor's tile: an unlocked CG row opens the viewer on its first seen variant with `ok`; any
-    /// other pick sounds as [`Self::pick`] does.
     fn open_viewer(&mut self, time: Micros) -> (Option<SystemSe>, Option<Command>) {
         let sound = self.pick();
         if let (Tab::Movie, Some(Pick::Unlocked(row))) = (self.tab, self.grid().map(Grid::pick))
@@ -586,9 +528,6 @@ impl ExtraScreen {
         (Some(SystemSe::Ok), Some(Command::View))
     }
 
-    /// The viewer's input, as the exe's handler `0x66f5b0` takes it: a click or Confirm steps to the next seen variant
-    /// with `ok` (code 11, `0x66f4a0`); past the last one it posts code 10, which closes with `cancel` as the right
-    /// click's code 2 does (`0x66f5e0`); Circle closes the same. Inside a running mask or fade a click is dropped.
     fn view_input(&mut self, time: Micros, input: Input) -> (Option<SystemSe>, Option<Command>) {
         let Some(viewer) = &mut self.viewer else {
             return (None, None);
@@ -613,7 +552,7 @@ impl ExtraScreen {
                 }
                 (None, None)
             }
-            // A drag's lift is no step (`0x66fec0` keeps the press, `0x66f9c8` measures the lift against it).
+            // A drag's lift is no step.
             Input::Tap { .. } if dragged => (None, None),
             Input::Back | Input::Forward => {
                 let step = if input == Input::Back {
@@ -642,8 +581,6 @@ impl ExtraScreen {
         }
     }
 
-    /// A movie's input: a click, Confirm or Circle ends it, silent (`App_EndModal 1`, extra-3 unlocked-2); the pointer's
-    /// move does not.
     fn play_input(&mut self, input: Input) -> Option<Command> {
         match input {
             Input::Tap { .. } | Input::Confirm | Input::Cancel | Input::Menu => {
@@ -655,12 +592,10 @@ impl ExtraScreen {
         }
     }
 
-    /// Whether a movie of the movie tab plays.
     pub const fn plays_movie(&self) -> bool {
         self.playing.is_some()
     }
 
-    /// The movie's own end, once `time` passes it: it closes as a click does.
     pub fn tick(&mut self, time: Micros) -> Option<Command> {
         let end = self.playing.as_ref()?.end?;
         if time < end {
@@ -678,8 +613,6 @@ impl ExtraScreen {
         }
     }
 
-    /// A pad direction: over the tiles, up out of the top row to the shown tab and down out of the grid to close; from
-    /// a tab down, or from close up, back to the grid. Whether the focus moved.
     fn step(&mut self, time: Micros, input: Input) -> bool {
         let (columns, rows) = match input {
             Input::Left => (-1, 0),
@@ -730,8 +663,7 @@ impl ExtraScreen {
         self.buttons.step(time, &stops, input.forward())
     }
 
-    /// Turns the shown grid's page at `time`, silent (extra-2): the cursor hides while the pages slide and starts on
-    /// the first tile, its pulse from the slide's end.
+    /// The cursor hides while the pages slide.
     fn turn_page(&mut self, time: Micros, next: bool) {
         let Some(grid) = self.grid_mut() else {
             return;
@@ -772,11 +704,9 @@ impl ExtraScreen {
             self.buttons.set(time, None, self.buttons.over());
             self.cursor.get_or_insert(time);
         }
-        // No sound on a tab's click (extra-3).
         (None, Some(Command::Switched))
     }
 
-    /// Button `id`'s state at `time`: a tab is `on` while its page shows.
     fn state(&self, id: &str, time: Micros) -> (&'static str, f32) {
         let current = Tab::of(id).is_some_and(|tab| tab == self.tab);
         let Some(key) = self.key(id) else {
@@ -798,22 +728,18 @@ impl ExtraScreen {
         (name, seconds)
     }
 
-    /// Takes the mixer's report that the music channel `sounds`: a music tab track's end, see [`Music::tick`].
     pub fn tick_music(&mut self, sounds: bool) -> Option<SystemSe> {
         self.music.tick(sounds)
     }
 
-    /// What the music tab asks of the mixer by `time`.
     pub fn audio(&mut self, time: Micros) -> Vec<Audio> {
         self.music.audio(time)
     }
 
-    /// The layers last drawn and the thumbnails asked ahead: [`crate::Engine::textures`] keeps their pictures resident.
     pub fn drawn(&self) -> impl Iterator<Item = &Layer> {
         self.drawn.iter().chain(&self.ahead)
     }
 
-    /// The grid's quads at `time`: the slide while it runs, the cursor once it is over.
     fn quads(&self, time: Micros) -> Vec<Quad> {
         let Some((at, ..)) = self.tab.grid() else {
             return Vec::new();
@@ -849,9 +775,7 @@ impl ExtraScreen {
         self.grids[at].quads(self.percents[at], cursor, hover, slide)
     }
 
-    /// Loads what `time` shows and returns the black quad and the frame over the title, and on the CG and movie tabs
-    /// their header, footer, grid and arrows. A frame whose pictures are still loading is never half shown. Failures
-    /// join `missing` once.
+    /// A frame whose pictures are still loading is never half shown.
     pub fn draw(
         &mut self,
         frame: u64,
@@ -928,7 +852,7 @@ impl ExtraScreen {
             let paged = self.grid().is_some_and(|grid| grid.pages() > 1);
             if let Some(dialog) = self.arrows.as_ref().filter(|_| paged) {
                 for placed in dialog.resolve(|id| self.state(id, time)) {
-                    // Only the arrows: the file's other pictures are the exe's templates, placed by its builders.
+                    // Only the arrows: the file's other pictures are templates.
                     let (Paint::Picture(href), Some(_)) = (placed.paint, placed.button) else {
                         continue;
                     };
@@ -962,8 +886,6 @@ impl ExtraScreen {
         layers
     }
 
-    /// Asks for the thumbnails of the pages beside the shown one, so a turn finds them resident: not while the shown
-    /// page still `loading`, and not again once they are all in.
     fn ask_ahead(&mut self, loading: bool, pictures: &mut impl Pictures) {
         if loading {
             return;
@@ -992,8 +914,7 @@ impl ExtraScreen {
     }
 }
 
-/// `seen` × 100 over `total`, floored, and 1 when at least one is seen and the floor is 0, as the CG tab's
-/// [`extra::percent`]: the movie tab's own rule is unread (extra-3's locked run shows `1` for one movie of 58).
+/// Floored, but 1 when at least one is seen.
 fn percent(seen: usize, total: usize) -> u32 {
     if total == 0 {
         return 0;
@@ -1002,7 +923,6 @@ fn percent(seen: usize, total: usize) -> u32 {
     if floor == 0 && seen > 0 { 1 } else { floor }
 }
 
-/// The cursor's alpha `since` its pulse started: 0.5 to 1 and back.
 fn pulse(since: Micros) -> f32 {
     #[expect(
         clippy::cast_precision_loss,
@@ -1013,8 +933,6 @@ fn pulse(since: Micros) -> f32 {
 }
 
 impl ExtraScreen {
-    /// The viewer's variant `name` over a black quad, Extra not drawn under it (the title is, as the PC's draws 1 to 9),
-    /// 1280 wide from y `-pan` in the 1280x720 frame.
     fn draw_viewer(
         &mut self,
         frame: u64,
@@ -1023,8 +941,7 @@ impl ExtraScreen {
         pictures: &mut impl Pictures,
         missing: &mut Vec<(u64, String)>,
     ) -> Vec<Layer> {
-        // At most the shown variant and the next one resident: the next is asked for ahead, as the story's pictures
-        // are.
+        // At most the shown variant and the next one are resident.
         let next = self.viewer.as_ref().and_then(|viewer| {
             viewer
                 .variants
@@ -1060,8 +977,7 @@ impl ExtraScreen {
 }
 
 impl ExtraScreen {
-    /// The playing movie full screen over black, through the story's own movie layer: its clock starts at the open,
-    /// it plays once. A movie that fails to open joins `missing` and closes at once (the caller's next tick).
+    /// A movie that fails to open joins `missing` and closes at the caller's next tick.
     fn draw_movie(
         &mut self,
         frame: u64,
@@ -1093,19 +1009,16 @@ impl ExtraScreen {
     }
 }
 
-/// A CG variant's picture, as the PC's viewer opens it (extra-3 unlocked-2's `dl_picture`).
 fn variant(name: &str) -> String {
     format!("data/picture/event/{name}.dzi")
 }
 
-/// Thumbnail `name`'s archive path (`0x3187e8`).
 #[must_use]
 pub fn thumbnail(name: &str) -> String {
     format!("data/picture/event/thumbnl/{name}.png")
 }
 
-/// Grid quad `quad` drawn from `picture`, its 1280x720 rect through the page's scale to the display. A screen picture
-/// keeps its own shape, scaled by width as [`layer`] scales one; a thumbnail fills its rect.
+/// A screen picture keeps its own shape, scaled by width. A thumbnail fills its rect.
 fn quad_layer(quad: &Quad, picture: Layer) -> Layer {
     let [x, y, width, height] = quad.rect.map(|value| value * TO_PAGE);
     let scale = match quad.picture {
@@ -1127,7 +1040,6 @@ fn quad_layer(quad: &Quad, picture: Layer) -> Layer {
     }
 }
 
-/// The PC's dark quad between the title and the frame (extra-3, draw 10): over the whole display.
 const fn black() -> Layer {
     Layer {
         content: Content::Fill {
@@ -1148,7 +1060,6 @@ const fn black() -> Layer {
 mod tests {
     use super::*;
 
-    /// The frame with two tabs and close, each tab's `on` look its own picture, and the grid's page with its arrows.
     struct Svg;
 
     impl Pictures for Svg {
@@ -1201,7 +1112,6 @@ mod tests {
         }
     }
 
-    /// [`Svg`]'s pictures, the story pictures asked for in order.
     struct Asked(Vec<String>);
 
     impl Pictures for Asked {
@@ -1246,12 +1156,10 @@ mod tests {
             .collect()
     }
 
-    /// 25 CG rows, two pages: the first row seen by its second variant, the 21st locked; three movies, one seen.
     fn screen() -> ExtraScreen {
         screen_seeing(&[])
     }
 
-    /// [`screen`] with the CG variants `seen` seen too.
     fn screen_seeing(seen: &[&str]) -> ExtraScreen {
         let gallery = Gallery {
             all_ages_cgs: Vec::new(),
@@ -1278,15 +1186,12 @@ mod tests {
         ExtraScreen::new(PULSE_HALF, &gallery, &system, true)
     }
 
-    /// Tile `at`'s middle on the display.
     fn tile(at: usize) -> Input {
         let [x, y, w, h] = extra_grid::thumbnail(at);
         let [x, y] = to_display([(x + w / 2.0) * TO_PAGE, (y + h / 2.0) * TO_PAGE]);
         Input::Tap { x, y }
     }
 
-    /// The beside pages' thumbnails are asked for once they are whole, not again on every draw, and stay counted in
-    /// [`ExtraScreen::drawn`] so [`crate::Engine::textures`] keeps them resident; a page turn asks for its own.
     #[test]
     fn the_beside_pages_are_asked_once_and_stay_counted() {
         let mut screen = screen_seeing(&["c22_a"]);
@@ -1320,9 +1225,6 @@ mod tests {
         assert!(missing.is_empty(), "{missing:?}");
     }
 
-    /// The CG tab opens on page 1: black, frame, header, footer, the tiles, the cursor, the page dots and the percent,
-    /// the arrows, then close and the tabs; a locked tile plays `error`, an unlocked one opens the viewer with `ok`,
-    /// Escape closes the viewer and then Extra.
     #[test]
     fn the_grid_draws_and_a_pick_sounds_by_its_lock() {
         let mut screen = screen();
@@ -1330,7 +1232,6 @@ mod tests {
         let layers = screen.draw(0, 0, &mut Svg, &mut missing);
         assert!(missing.is_empty(), "{missing:?}");
         let shown = shades(&layers);
-        // 20 frames, one thumbnail with its 2 dots, the cursor, 2 page dots and `p_on`, the percent `2` (1 of 50).
         assert_eq!(shown.len(), 2 + 2 + 20 + 3 + 1 + 3 + 1 + 2 + 3);
         assert_eq!(shown[..2], [0, 1]);
         assert_eq!(
@@ -1354,8 +1255,6 @@ mod tests {
         );
     }
 
-    /// The scene tab: `scene.csv`'s 14 rows on one page with no page dots and no arrows, a tile open when its label
-    /// has a read mark showing its picture, the percent `7` (1 of 14); a locked pick plays `error`, an open one replays.
     #[test]
     fn the_scene_tab_opens_a_tile_by_its_labels_read_mark() {
         let mut screen = screen();
@@ -1364,7 +1263,6 @@ mod tests {
         let layers = screen.draw(0, 0, &mut Svg, &mut missing);
         assert!(missing.is_empty(), "{missing:?}");
         let shown = shades(&layers);
-        // black, frame, header, footer, 14 frames, one picture, the cursor, the percent, then close and the tabs.
         assert_eq!(shown.len(), 2 + 2 + 14 + 1 + 1 + 1 + 3);
         assert!(!shown.contains(&4), "no arrows: {shown:?}");
         assert_eq!(
@@ -1384,8 +1282,6 @@ mod tests {
         );
     }
 
-    /// R turns the page in silence: both pages slide side by side with no cursor, a second R mid-slide turns again
-    /// from where the grid stands, and the cursor comes back on the first tile at the slide's end, its pulse from 0.5.
     #[test]
     fn a_turn_slides_both_pages_and_the_cursor_returns_on_the_first_tile() {
         let mut screen = screen();
@@ -1421,8 +1317,6 @@ mod tests {
         ));
     }
 
-    /// The pad walks the tiles, leaves the top row for the shown tab, goes on to the movie tab, whose grid keeps its
-    /// own page, and the CG tab keeps its page when it shows again.
     #[test]
     fn the_pad_leaves_the_grid_for_the_tabs_and_each_tab_keeps_its_page() {
         let mut screen = screen();
@@ -1471,8 +1365,6 @@ mod tests {
         assert_eq!(screen.grids[0].page, 1);
     }
 
-    /// A tab's click leaves the cursor's pulse running: extra-2's two clicks at 32.2 s and 34.7 s keep its 2 s period
-    /// from 29.0 s.
     #[test]
     fn a_tabs_change_keeps_the_cursors_pulse() {
         let mut screen = screen();
@@ -1495,9 +1387,6 @@ mod tests {
         );
     }
 
-    /// The pointer on tile 1 draws a second cursor there, silent, `expo` in over 300 ms over the focus's, which stays
-    /// on tile 0; leaving for close keeps it; a click moves the focus there, its pulse from 0.5 (extra-3 locked,
-    /// frames 830 to 860).
     #[test]
     fn the_pointer_on_a_tile_draws_its_own_cursor_and_a_click_moves_the_focus() {
         let mut screen = screen();
@@ -1552,7 +1441,6 @@ mod tests {
         );
     }
 
-    /// The cursor opens at its pulse's peak whatever the engine's clock reads.
     #[test]
     fn the_pulse_opens_at_its_peak() {
         let gallery = Gallery {
@@ -1571,8 +1459,6 @@ mod tests {
         assert!(cursor.is_some_and(|quad| (quad.alpha - 1.0).abs() < 1e-6));
     }
 
-    /// `82_d`, `89_f` and `30_d`, which `cg.csv` omits, join their groups' rows: each shows in its tile's viewer once
-    /// seen and is absent before (scoreboard A3).
     #[test]
     fn the_omitted_variants_show_in_their_rows_viewer_once_seen() {
         let gallery = Gallery::new(
@@ -1612,9 +1498,6 @@ mod tests {
         }
     }
 
-    /// An unlocked CG tile opens the viewer on its row's first seen variant with `ok`; a click inside the 0.5 s mask
-    /// is dropped; a click after it steps with `ok`; a click after the last seen variant closes with `cancel`, as
-    /// Circle and the right click do; the cursor stays on its tile (extra-3 unlocked-1 and unlocked-2).
     #[test]
     fn the_viewer_opens_steps_and_closes() {
         let gallery = Gallery {
@@ -1681,8 +1564,6 @@ mod tests {
         assert!(screen.viewer.is_none());
     }
 
-    /// A pick on a seen movie plays `ok` and opens it; the pointer's move leaves it playing; a click ends it, silent;
-    /// its own end does the same; a movie that fails to open says so and ends at once.
     #[test]
     fn a_seen_movie_plays_and_a_click_or_its_end_closes_it() {
         let mut screen = screen();
@@ -1723,8 +1604,6 @@ mod tests {
         assert_eq!(screen.tick(6_000_000), Some(Command::Unplay));
     }
 
-    /// The music tab's track fades out and holds while a movie plays; the movie's close, by a click or its end, plays
-    /// it on from the fade's start with a 300 ms rise (extra-13, 170.87 and 182.24 s).
     #[test]
     fn a_movies_close_plays_the_music_tabs_track_on_with_a_rise() {
         let mut screen = screen();
@@ -1796,9 +1675,6 @@ mod tests {
         }
     }
 
-    /// A drag pans the 4:3 picture from its rest at -76.8, clamped to 0 .. 240, and its lift is no step; a lift with
-    /// under 4 frame units of travel steps, as the PC's (`0x7a325c`); Up and Down pan a quarter of the range; a step puts
-    /// the next variant at rest.
     #[test]
     fn a_drag_pans_the_viewer_and_its_lift_is_no_step() {
         let gallery = Gallery {
@@ -1843,8 +1719,6 @@ mod tests {
         assert_eq!(pan(&screen), Some(PAN_REST));
     }
 
-    /// With the 18+ scenes off, Extra has three tabs with no hole between them: the music tab stands where the scene tab
-    /// was, and L and R pass from one neighbour to the other.
     #[test]
     fn the_scene_tab_goes_with_the_18_plus_scenes_and_leaves_no_hole() {
         let svg = "<image id='tab_music_n' x='940' y='0'/><image id='tab_scene_n' x='644' y='0'/>\

@@ -1,11 +1,4 @@
-//! Extra's music tab, `extra/music.svg` (research/screens.md, "Music tab" and "A track played").
-//!
-//! `music.csv`'s tracks show as `title_NN` pictures, three columns of ten a page, the bar under the focused row, and `prev`, `stop`, `play`,
-//! `next` and the page arrows.
-//!
-//! A row's click focuses it and plays its track at once, silent. `play` pauses (`check`, the volume to 0 over 0.29 s,
-//! then the track holds where it is) and resumes (`check`, from silence to the volume over 0.25 s). `next` and `prev`
-//! fade the track out over 0.29 s, then start their row's. `stop` fades out over 0.3 s.
+//! Extra's music tab. A row's click plays its track at once, and `next` and `prev` fade the track out first.
 
 use scene::screen::{Paint, Placed};
 use scene::{Layer, Micros, Tween};
@@ -15,57 +8,44 @@ use crate::title_screen::layer;
 use crate::{Audio, Input, Pictures, SystemSe};
 
 pub const SVG: &str = "screen/extra/music.svg";
-/// Rows a page: three columns of [`COLUMN`].
 const PAGE: usize = 30;
 const COLUMN: usize = 10;
-/// The pause's fade and the skip's (`next`, `prev`): 45 to 0 a step a frame over 0.29 s (extra-3 music, 37.50 s).
 const OUT: Micros = 290_000;
-/// The resume's rise: 8 to 45 over 0.25 s (extra-3 music).
 const RESUME_S: f32 = 0.25;
 const STOP_S: f32 = 0.3;
-/// A movie's close starts the held track again from its place with a 300 ms rise (extra-13, 182.24 s: `a5`).
 const AFTER_MOVIE_MS: u32 = 300;
-/// The bar under a row: 368×20, 21 below the row's `item` rect's top (`cursor` 84,184 under `item01` 84,163).
+/// In 1280x720 frame units, as the drop below.
 const BAR: [f32; 2] = [368.0, 20.0];
 const BAR_DROP: f32 = 21.0;
-/// `cursor`'s own size, the CG grid's (extra-3).
 const CURSOR: [f32; 2] = [200.0, 116.0];
-/// The root's units per 1280x720 frame unit: `music.svg`'s `scale(0.8)`.
+/// The root's units per 1280x720 frame unit.
 const TO_ROOT: f32 = 0.8;
-/// The glow sits 5 page px above its title: PC y 155 for 160 (extra-12), 579 for 584 (extra-13, frame 2310).
 const GLOW_RISE: f32 = 5.0 * TO_ROOT;
-/// The buttons the pad's focus reaches below the rows, left to right.
 const BUTTONS: [&str; 4] = ["prev_btn", "stop_btn", "play_chk", "next_btn"];
 const PREV_PAGE: &str = "pageprev_btn";
 const NEXT_PAGE: &str = "pagenext_btn";
 
-/// Where the pad's focus is on the tab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Focus {
     Row,
-    /// One of [`BUTTONS`], by place.
     Button(usize),
 }
 
 struct Playing {
     row: usize,
     paused: bool,
-    /// Whether a movie of the movie tab holds the track where it was.
+    /// A movie holds the track where it was.
     held: bool,
-    /// Whether the mixer has reported the track sounding: its end is the report going silent after.
+    /// The mixer has reported the track sounding. Its end is the report going silent after.
     sounded: bool,
 }
 
 pub struct Music {
-    /// Each row's `bgm/` track, `music.csv`'s fields in order.
     tracks: Vec<String>,
     dialog: Option<Dialog>,
-    /// The focused row: the bar is under it.
     pub row: usize,
     pub page: usize,
-    /// The row under the pointer: its title glows.
     hover: Option<usize>,
-    /// The pad's focus when the tab holds it.
     pub focus: Option<Focus>,
     playing: Option<Playing>,
     /// What the mixer is asked next, and what it is asked once a fade ends.
@@ -73,8 +53,7 @@ pub struct Music {
     due: Option<(Micros, Audio)>,
 }
 
-/// The tracks of `music.csv`'s text: every field of every line, in order, padded to two digits as the PC opens the
-/// first row's `1` as `bgm/01.ogg` (extra-3 music, 34.50 s).
+/// Every field of every line, padded to two digits as the track files are named.
 #[must_use]
 pub fn tracks(csv: &str) -> Vec<String> {
     csv.trim_start_matches('\u{feff}')
@@ -87,7 +66,6 @@ pub fn tracks(csv: &str) -> Vec<String> {
 }
 
 impl Music {
-    /// Every place a tap takes: an id and its hit box in display pixels.
     #[must_use]
     pub fn tap_targets(&self) -> Vec<(String, [f32; 4])> {
         let rows = self.shown().filter_map(|row| {
@@ -119,10 +97,6 @@ impl Music {
         }
     }
 
-    /// Loads `music.svg`: whether it is ready.
-    ///
-    /// # Errors
-    /// The file failed to load or parse.
     pub fn load(&mut self, pictures: &mut impl Pictures) -> Result<bool, String> {
         if self.dialog.is_none() {
             self.dialog = Dialog::load(pictures, SVG)?;
@@ -139,12 +113,10 @@ impl Music {
         first..(first + PAGE).min(self.tracks.len())
     }
 
-    /// Row `row`'s `item` rect in the root's units, left, top, right, bottom.
     fn item(&self, row: usize) -> Option<[f32; 4]> {
         self.dialog.as_ref()?.rect(&format!("item{:02}", row + 1))
     }
 
-    /// The shown page's row under display point `x`, `y`.
     fn row_at(&self, x: f32, y: f32) -> Option<usize> {
         self.shown().find(|&row| {
             self.item(row).is_some_and(|[left, top, right, bottom]| {
@@ -159,19 +131,16 @@ impl Music {
         self.dialog.as_ref()?.hits([0.0, 0.0], x, y).next()
     }
 
-    /// Whether a track sounds, not paused: `play` draws `play_c`.
     #[must_use]
     pub fn sounds(&self) -> bool {
         self.playing.as_ref().is_some_and(|playing| !playing.paused)
     }
 
-    /// The row playing or paused.
     #[must_use]
     pub fn playing(&self) -> Option<usize> {
         self.playing.as_ref().map(|playing| playing.row)
     }
 
-    /// What the mixer is asked by `time`: the inputs' asks, then a fade's end once due.
     pub fn audio(&mut self, time: Micros) -> Vec<Audio> {
         if self.due.as_ref().is_some_and(|(at, _)| time >= *at)
             && let Some((_, audio)) = self.due.take()
@@ -181,7 +150,7 @@ impl Music {
         std::mem::take(&mut self.audio)
     }
 
-    /// Takes one input on the tab: `None` when the tab does not take it (a tab, close, Up out of the top row).
+    /// `None` when the tab does not take the input.
     pub fn input(&mut self, time: Micros, input: Input) -> Option<Option<SystemSe>> {
         match input {
             Input::Hover { x, y } => {
@@ -216,8 +185,6 @@ impl Music {
         }
     }
 
-    /// A pad direction over the rows, down from a column's foot to the buttons and up from them back: whether it
-    /// moved. Up out of a column's top leaves the tab.
     fn step(&mut self, input: Input) -> bool {
         let Some(focus) = self.focus else {
             return false;
@@ -266,12 +233,10 @@ impl Music {
         }
     }
 
-    /// Takes the pad's focus from the tab above, on the focused row.
     pub const fn enter(&mut self) {
         self.focus = Some(Focus::Row);
     }
 
-    /// Turns the page, silent: the focus goes to the new page's first row.
     fn turn(&mut self, next: bool) {
         let pages = self.pages();
         self.page = if next {
@@ -283,7 +248,6 @@ impl Music {
         self.hover = None;
     }
 
-    /// Focuses `row` and starts its track at once, at full play volume (the kind volume is Config's music).
     fn play(&mut self, row: usize) {
         let Some(track) = self.tracks.get(row) else {
             return;
@@ -300,9 +264,7 @@ impl Music {
         });
     }
 
-    /// Takes the mixer's report that the music channel `sounds`: a playing track that sounded and fell silent has
-    /// ended, so the focus moves to the next row, wrapping, with `focus`, and its track starts at once (extra-13,
-    /// row 21 from 72.93 s). A pause or a fade under way is no end.
+    /// A playing track that sounded and fell silent has ended, so the next row starts. A pause or a fade is no end.
     pub fn tick(&mut self, sounds: bool) -> Option<SystemSe> {
         let playing = self
             .playing
@@ -336,8 +298,6 @@ impl Music {
         None
     }
 
-    /// `play`: pauses a sounding track, resumes a paused one, and starts the focused row, silent, when none plays
-    /// (extra-13's PC run).
     fn pause_or_resume(&mut self, time: Micros) -> Option<SystemSe> {
         let Some(playing) = &mut self.playing else {
             self.play(self.row);
@@ -363,8 +323,6 @@ impl Music {
         Some(SystemSe::Check)
     }
 
-    /// `next` or `prev`: the row beside the playing one (or the focused one), wrapping, silent; a sounding track
-    /// fades out first. With no track playing or paused it only moves the focus, with `focus` (extra-13's PC run).
     fn skip(&mut self, time: Micros, next: bool) -> Option<SystemSe> {
         let count = self.tracks.len();
         if count == 0 {
@@ -398,15 +356,12 @@ impl Music {
         None
     }
 
-    /// Fades the track out and holds it at the place the fade started.
     fn fade_and_hold(&mut self, time: Micros) {
         self.audio.push(Audio::MusicMark);
         self.audio.push(fade_out());
         self.due = Some((time + OUT, Audio::MusicHold { held: true }));
     }
 
-    /// A movie of the movie tab opens: a sounding track pauses as `play` pauses it (extra-13, 170.87 s: `pasue_time`,
-    /// then 45 to 0 by 171.16 s), until [`Music::after_movie`].
     pub fn hold_for_movie(&mut self, time: Micros) {
         let Some(playing) = self.playing.as_mut().filter(|playing| !playing.paused) else {
             return;
@@ -415,8 +370,6 @@ impl Music {
         self.fade_and_hold(time);
     }
 
-    /// A movie's close: the track [`Music::hold_for_movie`] held starts again from its place, rising over 300 ms
-    /// (extra-13, 182.24 s: the last played track from `a3` 82562 ms with `a5` 300).
     pub fn after_movie(&mut self) {
         let Some(playing) = self.playing.as_mut().filter(|playing| playing.held) else {
             return;
@@ -435,7 +388,7 @@ impl Music {
         });
     }
 
-    /// Stops the track at once, no fade: the PC does so when a CG opens (extra-13's PC run).
+    /// The PC stops the track with no fade when a CG opens.
     pub fn stop_now(&mut self) {
         if self.playing.take().is_some() {
             self.due = None;
@@ -443,8 +396,6 @@ impl Music {
         }
     }
 
-    /// The tab's layers at `time` in the PC's order: the bar, each title (the playing one's and the pointer's glowing
-    /// over it), `music_frame`, then the buttons. `found` gives a screen picture by path.
     pub fn draw(&self, time: Micros, found: &mut impl FnMut(&str) -> Option<Layer>) -> Vec<Layer> {
         let Some(dialog) = &self.dialog else {
             return Vec::new();
@@ -483,7 +434,6 @@ impl Music {
                 false,
             );
         }
-        // Every page's titles, as the PC draws them: the other pages' sit beside the view.
         for row in 0..self.tracks.len() {
             let name = format!("title_{:02}", row + 1);
             let Some(rect) = dialog.rect(&format!("{name}_n")) else {
@@ -549,7 +499,6 @@ fn start(track: &str) -> Audio {
         volume: Some(1.0),
         fade: 0.0,
         rise_ms: 0,
-        // The PC's sound call's last argument, 0 for a track and 1 for the title's (extra-13, 72.93 s and 191.86 s).
         looping: false,
     }
 }
@@ -572,7 +521,6 @@ pub(crate) mod tests {
     use gfx::Blend;
     use scene::Content;
 
-    /// Three rows in the first column, the four buttons, `play_chk` drawing `c` while on.
     pub struct Svg;
 
     impl Pictures for Svg {
@@ -655,7 +603,6 @@ pub(crate) mod tests {
         music
     }
 
-    /// The middle of root rect `id` on the display.
     fn tap(music: &Music, id: &str) -> Input {
         let [left, top, right, bottom] = music.dialog.as_ref().unwrap().rect(id).unwrap();
         let [x, y] = to_display([f32::midpoint(left, right), f32::midpoint(top, bottom)]);
@@ -691,8 +638,6 @@ pub(crate) mod tests {
         assert_eq!(tracks("\u{feff}1,02,,13\r\n4\n"), ["01", "02", "13", "04"]);
     }
 
-    /// A row's click focuses it and plays its track at once, silent; the bar and the glow follow it; `play` then
-    /// draws its `on` look.
     #[test]
     fn a_rows_click_plays_its_track_at_once() {
         let mut music = music();
@@ -720,8 +665,6 @@ pub(crate) mod tests {
         assert_eq!(shades, [1, 11, 12, 12, 13, 2, 3, 3, 4, 3]);
     }
 
-    /// `play` pauses with `check`: the volume to 0 over 0.29 s, then the track holds; again, it resumes with `check`
-    /// from where it held, rising over 0.25 s.
     #[test]
     fn play_pauses_and_resumes() {
         let mut music = music();
@@ -755,8 +698,6 @@ pub(crate) mod tests {
         assert!(music.sounds());
     }
 
-    /// A track does not loop: once the mixer has reported it sounding and then silent, the focus moves to the next row
-    /// with `focus` and its track starts, wrapping; a paused track's silence and a fade under way are no end.
     #[test]
     fn a_tracks_end_starts_the_next_row() {
         let mut music = music();
@@ -776,8 +717,6 @@ pub(crate) mod tests {
         assert_eq!(music.tick(false), Some(SystemSe::Focus));
     }
 
-    /// A movie fades a sounding track out over 0.29 s and holds it, and its silence then is no end; the movie's close starts the track
-    /// again from its place with a 300 ms rise (extra-13, 181.90 s). A paused track stays paused through a movie.
     #[test]
     fn a_movie_holds_the_track_and_its_close_starts_it_again_from_its_place() {
         let mut music = music();
@@ -817,7 +756,6 @@ pub(crate) mod tests {
         assert_eq!(music.audio(2_000_000), [], "a paused track stays paused");
     }
 
-    /// `next` fades the track out over 0.29 s, then starts the next row's; `prev` wraps; `stop` fades out over 0.3 s.
     #[test]
     fn next_and_prev_fade_then_start_and_stop_fades_out() {
         let mut music = music();
@@ -834,8 +772,6 @@ pub(crate) mod tests {
         assert_eq!(music.playing(), None);
     }
 
-    /// As the PC (extra-13): `play` with nothing played starts the focused row, silent; with the track stopped,
-    /// `prev` and `next` only move the focus, with `focus`, wrapping; a CG's open stops the track at once.
     #[test]
     fn stopped_play_starts_the_focused_row_and_stopped_steps_only_move_the_focus() {
         let mut music = music();
@@ -856,8 +792,6 @@ pub(crate) mod tests {
         assert_eq!(music.playing(), None);
     }
 
-    /// The pad: down the rows and on to the buttons, Confirm plays the focused row or presses the focused button,
-    /// and Up out of the top row leaves the tab.
     #[test]
     fn the_pad_walks_the_rows_and_the_buttons() {
         let mut music = music();
