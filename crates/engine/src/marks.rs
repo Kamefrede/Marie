@@ -85,7 +85,7 @@ pub enum Running {
 impl Running {
     /// The arrow and the word, each with its left edge on the display.
     fn cells(self, aspect: Aspect) -> [(Cell, [f32; 2]); 2] {
-        let (margin, lift) = match aspect {
+        let (margin, raise) = match aspect {
             Aspect::Wide => (0.0, 0.0),
             Aspect::Standard => (STANDARD_BAR, STANDARD_LIFT),
         };
@@ -98,8 +98,8 @@ impl Running {
             Self::Skip => WIDTH - margin - inwards - cell.size[0],
         };
         [
-            (arrow, [left(arrow, ARROW_IN), ARROW_TOP - lift]),
-            (word, [left(word, WORD_IN), WORD_TOP - lift]),
+            (arrow, [left(arrow, ARROW_IN), ARROW_TOP - raise]),
+            (word, [left(word, WORD_IN), WORD_TOP - raise]),
         ]
     }
 
