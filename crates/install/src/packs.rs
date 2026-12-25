@@ -1,5 +1,7 @@
-//! `packs.dat`, the archive of everything the converter made of the pictures and movies: the picture packs, the movies'
-//! MP4s and frames, and the preview's sound. The Vita opens one file where a file for each took it 12 ms each to look up.
+//! `packs.dat`, the archive of everything the converter made of the pictures and movies.
+//!
+//! It holds the picture packs, the movies' MP4s and frames, and the preview's sound. The Vita opens one file where a file
+//! for each took it 12 ms each to look up.
 //!
 //! It is a LIBP archive with no cipher. While a run converts, it is [`PART`]: the files one after another in the order of
 //! the run's list, behind room for the index, and [`LIST`] gets a line for each once its bytes are written. A killed run
@@ -7,7 +9,8 @@
 //! runs over the same archives write the same bytes, stopped or not.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File, OpenOptions};
+use std::fmt::Write as _;
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{BufRead as _, BufReader, Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex, PoisonError};
@@ -22,6 +25,8 @@ use crate::libp::{ALIGN as KIB, Records};
 
 const PART: &str = "packs.dat.part";
 const LIST: &str = "packs.list.part";
+/// Held while a run writes into the folder.
+const LOCK: &str = "converter.lock";
 
 /// Changed when a build writes other packs or movies from the same archives, so a rerun replaces them.
 const VERSION: u32 = 1;
@@ -214,8 +219,9 @@ impl<'a> Packs<'a> {
             ));
         }
         let size = u32::try_from(bytes.len()).map_err(|_| format!("{path}: too large"))?;
-        open.append(path, bytes, start, size)
-            .map_err(|error| crate::io_error(&self.folder.join(PART), &error))
+        let written = open.append(path, bytes, start, size);
+        drop(state);
+        written.map_err(|error| crate::io_error(&self.folder.join(PART), &error))
     }
 
     /// Writes the index and gives the file its name.
@@ -336,32 +342,57 @@ impl Open {
     }
 }
 
-/// Hands out the results of jobs worked on side by side in the jobs' order.
+/// Hands out the results of jobs worked on side by side in the jobs' order, up to the first failure: a result past it
+/// would stand in another place than in a run without one.
 pub struct InOrder<T> {
-    /// The next job's number, and the finished ones after it.
-    state: Mutex<(usize, BTreeMap<usize, T>)>,
+    state: Mutex<Turns<T>>,
     moved: Condvar,
 }
 
+struct Turns<T> {
+    next: usize,
+    /// The finished ones after `next`.
+    waiting: BTreeMap<usize, T>,
+    is_stopped: bool,
+}
+
+impl<T> Default for InOrder<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl<T> InOrder<T> {
+    #[must_use]
     pub const fn new() -> Self {
         Self {
-            state: Mutex::new((0, BTreeMap::new())),
+            state: Mutex::new(Turns {
+                next: 0,
+                waiting: BTreeMap::new(),
+                is_stopped: false,
+            }),
             moved: Condvar::new(),
         }
     }
 
-    /// Waits until job `n` is at most [`AHEAD`] past the next one out.
-    pub fn wait(&self, n: usize) {
-        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        drop(
-            self.moved
-                .wait_while(state, |(next, _)| n > *next + AHEAD)
-                .unwrap_or_else(PoisonError::into_inner),
-        );
+    /// Waits until job `n` is at most [`AHEAD`] past the next one out. False once the run has stopped.
+    pub fn wait(&self, n: usize) -> bool {
+        let turns = self
+            .moved
+            .wait_while(self.lock(), |turns| {
+                !turns.is_stopped && n > turns.next + AHEAD
+            })
+            .unwrap_or_else(PoisonError::into_inner);
+        !turns.is_stopped
     }
 
-    /// Takes job `n`'s result, and hands every one whose turn it now is to `out`.
+    /// Hands out nothing more.
+    pub fn stop(&self) {
+        self.lock().is_stopped = true;
+        self.moved.notify_all();
+    }
+
+    /// Takes job `n`'s result, and hands every one whose turn it now is to `out`. An error of `out` stops the run.
     ///
     /// # Errors
     /// `out`'s first error.
@@ -371,28 +402,75 @@ impl<T> InOrder<T> {
         result: T,
         mut out: impl FnMut(T) -> Result<(), String>,
     ) -> Result<(), String> {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        state.1.insert(n, result);
-        let mut told = Ok(());
-        loop {
-            let next = state.0;
-            let Some(result) = state.1.remove(&next) else {
+        let mut turns = self.lock();
+        turns.waiting.insert(n, result);
+        while !turns.is_stopped {
+            let next = turns.next;
+            let Some(result) = turns.waiting.remove(&next) else {
                 break;
             };
-            told = told.and(out(result));
-            state.0 += 1;
+            if let Err(error) = out(result) {
+                turns.is_stopped = true;
+                drop(turns);
+                self.moved.notify_all();
+                return Err(error);
+            }
+            turns.next += 1;
         }
-        drop(state);
+        drop(turns);
         self.moved.notify_all();
-        told
+        Ok(())
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Turns<T>> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
+/// The one run at work in a folder. Two would write the same parts, and the one still running when the other ends would
+/// write on into the finished file. The system frees the lock of a killed run.
+pub struct Alone {
+    path: PathBuf,
+    _lock: File,
+}
+
+impl Alone {
+    /// Takes `folder` for this run.
+    ///
+    /// # Errors
+    /// When another run is at work in `folder`, or the lock's file cannot be made.
+    pub fn in_folder(folder: &Path) -> Result<Self, String> {
+        let path = folder.join(LOCK);
+        let lock = File::create(&path).map_err(|error| crate::io_error(&path, &error))?;
+        // A disk that has no locks, as some network shares, gives another error and is written without one.
+        if matches!(lock.try_lock(), Err(TryLockError::WouldBlock)) {
+            return Err(format!(
+                "Another converter is writing into {}. Wait until it ends, or close it, and start again.",
+                folder.display()
+            ));
+        }
+        Ok(Self { path, _lock: lock })
+    }
+}
+
+impl Drop for Alone {
+    fn drop(&mut self) {
+        drop(fs::remove_file(&self.path));
+    }
+}
+
+#[must_use]
 pub fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    bytes.iter().fold(String::new(), |mut text, byte| {
+        let _ = write!(text, "{byte:02x}");
+        text
+    })
 }
 
 /// Removes the file at `path` if it is there.
+///
+/// # Errors
+/// When the system refuses.
 pub fn remove(path: &Path) -> Result<(), String> {
     match fs::remove_file(path) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
@@ -416,7 +494,7 @@ pub fn mount(folder: &Path) -> Result<Vfs<impl Storage + use<>>, String> {
 mod tests {
     use res::Source as _;
 
-    use super::{InOrder, LIST, PACKS, PART, Packs, Plan};
+    use super::{AHEAD, Alone, InOrder, LIST, LOCK, PACKS, PART, Packs, Plan};
 
     fn plan(source: u8) -> Plan {
         Plan {
@@ -528,5 +606,35 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(out, [0, 1, 2, 3]);
+    }
+
+    /// A later file written after a full disk refused one would lie in its place in the next run's `packs.dat`.
+    #[test]
+    fn nothing_goes_out_past_a_failure() {
+        let order = InOrder::new();
+        let mut asked = Vec::new();
+        order.put(1, 1, |_| Ok(())).unwrap();
+        let full = order.put(0, 0, |n| {
+            asked.push(n);
+            Err("full".to_owned())
+        });
+        assert_eq!((full, asked), (Err("full".to_owned()), vec![0]));
+        assert_eq!(order.put(2, 2, |_| Err("asked".to_owned())), Ok(()));
+        assert!(!order.wait(3 + AHEAD), "the workers go home");
+    }
+
+    #[test]
+    fn a_second_run_in_the_folder_is_refused_until_the_first_ends() {
+        let dir = scratch("alone");
+        let first = Alone::in_folder(&dir).unwrap();
+        assert!(Alone::in_folder(&dir).is_err());
+        assert!(
+            dir.join(LOCK).exists(),
+            "the refused one takes nothing away"
+        );
+        drop(first);
+        assert!(!dir.join(LOCK).exists());
+        std::fs::write(dir.join(LOCK), "").unwrap();
+        Alone::in_folder(&dir).unwrap();
     }
 }

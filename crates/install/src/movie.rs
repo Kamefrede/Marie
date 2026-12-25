@@ -168,7 +168,7 @@ pub fn name(path: &str, extension: &str) -> String {
 #[must_use]
 pub fn names(path: &str) -> Vec<String> {
     let sound = (path == CONFIG_PREVIEW).then(|| name(path, "ogg"));
-    [name(path, "mp4")].into_iter().chain(sound).collect()
+    std::iter::once(name(path, "mp4")).chain(sound).collect()
 }
 
 /// Converts each listed `.webm` for the Vita into `packs`, under its archive path ([`name`]).

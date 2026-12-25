@@ -266,7 +266,7 @@ pub fn jobs(
     Ok(jobs)
 }
 
-/// What a run did. `failed` holds one line per job that could not be converted or checked; the rest still ran.
+/// What a run did. `failed` holds one line per job that could not be converted or checked.
 #[derive(Default)]
 pub struct Summary {
     pub done: usize,
@@ -275,8 +275,10 @@ pub struct Summary {
     pub failed: Vec<String>,
 }
 
-/// Writes each job's pack into `packs` on `threads` workers, in the jobs' order. One it holds already is skipped, and one
-/// that lies in `folder` as a file of its own, as builds before wrote them, is moved.
+/// Writes each job's pack into `packs` on `threads` workers, in the jobs' order, up to the first that fails.
+///
+/// One it holds already is skipped, and one that lies in `folder` as a file of its own, as builds before wrote them, is
+/// moved.
 #[must_use]
 pub fn convert(
     vfs: &Vfs<impl Storage>,
@@ -288,7 +290,9 @@ pub fn convert(
 ) -> Summary {
     let order = InOrder::new();
     for_each_job(jobs, threads, progress, |n, job| {
-        order.wait(n);
+        if !order.wait(n) {
+            return Ok(None);
+        }
         let name = job.pack_name();
         let old = folder.join(&name);
         let made = if packs.holds(&name) {
@@ -300,19 +304,22 @@ pub fn convert(
                 .and_then(|picture| level::encode(&picture, job.is_exact()))
                 .map(|(pack, stored)| Some((pack, Some(stored))))
         };
-        let (pack, result) = match made {
-            Ok(Some((pack, stored))) => (Some(pack), Ok(stored)),
-            Ok(None) => (None, Ok(None)),
-            Err(error) => (None, Err(error)),
+        let (pack, stored) = match made {
+            Ok(Some((pack, stored))) => (Some(pack), stored),
+            Ok(None) => (None, None),
+            Err(error) => {
+                order.stop();
+                return Err(error);
+            }
         };
-        let written = order.put(n, pack.map(|pack| (name, pack)), |made| {
+        order.put(n, pack.map(|pack| (name, pack)), |made| {
             let Some((name, pack)) = made else {
                 return Ok(());
             };
             packs.append(&name, &pack)?;
             packs::remove(&folder.join(name))
-        });
-        result.and_then(|stored| written.map(|()| stored))
+        })?;
+        Ok(stored)
     })
 }
 
@@ -737,7 +744,8 @@ pub fn write_manifest(folder: &Path, progress: impl Fn(Progress)) -> Result<(), 
             end: Some(fnv(&end)),
             path: name,
         };
-        text += &format!("{line}\n");
+        text += &line.to_string();
+        text.push('\n');
     }
     progress(Progress::at(total, total, total, started.elapsed()));
     let manifest = folder.join(MANIFEST);

@@ -8,7 +8,7 @@ use res::{Storage, Vfs};
 
 use crate::game::Layout;
 use crate::movie::{self, Encoder};
-use crate::packs::{Packs, Plan};
+use crate::packs::{Alone, Packs, Plan};
 use crate::{Job, Progress, Summary};
 
 /// The parts of a run, in order, for the caller to name.
@@ -122,7 +122,7 @@ impl<S: Storage + Sync> Install<S> {
     /// room first. What a stopped run finished is kept, and what a build before converted.
     ///
     /// # Errors
-    /// When the disk has too little room, or a file cannot be read, converted or written; no manifest is there then.
+    /// When another run is writing into `folder`, the disk has too little room, or a file cannot be read, converted or written; no manifest is there then.
     pub fn write(
         &self,
         folder: &Path,
@@ -131,6 +131,7 @@ impl<S: Storage + Sync> Install<S> {
         progress: impl Fn(Step, Progress) + Sync,
     ) -> Result<Written, String> {
         fs::create_dir_all(folder).map_err(|error| crate::io_error(folder, &error))?;
+        let _alone = Alone::in_folder(folder)?;
         crate::begin(folder)?;
         let packs = Packs::open(folder, &self.packs)?;
         let left = self.left(folder)?.total();
@@ -142,10 +143,7 @@ impl<S: Storage + Sync> Install<S> {
             progress(Step::Pictures, now);
         });
         if let Some(first) = pictures.failed.first() {
-            return Err(format!(
-                "{} pictures could not be converted. The first: {first}",
-                pictures.failed.len()
-            ));
+            return Err(format!("A picture could not be converted. {first}"));
         }
         let movies = movie::movies(encoder, &self.vfs, &self.movies, folder, &packs, |now| {
             progress(Step::Movies, now);
