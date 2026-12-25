@@ -444,23 +444,19 @@ impl<B> Account<B> {
         taken
     }
 
-    /// The kept blocks this frame returns: the largest that fit [`RETURNED_A_FRAME`], or the smallest one alone.
+    /// The kept blocks this frame returns: the largest first, until [`RETURNED_A_FRAME`] is reached. A picture's block
+    /// seldom fits another; the bakes' small ones do.
     fn take_spare_kept(&mut self) -> Vec<Kept<B>> {
         let mut taken: Vec<Kept<B>> = Vec::new();
         let mut kept_bytes = self.stats.main_kept + self.stats.cdram_kept;
-        let mut left = RETURNED_A_FRAME;
-        while kept_bytes > KEPT {
-            let kept = || self.kept.iter().enumerate();
-            let fits = kept()
-                .filter(|(_, kept)| kept.bytes <= left)
-                .max_by_key(|(_, kept)| kept.bytes);
-            let smallest = || kept().min_by_key(|(_, kept)| kept.bytes);
-            let next = fits.or_else(|| smallest().filter(|_| taken.is_empty()));
-            let Some((at, _)) = next else {
+        let mut returned = 0;
+        while kept_bytes > KEPT && returned < RETURNED_A_FRAME {
+            let blocks = self.kept.iter().enumerate();
+            let Some((at, _)) = blocks.max_by_key(|(_, kept)| kept.bytes) else {
                 break;
             };
             let block = self.kept.swap_remove(at);
-            left = left.saturating_sub(block.bytes);
+            returned += block.bytes;
             kept_bytes -= block.bytes;
             taken.push(block);
         }
