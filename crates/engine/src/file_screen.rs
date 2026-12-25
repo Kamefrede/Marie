@@ -11,7 +11,7 @@ use scene::{Content, Ease, Layer, Micros, Tile, Tween};
 
 use crate::dialog::{Buttons, Dialog, SCALE, TOP, to_display};
 use crate::title_screen::layer;
-use crate::{Input, Pictures, SystemSe};
+use crate::{Input, Pictures, SystemSe, Upload};
 
 pub const SVG: &str = "screen/file/file.svg";
 pub const PER_PAGE: u32 = 6;
@@ -95,6 +95,14 @@ pub enum Target {
 /// The pictures [`FileScreen::prepare`] asks for a frame: Save's 19 are asked for within 4 of the menu's 10 fading frames.
 const READIED_A_FRAME: usize = 5;
 
+/// A slot's thumbnail as its texture is made.
+struct Thumbnail {
+    index: u32,
+    upload: Upload,
+    /// `None` while the platform makes it.
+    made: Option<Result<TextureId, String>>,
+}
+
 pub struct FileScreen {
     pub mode: Mode,
     /// Whether the Save tab takes a click: not over the title, which has no story to save.
@@ -118,8 +126,10 @@ pub struct FileScreen {
     /// there and holds (leftovers-19).
     away: Option<(Micros, f32)>,
     dialog: Option<Dialog>,
-    /// The page's thumbnails as uploaded, by slot index; freed when the page changes or the screen closes.
-    thumbnails: Vec<(u32, TextureId)>,
+    /// The page's thumbnails by slot index; freed when the page changes or the screen closes.
+    thumbnails: Vec<Thumbnail>,
+    /// The thumbnails of the page before, drawn until those of the page on show are made.
+    leaving: Vec<Upload>,
     /// What failed to load, reported once each.
     reported: Vec<String>,
     /// The layers last drawn, so their pictures stay resident while the screen is open.
@@ -166,6 +176,7 @@ impl FileScreen {
             away: None,
             dialog: None,
             thumbnails: Vec::new(),
+            leaving: Vec::new(),
             reported: Vec::new(),
             drawn: Vec::new(),
             resident: Vec::new(),
@@ -334,7 +345,8 @@ impl FileScreen {
     }
 
     /// Shows page `page` with `slots`, as the store read them, the focus on its first slot. A thumbnail stays
-    /// uploaded while its slot holds the same save on the same page; the others are freed, and upload on the next draw.
+    /// uploaded while its slot holds the same save on the same page; the others are freed. Until the new ones are made
+    /// the screen keeps what it shows.
     pub fn show(
         &mut self,
         time: Micros,
@@ -343,20 +355,21 @@ impl FileScreen {
         pictures: &mut impl Pictures,
     ) {
         let page = page % Self::pages(self.mode);
-        let (kept, stale): (Vec<_>, Vec<_>) = self.thumbnails.drain(..).partition(|(index, _)| {
-            let i = *index as usize;
+        let (kept, stale): (Vec<_>, Vec<_>) = self.thumbnails.drain(..).partition(|thumbnail| {
+            let i = thumbnail.index as usize;
             page == self.page
                 && self
                     .slots
                     .get(i)
                     .is_some_and(|old| slots.get(i) == Some(old))
         });
-        for (_, texture) in stale {
-            pictures.free(texture);
-        }
+        self.leaving
+            .extend(stale.into_iter().map(|thumbnail| thumbnail.upload));
         self.thumbnails = kept;
         self.page = page;
         self.slots = slots;
+        self.upload_thumbnails(pictures);
+        self.poll_thumbnails(pictures);
         self.stale = false;
         self.slide = self.turn.take().map(|side| (time, side));
         self.buttons
@@ -581,8 +594,9 @@ impl FileScreen {
 impl FileScreen {
     /// Frees the page's thumbnails: at a page turn, and by the caller when the screen closes.
     pub fn free(&mut self, pictures: &mut impl Pictures) {
-        for (_, texture) in self.thumbnails.drain(..) {
-            pictures.free(texture);
+        let shown = self.thumbnails.drain(..).map(|thumbnail| thumbnail.upload);
+        for upload in shown.chain(self.leaving.drain(..)) {
+            pictures.free(upload);
         }
     }
 
@@ -627,9 +641,20 @@ impl FileScreen {
                 failed.push(error);
             }
         }
-        self.upload_thumbnails(pictures, &mut failed);
+        self.poll_thumbnails(pictures);
+        failed.extend(
+            self.thumbnails
+                .iter()
+                .filter_map(|thumbnail| thumbnail.made.as_ref()?.as_ref().err().cloned()),
+        );
         self.poll(time, usize::MAX, pictures, &mut failed);
-        let layers = self.page_at(time);
+        let layers = if self.awaits_thumbnails() {
+            // The page slides in from the frame that first shows it.
+            self.slide = self.slide.map(|(_, side)| (time, side));
+            self.drawn.clone()
+        } else {
+            self.page_at(time)
+        };
         for error in failed {
             if !self.reported.contains(&error) {
                 missing.push((frame, format!("file screen: {error}")));
@@ -644,8 +669,8 @@ impl FileScreen {
     /// slide and the cursors move to the time (the PC samples its tweens at its own frame times).
     #[must_use]
     pub fn layers_at(&self, time: Micros) -> Vec<Layer> {
-        if self.drawn.is_empty() {
-            return Vec::new();
+        if self.drawn.is_empty() || self.awaits_thumbnails() {
+            return self.drawn.clone();
         }
         self.page_at(time)
     }
@@ -734,22 +759,44 @@ impl FileScreen {
         self.covered.get(index as usize) == Some(&true)
     }
 
-    fn upload_thumbnails(&mut self, pictures: &mut impl Pictures, failed: &mut Vec<String>) {
+    fn awaits_thumbnails(&self) -> bool {
+        self.thumbnails
+            .iter()
+            .any(|thumbnail| thumbnail.made.is_none())
+    }
+
+    /// Takes the thumbnails made since, and frees the page before's once all are in.
+    fn poll_thumbnails(&mut self, pictures: &mut impl Pictures) {
+        for thumbnail in &mut self.thumbnails {
+            if thumbnail.made.is_none() {
+                thumbnail.made = pictures.uploaded(thumbnail.upload).transpose();
+            }
+        }
+        if !self.awaits_thumbnails() {
+            for upload in self.leaving.drain(..) {
+                pictures.free(upload);
+            }
+        }
+    }
+
+    fn upload_thumbnails(&mut self, pictures: &mut impl Pictures) {
         for (index, state) in (0..PER_PAGE).zip(&self.slots) {
             let State::Filled { head, .. } = state else {
                 continue;
             };
-            if self.covers(index) || self.thumbnails.iter().any(|(each, _)| *each == index) {
+            if self.covers(index) || self.thumbnails.iter().any(|each| each.index == index) {
                 continue;
             }
-            match pictures.upload(
+            let upload = pictures.upload(
                 u32::from(THUMB_WIDTH),
                 u32::from(THUMB_HEIGHT),
                 &head.thumbnail.0,
-            ) {
-                Ok(texture) => self.thumbnails.push((index, texture)),
-                Err(error) => failed.push(error),
-            }
+            );
+            self.thumbnails.push(Thumbnail {
+                index,
+                upload,
+                made: None,
+            });
         }
     }
 
@@ -811,7 +858,8 @@ impl FileScreen {
                 ));
             }
             let filled = matches!(self.slots.get(index as usize), Some(State::Filled { .. }));
-            if let Some((_, texture)) = self.thumbnails.iter().find(|(each, _)| *each == index) {
+            let made = self.thumbnails.iter().find(|each| each.index == index);
+            if let Some(Ok(texture)) = made.and_then(|thumbnail| thumbnail.made.as_ref()) {
                 let [left, top, right, bottom] = place(template("item_thumbnl"), offset);
                 layers.push(thumbnail(*texture, [left, top, right, bottom]));
             } else if self.covers(index) {
@@ -1081,7 +1129,9 @@ mod tests {
     #[derive(Default)]
     struct Svg {
         uploads: u32,
-        freed: Vec<TextureId>,
+        /// Whether the uploads are still being made.
+        making: bool,
+        freed: Vec<Upload>,
     }
 
     impl Pictures for Svg {
@@ -1089,14 +1139,18 @@ mod tests {
             Ok(Some(fill([0.0, 0.0, 1.0, 1.0], [255; 4], 1.0)))
         }
 
-        fn upload(&mut self, width: u32, height: u32, rgba: &[u8]) -> Result<TextureId, String> {
+        fn upload(&mut self, width: u32, height: u32, rgba: &[u8]) -> Upload {
             assert_eq!(rgba.len(), (width * height * 4) as usize);
             self.uploads += 1;
-            Ok(TextureId(100 + self.uploads))
+            Upload(100 + self.uploads)
         }
 
-        fn free(&mut self, texture: TextureId) {
-            self.freed.push(texture);
+        fn uploaded(&mut self, upload: Upload) -> Result<Option<TextureId>, String> {
+            Ok((!self.making).then_some(TextureId(upload.0)))
+        }
+
+        fn free(&mut self, upload: Upload) {
+            self.freed.push(upload);
         }
 
         fn picture(&mut self, name: &str) -> Result<Option<scene::Layer>, String> {
@@ -1138,8 +1192,13 @@ mod tests {
     }
 
     fn screen(mode: Mode) -> FileScreen {
+        shown(mode, &mut Svg::default(), Vec::new())
+    }
+
+    fn shown(mode: Mode, pictures: &mut Svg, covered: Vec<bool>) -> FileScreen {
         let mut screen = FileScreen::new(mode, 0);
-        assert!(screen.load(&mut Svg::default()).unwrap());
+        assert!(screen.load(pictures).unwrap());
+        screen.covered = covered;
         screen.show(
             0,
             0,
@@ -1151,7 +1210,7 @@ mod tests {
                 State::Empty,
                 State::Empty,
             ],
-            &mut Svg::default(),
+            pictures,
         );
         screen
     }
@@ -1334,8 +1393,8 @@ mod tests {
     /// pulse.
     #[test]
     fn the_page_draws_over_an_opaque_base_with_its_thumbnail_and_cursor() {
-        let mut file = screen(Mode::Save);
         let mut pictures = Svg::default();
+        let mut file = shown(Mode::Save, &mut pictures, Vec::new());
         let time = 172_000;
         let layers = file.draw(0, time, &mut pictures, &mut Vec::new());
         assert!(matches!(
@@ -1365,21 +1424,41 @@ mod tests {
         file.draw(1, time, &mut pictures, &mut Vec::new());
         assert_eq!(pictures.uploads, 1, "a thumbnail uploads once a page");
         file.show(time, 1, Vec::new(), &mut pictures);
-        assert_eq!(pictures.freed, [TextureId(101)]);
+        assert_eq!(pictures.freed, [Upload(101)]);
+    }
+
+    /// While a turned page's thumbnails are made the old page shows, its own thumbnails not freed under it, and the new
+    /// page slides in from the frame that first shows it.
+    #[test]
+    fn a_page_shows_once_its_thumbnails_are_made() {
+        let mut pictures = Svg::default();
+        let mut file = shown(Mode::Save, &mut pictures, Vec::new());
+        let draw = |file: &mut FileScreen, time, pictures: &mut Svg| {
+            format!("{:?}", file.draw(0, time, pictures, &mut Vec::new()))
+        };
+        let old = draw(&mut file, 172_000, &mut pictures);
+        pictures.making = true;
+        file.turn = Some(1.0);
+        let slots = file.slots.clone();
+        file.show(200_000, 1, slots, &mut pictures);
+        assert_eq!(draw(&mut file, 233_000, &mut pictures), old);
+        assert_eq!(draw(&mut file, 266_000, &mut pictures), old);
+        assert_eq!(format!("{:?}", file.layers_at(270_000)), old);
+        assert_eq!(pictures.freed, []);
+        pictures.making = false;
+        let new = draw(&mut file, 300_000, &mut pictures);
+        assert!(new.contains("TextureId(102)") && !new.contains("TextureId(101)"));
+        assert!((file.slide(266_000) - SLIDE_FROM).abs() < 1e-3);
+        assert_eq!(pictures.freed, [Upload(101)]);
+        assert_eq!(pictures.uploads, 2);
     }
 
     /// A covered slot shows black in its thumbnail's place and uploads nothing; its slot's own bytes stay.
     #[test]
     fn a_covered_slot_shows_black_for_its_thumbnail() {
-        let mut file = screen(Mode::Load);
-        let filled = file
-            .slots
-            .iter()
-            .position(|slot| matches!(slot, State::Filled { .. }))
-            .unwrap();
-        let slots = file.slots.clone();
-        file.covered = (0..slots.len()).map(|at| at == filled).collect();
         let mut pictures = Svg::default();
+        let mut file = shown(Mode::Load, &mut pictures, vec![false, true]);
+        let slots = file.slots.clone();
         let layers = file.draw(0, 172_000, &mut pictures, &mut Vec::new());
         assert_eq!(pictures.uploads, 0);
         let [x, y] = to_display([(143.0 + 522.0) * 0.8, 190.0 * 0.8]);

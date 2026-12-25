@@ -542,21 +542,25 @@ pub trait Pictures {
         ))
     }
 
-    /// Uploads a `width` x `height` RGBA picture the caller owns, such as a save slot's thumbnail, until it
-    /// [`Pictures::free`]s it. The texture is the PC's for a picture it uploads whole (`codec::tiles::whole`): sides
+    /// Has a texture made of a `width` x `height` RGBA picture the caller owns, such as a save slot's thumbnail, which
+    /// [`Pictures::uploaded`] gives once it is made and the caller [`Pictures::free`]s. Making one costs the Vita 78 ms,
+    /// so its decode worker does. The texture is the PC's for a picture it uploads whole (`codec::tiles::whole`): sides
     /// the next powers of two, the texels past the picture repeating its edge, and a second level, the 2x2 box,
     /// sampled trilinearly.
+    fn upload(&mut self, _width: u32, _height: u32, _rgba: &[u8]) -> Upload {
+        Upload(0)
+    }
+
+    /// The texture of `upload`, `None` while it is made.
     ///
     /// # Errors
     /// When the platform cannot hold it, or does not draw screens yet (the default).
-    fn upload(&mut self, width: u32, height: u32, _rgba: &[u8]) -> Result<TextureId, String> {
-        Err(format!(
-            "a {width}x{height} upload: not drawn on this platform yet"
-        ))
+    fn uploaded(&mut self, _upload: Upload) -> Result<Option<TextureId>, String> {
+        Err("an upload: not drawn on this platform yet".to_owned())
     }
 
-    /// Frees a texture [`Pictures::upload`] gave.
-    fn free(&mut self, _texture: TextureId) {}
+    /// Frees the texture of `upload`, or drops the upload before it is made.
+    fn free(&mut self, _upload: Upload) {}
 
     /// Marks the calls that follow, until the next call with `false`, as lookahead requests: the platform may
     /// refuse a new one that would exceed its byte budget, and pins the ones it takes until the next lookahead.
@@ -585,6 +589,10 @@ pub enum Found {
     /// Resolved per frame from its SVG.
     Svg(Arc<StoryPicture>),
 }
+
+/// A picture handed to [`Pictures::upload`], by the number the platform gave it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Upload(pub u32);
 
 /// A story SVG, parsed. Parsing costs the Vita about 2 ms a picture, so its decode worker makes it.
 pub struct StoryPicture {

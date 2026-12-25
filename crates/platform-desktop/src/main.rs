@@ -52,7 +52,7 @@ use std::thread;
 use std::time::Instant;
 
 use engine::residency::{PICTURE_BUDGET, PICTURE_ESTIMATE, Residency};
-use engine::{Engine, Found, Input, MaskError, Pictures, StoryPicture};
+use engine::{Engine, Found, Input, MaskError, Pictures, StoryPicture, Upload};
 use format::dzi::{self, Dzi};
 use format::exec::Exec;
 use format::svg;
@@ -167,6 +167,10 @@ struct Loader {
     movie_paths: HashMap<TextureId, String>,
     /// Every uploaded texture's [`Pixels::name`] and [`Pixels::cell`].
     names: HashMap<TextureId, trace::drawlist::Named>,
+    /// The textures of the engine's own uploads, made as it asks.
+    uploads: HashMap<Upload, Result<TextureId, String>>,
+    /// The number of the last upload.
+    uploaded: u32,
     /// The engine's own uploads it freed, each with the frame it freed it in: the GPU may draw it until that frame ends.
     freed: Vec<(u64, TextureId)>,
     /// The files the frame thread read itself, and their bytes.
@@ -228,6 +232,8 @@ impl Loader {
             movies: HashMap::new(),
             movie_paths: HashMap::new(),
             names: HashMap::new(),
+            uploads: HashMap::new(),
+            uploaded: 0,
             freed: Vec::new(),
             read: [0; 2],
         }
@@ -1069,16 +1075,27 @@ impl Pictures for Loader {
         self.layer(Job::Story(path.to_owned()))
     }
 
-    fn upload(&mut self, width: u32, height: u32, rgba: &[u8]) -> Result<TextureId, String> {
-        let [level, boxed] = codec::tiles::whole(width, height, rgba)?;
-        self.renderer.upload_levels(&[
-            (level.width, level.height, &level.rgba),
-            (boxed.width, boxed.height, &boxed.rgba),
-        ])
+    fn upload(&mut self, width: u32, height: u32, rgba: &[u8]) -> Upload {
+        let texture = codec::tiles::whole(width, height, rgba).and_then(|[level, boxed]| {
+            self.renderer.upload_levels(&[
+                (level.width, level.height, &level.rgba),
+                (boxed.width, boxed.height, &boxed.rgba),
+            ])
+        });
+        self.uploaded += 1;
+        let upload = Upload(self.uploaded);
+        self.uploads.insert(upload, texture);
+        upload
     }
 
-    fn free(&mut self, texture: TextureId) {
-        self.freed.push((self.frame, texture));
+    fn uploaded(&mut self, upload: Upload) -> Result<Option<TextureId>, String> {
+        self.uploads.get(&upload).cloned().transpose()
+    }
+
+    fn free(&mut self, upload: Upload) {
+        if let Some(Ok(texture)) = self.uploads.remove(&upload) {
+            self.freed.push((self.frame, texture));
+        }
     }
 
     fn look_ahead(&mut self, on: bool) {

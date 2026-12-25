@@ -6,7 +6,7 @@ mod common;
 use std::collections::{BTreeMap, BTreeSet};
 
 use engine::title_screen::{Sweep, TitleScreen};
-use engine::{Audio, Camera, Engine, Input, MaskError, Pictures, SystemSe};
+use engine::{Audio, Camera, Engine, Input, MaskError, Pictures, SystemSe, Upload};
 use format::exec::Exec;
 use gfx::{Blend, TextureId};
 use natives::Curve;
@@ -1044,12 +1044,16 @@ impl Pictures for WithFile {
         Title.screen_picture(path)
     }
 
-    fn upload(&mut self, _width: u32, _height: u32, _rgba: &[u8]) -> Result<TextureId, String> {
+    fn upload(&mut self, _width: u32, _height: u32, _rgba: &[u8]) -> Upload {
         self.uploads += 1;
-        Ok(TextureId(90 + self.uploads))
+        Upload(self.uploads)
     }
 
-    fn free(&mut self, _texture: TextureId) {
+    fn uploaded(&mut self, upload: Upload) -> Result<Option<TextureId>, String> {
+        Ok(Some(TextureId(90 + upload.0)))
+    }
+
+    fn free(&mut self, _upload: Upload) {
         self.freed += 1;
     }
 }

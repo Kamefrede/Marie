@@ -80,7 +80,7 @@ mod vita {
     use crate::film_sync::{self, FilmSync};
     use engine::dialog::{Edit, Parsed};
     use engine::residency::{PICTURE_BUDGET, PICTURE_ESTIMATE, Residency};
-    use engine::{Engine, Found, Input, MaskError, Pictures, StoryPicture};
+    use engine::{Engine, Found, Input, MaskError, Pictures, StoryPicture, Upload};
     use format::dzi::Dzi;
     use format::exec::Exec;
     use format::libp::Entry;
@@ -367,6 +367,8 @@ mod vita {
         NotOpened(String),
         /// A picture no texture memory was found for, and why: it is asked for again.
         NoMemory(String),
+        /// A picture the engine handed over, its two levels in texture memory, with level 0's size.
+        Upload(TextureMemory, [u32; 2]),
         /// A short movie's frames file (`format::frames`) read whole into texture memory.
         Frames {
             memory: TextureMemory,
@@ -573,6 +575,14 @@ mod vita {
         Story(String),
         /// How story picture `src`, its query included, is drawn.
         StorySvg(String),
+        /// The texture of an RGBA picture of a size.
+        Upload(Upload, [u32; 2], Vec<u8>),
+    }
+
+    const UPLOAD: &str = "upload:";
+
+    fn upload_key(upload: Upload) -> String {
+        format!("{UPLOAD}{}", upload.0)
     }
 
     impl Job {
@@ -587,13 +597,14 @@ mod vita {
                 Self::Story(_) => c"decode story picture",
                 Self::ScreenMovie(_) => c"decode screen movie",
                 Self::StorySvg(_) => c"decode story SVG",
+                Self::Upload(..) => c"thumbnail",
             }
         }
 
         /// The texture bytes this job is expected to take before its decode knows.
         const fn estimate(&self) -> usize {
             match self {
-                Self::Svg(_) | Self::Dialog(..) | Self::StorySvg(_) => 0,
+                Self::Svg(_) | Self::Dialog(..) | Self::StorySvg(_) | Self::Upload(..) => 0,
                 Self::Picture(_)
                 | Self::Mask(_)
                 | Self::Chara(_)
@@ -610,6 +621,7 @@ mod vita {
                 Self::Dialog(path, edit) => format!("dialog:{edit:?}:{path}"),
                 Self::StorySvg(name) => format!("story:{name}"),
                 Self::ScreenMovie(path) => format!("movie:{path}"),
+                Self::Upload(upload, ..) => upload_key(*upload),
                 Self::Chara(path) | Self::Svg(path) | Self::Screen(path) | Self::Story(path) => {
                     path.clone()
                 }
@@ -698,6 +710,10 @@ mod vita {
         /// Movies waiting for their first frame, by key, with the time they opened: the frame thread polls them so
         /// the decode worker never waits on one.
         opening: HashMap<String, Opening>,
+        /// The engine's own uploads by key, `None` while the worker makes one.
+        uploads: HashMap<String, Option<Result<TextureId, String>>>,
+        /// The number of the last upload.
+        uploaded: u32,
         /// The engine's own uploads it freed, each with the frame it freed it in: the GPU may draw it until that frame
         /// ends.
         freed: Vec<(u64, TextureId)>,
@@ -723,6 +739,10 @@ mod vita {
         /// in `finished` for [`Loader::poll`], which uploads them within the engine's step.
         fn receive_movies(&mut self) {
             while let Ok((key, decoded)) = self.done.try_recv() {
+                if key.starts_with(UPLOAD) {
+                    self.receive_upload(&key, decoded);
+                    continue;
+                }
                 if matches!(decoded, Ok(Decoded::PlayerTaken)) {
                     self.slots.remove(&key);
                     self.residency.failed(&key);
@@ -758,6 +778,28 @@ mod vita {
                     },
                 );
             }
+        }
+
+        /// Makes the texture of an upload the worker finished; one freed since goes with its memory.
+        fn receive_upload(&mut self, key: &str, decoded: Result<Decoded, String>) {
+            let Some(upload) = self.uploads.get_mut(key) else {
+                return;
+            };
+            *upload = Some(match decoded {
+                Ok(Decoded::Upload(memory, [width, height])) => {
+                    let layout = (0, width, height, TexelFormat::A8B8G8R8Swizzled);
+                    self.renderer
+                        .upload_in(memory, &[layout])
+                        .map(|textures| textures[0])
+                        .and_then(|texture| {
+                            // Level 1 follows level 0 in the memory, as a pack tile's does.
+                            self.renderer.sample_levels(texture, 2).map(|()| texture)
+                        })
+                        .map_err(|error| error.to_string())
+                }
+                Ok(Decoded::NoMemory(error)) | Err(error) => Err(error),
+                Ok(_) => Err("an upload decoded as another kind".to_owned()),
+            });
         }
 
         /// Closes the open movie, its last frame still drawn while the engine shows it, and forgets one opened ahead.
@@ -1532,6 +1574,7 @@ mod vita {
                 Decoded::Movie(..)
                 | Decoded::PlayerTaken
                 | Decoded::NotOpened(_)
+                | Decoded::Upload(..)
                 | Decoded::NoMemory(_) => Err("receive_movies takes this decode".to_owned()),
                 Decoded::Frames { memory, frames } => self.make_frames(memory, frames),
                 Decoded::Mask { mut memory, size } => {
@@ -1690,42 +1733,29 @@ mod vita {
             self.layer(Job::Story(path.to_owned()))
         }
 
-        fn upload(&mut self, width: u32, height: u32, rgba: &[u8]) -> Result<TextureId, String> {
-            let levels = codec::tiles::whole(width, height, rgba)?;
-            let mut memory = TextureMemory::new(levels.iter().map(|level| level.rgba.len()).sum())
-                .map_err(|error| error.to_string())?;
-            let mut at = 0;
-            for level in &levels {
-                let swizzled = codec::tiles::swizzle_blocks(
-                    &level.rgba,
-                    4,
-                    level.width as usize,
-                    level.height as usize,
-                );
-                let end = at + swizzled.len();
-                memory
-                    .bytes()
-                    .get_mut(at..end)
-                    .ok_or("a thumbnail overran its texture memory")?
-                    .copy_from_slice(&swizzled);
-                at = end;
-            }
-            // Level 1 follows level 0 in the memory, as a pack tile's does.
-            let [level, _] = &levels;
-            let layout = (0, level.width, level.height, TexelFormat::A8B8G8R8Swizzled);
-            let texture = self
-                .renderer
-                .upload_in(memory, &[layout])
-                .map_err(|error| error.to_string())?[0];
-            let count = u32::try_from(levels.len()).map_err(|error| error.to_string())?;
-            self.renderer
-                .sample_levels(texture, count)
-                .map_err(|error| error.to_string())?;
-            Ok(texture)
+        fn upload(&mut self, width: u32, height: u32, rgba: &[u8]) -> Upload {
+            self.uploaded += 1;
+            let upload = Upload(self.uploaded);
+            let sent = self
+                .jobs
+                .send(Job::Upload(upload, [width, height], rgba.to_vec()));
+            let failed = sent
+                .is_err()
+                .then(|| Err("the decode worker has stopped".to_owned()));
+            self.uploads.insert(upload_key(upload), failed);
+            upload
         }
 
-        fn free(&mut self, texture: TextureId) {
-            self.freed.push((self.frame, texture));
+        fn uploaded(&mut self, upload: Upload) -> Result<Option<TextureId>, String> {
+            self.receive_movies();
+            let made = self.uploads.get(&upload_key(upload));
+            made.cloned().flatten().transpose()
+        }
+
+        fn free(&mut self, upload: Upload) {
+            if let Some(Some(Ok(texture))) = self.uploads.remove(&upload_key(upload)) {
+                self.freed.push((self.frame, texture));
+            }
         }
 
         fn look_ahead(&mut self, on: bool) {
@@ -1802,7 +1832,29 @@ mod vita {
                 }
                 Job::Story(path) => self.unit(path),
                 Job::StorySvg(src) => self.story_svg(src),
+                Job::Upload(_, size, rgba) => self.whole(*size, rgba),
             }
+        }
+
+        /// The levels of an RGBA picture uploaded whole ([`codec::tiles::whole`]), one after the other.
+        fn whole(&self, [width, height]: [u32; 2], rgba: &[u8]) -> Result<Decoded, String> {
+            let levels = codec::tiles::whole(width, height, rgba)?;
+            let mut memory = self
+                .memory(levels.iter().map(|level| level.rgba.len()).sum())
+                .map_err(|error| error.to_string())?;
+            let mut at = 0;
+            for level in &levels {
+                let swizzled = codec::tiles::swizzle_blocks(
+                    &level.rgba,
+                    4,
+                    level.width as usize,
+                    level.height as usize,
+                );
+                put_tile(&mut memory, at, &swizzled)?;
+                at += swizzled.len();
+            }
+            let [level, _] = &levels;
+            Ok(Decoded::Upload(memory, [level.width, level.height]))
         }
 
         /// The mask PNG at `path`, decoded straight into texture memory and padded as the PC pads it.
@@ -1887,7 +1939,7 @@ mod vita {
             }
         }
 
-        /// How story picture `name` is drawn: its directory and text when it is a story SVG.
+        /// How story picture `src`, its query included, is drawn: parsed when it is a story SVG.
         fn story_svg(&self, src: &str) -> Result<Decoded, String> {
             let (name, _) = format::screen::split_query(src);
             let Some((path, Kind::Svg)) =
@@ -2739,6 +2791,8 @@ mod vita {
             played_movies: Vec::new(),
             frames: HashMap::new(),
             opening: HashMap::new(),
+            uploads: HashMap::new(),
+            uploaded: 0,
             freed: Vec::new(),
             exact_jobs,
             exact_done,

@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Instant;
 
-use engine::{Engine, MaskError, Pictures};
+use engine::{Engine, MaskError, Pictures, Upload};
 use format::exec::Exec;
 use gfx::{DrawList, TextureId};
 use res::picture::{self, Kind};
@@ -318,8 +318,15 @@ impl Pictures for Measure<'_> {
         self.path_layer(&found, unit_square)
     }
 
-    fn upload(&mut self, width: u32, height: u32, _rgba: &[u8]) -> Result<TextureId, String> {
-        Ok(self.texture(&format!("upload:{width}x{height}"), [width, height]))
+    fn upload(&mut self, width: u32, height: u32, _rgba: &[u8]) -> Upload {
+        Upload(
+            self.texture(&format!("upload:{width}x{height}"), [width, height])
+                .0,
+        )
+    }
+
+    fn uploaded(&mut self, upload: Upload) -> Result<Option<TextureId>, String> {
+        Ok(Some(TextureId(upload.0)))
     }
 }
 
