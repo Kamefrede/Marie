@@ -36,7 +36,7 @@ pub use input::{Buttons, Controls, Touch, circle_confirms};
 pub use jpeg::{Mjpeg, ProbeMemory, ProbeOutcome, probe as probe_jpeg};
 pub use memory::{
     Free, free_memory, set_texture_budget, take_wanted_texture_bytes, texture_block_bytes,
-    texture_stats,
+    texture_stats, tidy_texture_blocks,
 };
 pub use message::Message;
 pub use movie::{AudioFormat, AudioReport, Movie, PlayerState, VideoFrame};

@@ -139,9 +139,6 @@ mod vita {
     /// The cores an exact copy is decoded on, a thread each: one alone takes a background 715 ms (exact-7), past a load's
     /// black.
     const EXACT_CORES: [i32; 3] = [CORE_2, CORE_1, CORE_0];
-    /// The evicted pictures' bytes a frame frees: the kernel's free and GXM's unmap took 0.5 to 0.7 ms a MiB, 21 to 34 ms
-    /// in the frames that freed 40 to 52 MiB (session 4, `06-skip-high`).
-    const FREED_A_FRAME: usize = 4 << 20;
     /// The DZI grid's cell pitch in texels.
     const DZI_PITCH: u32 = 256;
     const CHUNK: u32 = 256 * 1024;
@@ -921,7 +918,9 @@ mod vita {
                 shown
             });
             self.frame += 1;
-            self.free_fenced(wanted > 0)
+            self.free_fenced()?;
+            platform_vita::tidy_texture_blocks();
+            Ok(())
         }
 
         fn forget_evicted(&mut self, evicted: Vec<String>) {
@@ -975,16 +974,12 @@ mod vita {
         /// Frees the evicted textures the GPU no longer reads, on every frame, drawn or not: a run of undrawn frames
         /// would otherwise hold their memory while the residency counts it free. The renderer's `submit` waits for the
         /// GPU before it draws, so every frame before the last drawn one is done.
-        /// A frame frees [`FREED_A_FRAME`] and leaves the rest to the next ones, unless a load found no memory (`wanted`)
-        /// or the loads under way do not fit beside what is still to free.
-        fn free_fenced(&mut self, wanted: bool) -> Result<(), String> {
+        /// Their blocks stay with the texture account, so a frame may free any number of them.
+        fn free_fenced(&mut self) -> Result<(), String> {
             let Some(completed) = self.drawn.and_then(|drawn| drawn.checked_sub(1)) else {
                 return Ok(());
             };
-            let held = platform_vita::texture_stats().main + self.residency.loading();
-            let short = wanted || held > self.residency.budget();
-            let bytes = if short { usize::MAX } else { FREED_A_FRAME };
-            for texture in self.residency.fenced_up_to(completed, bytes) {
+            for texture in self.residency.fenced(completed) {
                 self.renderer
                     .free(texture)
                     .map_err(|error| error.to_string())?;
@@ -2871,7 +2866,7 @@ mod vita {
 
     /// Frames between two rows of `memory.csv`.
     const MEMORY_EVERY: u64 = 100;
-    const MEMORY_HEADER: &str = "frame,user,cdram,phycont,heap_arena,heap_used,rust_small,rust_large,large_count,slots,text_slots,text_bytes,loading,small_1k,small_16k,small_64k,small_256k,tex_main,tex_cdram,tex_blocks,tex_main_peak,tex_cdram_peak,tex_blocks_peak,tex_main_refused,tex_waits,tex_failed,heap_free_block_low";
+    const MEMORY_HEADER: &str = "frame,user,cdram,phycont,heap_arena,heap_used,rust_small,rust_large,large_count,slots,text_slots,text_bytes,loading,small_1k,small_16k,small_64k,small_256k,tex_main,tex_cdram,tex_blocks,tex_main_peak,tex_cdram_peak,tex_blocks_peak,tex_main_refused,tex_waits,tex_failed,heap_free_block_low,tex_main_kept,tex_cdram_kept,tex_reused,tex_returned";
 
     fn write_memory(
         out: &mut impl std::io::Write,
@@ -2884,7 +2879,7 @@ mod vita {
         let (slots, text_slots, text_bytes, loading) =
             loader.map_or((0, 0, 0, 0), Loader::slot_stats);
         let row = format!(
-            "{frame},{},{},{},{},{},{},{large},{large_count},{slots},{text_slots},{text_bytes},{loading},{},{},{},{},{},{},{},{},{},{},{}",
+            "{frame},{},{},{},{},{},{},{large},{large_count},{slots},{text_slots},{text_bytes},{loading},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
             free.user,
             free.cdram,
             free.phycont as usize + Movie::free_pool_bytes(),
@@ -2902,6 +2897,10 @@ mod vita {
             textures.waits,
             textures.failed,
             platform_vita::least_free_block(),
+            textures.main_kept,
+            textures.cdram_kept,
+            textures.reused,
+            textures.returned,
         );
         log(&format!("marie: memory {row}"));
         // Flushed per row: a run stopped from outside still leaves every row written so far.

@@ -271,7 +271,7 @@ impl TextureMemory {
     /// The failing SCE call, or no room in time.
     pub fn new(bytes: usize) -> Result<Self, Error> {
         Ok(Self {
-            block: GpuBlock::texture(bytes, Mapping::Read, Patience::Wait)?,
+            block: GpuBlock::texture(bytes, Patience::Wait)?,
         })
     }
 
@@ -281,7 +281,7 @@ impl TextureMemory {
     /// The failing SCE call, or no room.
     pub fn spare(bytes: usize) -> Result<Self, Error> {
         Ok(Self {
-            block: GpuBlock::texture(bytes, Mapping::Read, Patience::Spare)?,
+            block: GpuBlock::texture(bytes, Patience::Spare)?,
         })
     }
 
@@ -947,6 +947,7 @@ impl Drop for Renderer {
             self.wait_idle();
         }
         self.release_draw_list();
+        crate::memory::give_back_texture_blocks();
         // SAFETY: each object is destroyed once, after the GPU is idle and before the memory it uses, and
         // GXM terminates last. Null handles are those `new` never created.
         unsafe {

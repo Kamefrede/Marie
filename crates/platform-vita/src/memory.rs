@@ -119,6 +119,20 @@ const HEAP_BYTES: usize = 80 << 20;
 /// # Errors
 /// The failing SCE call.
 pub fn free_memory() -> Result<Free, Error> {
+    let info = kernel_free()?;
+    // SAFETY: mallinfo reads newlib's allocator state under its own lock and returns it by value.
+    let heap = unsafe { mallinfo() };
+    let bytes = |size: c_int| u32::try_from(size).unwrap_or(0);
+    Ok(Free {
+        user: bytes(info.size_user),
+        cdram: bytes(info.size_cdram),
+        phycont: bytes(info.size_phycont),
+        heap_arena: heap.arena,
+        heap_used: heap.uordblks,
+    })
+}
+
+fn kernel_free() -> Result<SceKernelFreeMemorySizeInfo, Error> {
     let mut info = SceKernelFreeMemorySizeInfo {
         size: c_int::try_from(core::mem::size_of::<SceKernelFreeMemorySizeInfo>())
             .map_err(|_| Error::Invalid("free memory info size"))?,
@@ -130,16 +144,7 @@ pub fn free_memory() -> Result<Free, Error> {
     check("sceKernelGetFreeMemorySize", unsafe {
         sceKernelGetFreeMemorySize(&raw mut info)
     })?;
-    // SAFETY: mallinfo reads newlib's allocator state under its own lock and returns it by value.
-    let heap = unsafe { mallinfo() };
-    let bytes = |size: c_int| u32::try_from(size).unwrap_or(0);
-    Ok(Free {
-        user: bytes(info.size_user),
-        cdram: bytes(info.size_cdram),
-        phycont: bytes(info.size_phycont),
-        heap_arena: heap.arena,
-        heap_used: heap.uordblks,
-    })
+    Ok(info)
 }
 
 /// Where a block lives: video memory (256 KiB units), uncached main memory (4 KiB units) or physically contiguous
@@ -160,7 +165,8 @@ pub enum Mapping {
     FragmentUsse,
 }
 
-/// A kernel memory block mapped for the GPU, unmapped and freed on drop. Drop it while GXM is still initialised.
+/// A kernel memory block mapped for the GPU, unmapped and freed on drop, or kept for the next texture if it was one's.
+/// Drop it while GXM is still initialised, and a texture's once the GPU no longer reads it.
 pub struct GpuBlock {
     uid: c_int,
     base: *mut c_void,
@@ -182,7 +188,7 @@ pub const CDRAM_BLOCK: usize = 256 * 1024;
 pub const UNCACHED_BLOCK: usize = 4 * 1024;
 
 /// The account of every texture's block. Its budget is the app's to set ([`set_texture_budget`]).
-static TEXTURES: TextureMemory = TextureMemory::new(usize::MAX);
+static TEXTURES: TextureMemory<GpuBlock> = TextureMemory::new(usize::MAX);
 
 /// How long a load waits for the frame thread to evict pictures: some 30 frames, where an evicted picture's memory
 /// comes back two frames after the last one that drew it.
@@ -211,6 +217,16 @@ pub fn texture_stats() -> texture_memory::Stats {
     TEXTURES.stats()
 }
 
+/// Returns kept blocks past their bound, or that a pool's floor needs, to the kernel. For the frame thread, once a frame.
+pub fn tidy_texture_blocks() {
+    TEXTURES.tidy(&Gpu);
+}
+
+/// Returns every kept block to the kernel, while GXM still runs.
+pub fn give_back_texture_blocks() {
+    TEXTURES.give_back_all(&Gpu);
+}
+
 /// What a texture's block does when neither pool has room.
 #[derive(Clone, Copy)]
 pub enum Patience {
@@ -222,16 +238,19 @@ pub enum Patience {
     Spare,
 }
 
-struct Gpu(Mapping);
+struct Gpu;
 
 impl Kernel for Gpu {
     type Block = GpuBlock;
     type Error = Error;
 
     fn free(&self, pool: Pool) -> usize {
-        free_memory().map_or(0, |free| match pool {
-            Pool::Main => free.user as usize,
-            Pool::Cdram => free.cdram as usize,
+        kernel_free().map_or(0, |free| {
+            let bytes = match pool {
+                Pool::Main => free.size_user,
+                Pool::Cdram => free.size_cdram,
+            };
+            usize::try_from(bytes).unwrap_or(0)
         })
     }
 
@@ -240,18 +259,23 @@ impl Kernel for Gpu {
             Pool::Main => Kind::Uncached,
             Pool::Cdram => Kind::Cdram,
         };
-        GpuBlock::new(kind, bytes, self.0)
+        // Every texture's block is mapped alike, so a kept picture's can become a copy the GPU draws into.
+        GpuBlock::map(kind, bytes, Mapping::ReadWrite)
+    }
+
+    fn release(&self, block: GpuBlock) {
+        drop(block);
     }
 }
 
 impl GpuBlock {
     /// A texture's block of at least `bytes`, in main memory or CDRAM as [`TextureMemory`] finds room.
-    pub fn texture(bytes: usize, mapping: Mapping, patience: Patience) -> Result<Self, Error> {
-        let kernel = Gpu(mapping);
+    /// Its bytes are what the last texture left there, not zeros.
+    pub fn texture(bytes: usize, patience: Patience) -> Result<Self, Error> {
         let taken = match patience {
-            Patience::Wait => TEXTURES.take_waiting(&kernel, bytes, EVICTION_WAIT),
-            Patience::Ask => TEXTURES.take(&kernel, bytes),
-            Patience::Spare => TEXTURES.take_spare(&kernel, bytes),
+            Patience::Wait => TEXTURES.take_waiting(&Gpu, bytes, EVICTION_WAIT),
+            Patience::Ask => TEXTURES.take(&Gpu, bytes),
+            Patience::Spare => TEXTURES.take_spare(&Gpu, bytes),
         };
         let (mut block, pool) = taken.map_err(|NoRoom(refusal)| {
             refusal.unwrap_or(Error::Invalid("no memory left for a texture"))
@@ -260,7 +284,15 @@ impl GpuBlock {
         Ok(block)
     }
 
+    /// A block of at least `size` bytes. Refused, it returns the textures' kept blocks and asks again.
     pub fn new(kind: Kind, size: usize, mapping: Mapping) -> Result<Self, Error> {
+        Self::map(kind, size, mapping).or_else(|_| {
+            give_back_texture_blocks();
+            Self::map(kind, size, mapping)
+        })
+    }
+
+    fn map(kind: Kind, size: usize, mapping: Mapping) -> Result<Self, Error> {
         let (memblock_type, align) = match kind {
             Kind::Cdram => (SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, CDRAM_BLOCK),
             Kind::Uncached => (SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, UNCACHED_BLOCK),
@@ -356,6 +388,11 @@ impl GpuBlock {
 
 impl Drop for GpuBlock {
     fn drop(&mut self) {
+        if let Some(pool) = self.counted.take() {
+            // The block lives on in the account, which drops it uncounted.
+            TEXTURES.give(pool, self.size, Self { ..*self });
+            return;
+        }
         if !self.base.is_null() {
             // SAFETY: the block was mapped with this mapping in `new`, and is unmapped once.
             unsafe {
@@ -368,9 +405,6 @@ impl Drop for GpuBlock {
         }
         // SAFETY: `uid` came from sceKernelAllocMemBlock and is freed once.
         unsafe { sceKernelFreeMemBlock(self.uid) };
-        if let Some(pool) = self.counted {
-            TEXTURES.give(pool, self.size);
-        }
     }
 }
 

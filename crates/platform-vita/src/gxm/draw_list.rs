@@ -741,7 +741,9 @@ impl Renderer {
             .map(|level| ((width >> level).max(1), (height >> level).max(1)))
             .collect();
         let bytes = copy_bytes(format, levels, width, height);
-        let memory = GpuBlock::texture(bytes, Mapping::ReadWrite, Patience::Ask)?;
+        let memory = GpuBlock::texture(bytes, Patience::Ask)?;
+        // Queued only once every level is made: a scene drawn after an error would write a block another texture has.
+        let mut scenes = Vec::with_capacity(sizes.len());
         let (mut from, mut to) = (0, 0);
         for &(width, height) in &sizes {
             // SAFETY: the picture's levels follow level 0 in its memory, each half the last's size
@@ -775,7 +777,7 @@ impl Renderer {
                 )
             })?;
             let target = self.bake_target(width, height)?;
-            bakes.push(BakeLevel {
+            scenes.push(BakeLevel {
                 picture,
                 source,
                 surface,
@@ -794,6 +796,7 @@ impl Renderer {
         };
         set_sampler(&mut texture, Filter::Linear)?;
         set_levels(&mut texture, levels)?;
+        bakes.append(&mut scenes);
         let state = self.draw_list_state()?;
         state.textures.push(Entry {
             texture,
@@ -941,11 +944,8 @@ impl gfx::Renderer for Renderer {
         // A linear texture's rows are 8 texels apart at least.
         let stride = width.next_multiple_of(8);
         let row_bytes = width_px * 4;
-        let mut block = GpuBlock::texture(
-            TexelFormat::A8B8G8R8.bytes(stride, height),
-            Mapping::Read,
-            Patience::Ask,
-        )?;
+        let mut block =
+            GpuBlock::texture(TexelFormat::A8B8G8R8.bytes(stride, height), Patience::Ask)?;
         for (row, texels) in rgba.chunks_exact(row_bytes).enumerate() {
             block.write(row * stride as usize * 4, texels)?;
         }

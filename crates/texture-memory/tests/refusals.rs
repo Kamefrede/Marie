@@ -9,6 +9,8 @@ use texture_memory::{CDRAM_FLOOR, Kernel, MAIN_FLOOR, NoRoom, Pool, TextureMemor
 const MIB: usize = 1 << 20;
 const PATIENT: Duration = Duration::from_secs(20);
 
+type Held = (Pool, usize);
+
 /// Pools of free bytes; `no_range` refuses main memory whatever is free, as the Vita does without an address range.
 struct Fake {
     main: AtomicUsize,
@@ -32,26 +34,30 @@ impl Fake {
         }
     }
 
-    fn release(&self, memory: &TextureMemory, pool: Pool, bytes: usize) {
-        self.pool(pool).fetch_add(bytes, SeqCst);
-        memory.give(pool, bytes);
+    fn release(&self, memory: &TextureMemory<Held>, pool: Pool, bytes: usize) {
+        memory.give(pool, bytes, (pool, bytes));
+        memory.give_back_all(self);
     }
 }
 
 impl Kernel for Fake {
-    type Block = usize;
+    type Block = Held;
     type Error = u32;
 
     fn free(&self, pool: Pool) -> usize {
         self.pool(pool).load(SeqCst)
     }
 
-    fn allocate(&self, pool: Pool, bytes: usize) -> Result<usize, u32> {
+    fn allocate(&self, pool: Pool, bytes: usize) -> Result<Held, u32> {
         if pool == Pool::Main && self.no_range.load(SeqCst) {
             return Err(0x8002_4804);
         }
         self.pool(pool).fetch_sub(bytes, SeqCst);
-        Ok(bytes)
+        Ok((pool, bytes))
+    }
+
+    fn release(&self, (pool, bytes): Held) {
+        self.pool(pool).fetch_add(bytes, SeqCst);
     }
 }
 
@@ -60,15 +66,21 @@ fn a_texture_past_the_budget_or_without_an_address_range_takes_cdram() {
     let memory = TextureMemory::new(4 * MIB);
     let kernel = Fake::new(200 * MIB, 112 * MIB);
     // One byte takes a page: the account holds what the kernel takes.
-    assert_eq!(memory.take(&kernel, 1), Ok((4096, Pool::Main)));
+    assert_eq!(
+        memory.take(&kernel, 1),
+        Ok(((Pool::Main, 4096), Pool::Main))
+    );
     assert_eq!(memory.stats().main, 4096);
     assert_eq!(
         memory.take(&kernel, 4 * MIB),
-        Ok((4 * MIB, Pool::Cdram)),
+        Ok(((Pool::Cdram, 4 * MIB), Pool::Cdram)),
         "4 MiB more pass the budget"
     );
     kernel.no_range.store(true, SeqCst);
-    assert_eq!(memory.take(&kernel, 1), Ok((256 * 1024, Pool::Cdram)));
+    assert_eq!(
+        memory.take(&kernel, 1),
+        Ok(((Pool::Cdram, 256 * 1024), Pool::Cdram))
+    );
     let stats = memory.stats();
     assert_eq!((stats.main_refused, stats.failed), (1, 0));
     assert_eq!((stats.main, stats.blocks), (4096, 3));
@@ -106,7 +118,10 @@ fn a_load_waits_for_the_evictions_it_asked_for() {
             }
             std::thread::yield_now();
         }
-        assert_eq!(load.join().ok(), Some(Ok((3 * MIB, Pool::Main))));
+        assert_eq!(
+            load.join().ok(),
+            Some(Ok(((Pool::Main, 3 * MIB), Pool::Main)))
+        );
         assert_eq!(evicted, 3);
     });
     let stats = memory.stats();
@@ -149,6 +164,8 @@ impl Kernel for Slow {
         self.asked.send(()).map_err(drop)?;
         self.done.lock().map_err(drop)?.recv().map_err(drop)
     }
+
+    fn release(&self, (): ()) {}
 }
 
 /// While the kernel makes a worker's block, the frame thread's calls return and the block's bytes are not given twice.
