@@ -1182,11 +1182,13 @@ mod vita {
                     renderer.movie_texture(Some(texture), &frame).map_err(gxm)?;
                 }
             } else {
+                let trail = u64::from(movie.audio().frames == 0);
                 takes = scene::take_movie_frames::<String>(
                     &packets,
                     count,
                     &mut shown,
                     &mut empty_gap,
+                    trail,
                     |second| {
                         if second {
                             let _ = renderer.wait_gpu_us();

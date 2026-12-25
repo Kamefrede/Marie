@@ -1062,6 +1062,7 @@ mod vita {
                 let count = scene::movie_packet(&playing.packets, playing.length, clock, once);
                 let shown_before = playing.shown;
                 let (mut video_ms, mut gpu_wait_us) = (None, 0);
+                let trail = u64::from(playing.movie.audio().frames == 0);
                 let (movie, renderer, first_ms) =
                     (&mut playing.movie, &mut self.renderer, playing.first_ms);
                 let takes = scene::take_movie_frames::<String>(
@@ -1069,6 +1070,7 @@ mod vita {
                     count,
                     &mut playing.shown,
                     &mut playing.empty_gap,
+                    trail,
                     |second| {
                         if second {
                             gpu_wait_us = renderer.wait_gpu_us();

@@ -344,6 +344,9 @@ pub fn movie_shown(packets: &[Micros], shown: u64, since: Micros) -> u64 {
 /// either, and either would make every frame wait for the GPU for nothing. `empty_gap` follows the gap down as the
 /// player catches up, and clears when the picture does.
 ///
+/// `trail` packets behind are left as they are. With no sound to set its clock, the Vita's player can fall into handing
+/// out two packets every second frame. Taking both showed only half of a film's pictures; one a frame shows them all.
+///
 /// # Errors
 /// What `take` returns.
 pub fn take_movie_frames<E>(
@@ -351,6 +354,7 @@ pub fn take_movie_frames<E>(
     count: u64,
     shown: &mut u64,
     empty_gap: &mut u64,
+    trail: u64,
     mut take: impl FnMut(bool) -> Result<Option<Micros>, E>,
 ) -> Result<u32, E> {
     let mut takes = 0;
@@ -358,6 +362,9 @@ pub fn take_movie_frames<E>(
         let second = takes == 1;
         let gap = count - *shown;
         if second {
+            if gap <= trail {
+                break;
+            }
             *empty_gap = (*empty_gap).min(gap);
             if *empty_gap > 0 && gap <= *empty_gap {
                 break;

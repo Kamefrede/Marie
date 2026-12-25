@@ -187,7 +187,7 @@ fn play(ahead: isize, stalls: bool, frames: u64) -> (u32, u64) {
     for frame in 0..frames {
         let clock = frame * FRAME;
         let count = scene::movie_packet(&times, length, clock, false);
-        scene::take_movie_frames::<()>(&times, count, &mut shown, &mut empty_gap, |second| {
+        scene::take_movie_frames::<()>(&times, count, &mut shown, &mut empty_gap, 0, |second| {
             let reached = times.partition_point(|&time| time <= clock);
             let new = !(stalls && frame == 0) && next < reached.saturating_add_signed(ahead);
             next += usize::from(new);
@@ -211,6 +211,34 @@ fn an_empty_second_take_is_tried_again_only_one_packet_further_behind() {
     assert_eq!(behind, 150);
     assert!(waits <= 3, "{waits} waits");
     assert_eq!(play(1, true, 150), (0, 1));
+}
+
+/// The pictures shown of a film whose player hands out two packets every second frame, as the Vita's does for one with no
+/// sound track.
+fn shown_of_pairs(trail: u64) -> usize {
+    let (_, times) = packets("mv_01e");
+    let (mut shown, mut empty_gap, mut next) = (0, 0, 1);
+    let mut pictures = std::collections::BTreeSet::new();
+    for frame in 1..=100 {
+        let handed_out = frame / 2 * 2;
+        scene::take_movie_frames::<()>(&times, frame, &mut shown, &mut empty_gap, trail, |_| {
+            if next > handed_out {
+                return Ok(None);
+            }
+            let packet = usize::try_from(next).unwrap();
+            next += 1;
+            Ok(Some(times[packet]))
+        })
+        .unwrap();
+        pictures.insert(shown);
+    }
+    pictures.len()
+}
+
+#[test]
+fn a_film_with_no_sound_shows_every_picture_its_player_hands_out_in_pairs() {
+    assert_eq!(shown_of_pairs(0), 51);
+    assert_eq!(shown_of_pairs(1), 100);
 }
 
 /// A short looping movie's frame at each 30 fps engine frame across its loop's seam: packet times of the installed
