@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Writes the art benchmark's plan.txt to standard output.
 #
-#   tools/art-bench-plan.sh [new] > plan.txt      `new`: only the steps hardware never ran
+#   tools/art-bench-plan.sh [new] > plan.txt      `new`: only the first group of steps, up to the audio thread's
 #
 # ux0:data/marie-bench/ must hold data4.dat and the output of `tools bench-prep` (pictures/, audio/, movies/).
 set -euo pipefail

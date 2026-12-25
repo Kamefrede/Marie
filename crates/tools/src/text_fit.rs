@@ -25,7 +25,7 @@ use install::walk::Shown;
 
 type Rect = [f32; 4];
 
-/// The part of each frame's panel that is solid art.
+/// The solid part of the message window's art, for the short and the tall window.
 const SHORT_PANEL: Rect = [129.0, 354.0, 834.0, 519.0];
 const TALL_PANEL: Rect = [129.0, 24.0, 834.0, 519.0];
 const NAME: Column = Column {
@@ -56,7 +56,7 @@ const RUN_OVER: f32 = 6.0;
 /// Two letters may share an edge fainter than this, of 255.
 const INKED: u8 = 64;
 const UNKNOWN: &str = " ?";
-/// The part of `select.svg`'s picture that is not plain art, from each side and from top and bottom.
+/// How far the plain art of `select.svg`'s picture lies inside its edges: at the sides, then at top and bottom.
 const BUTTON_PLAIN: [f32; 2] = [0.0, 0.0];
 const LINE: f32 = 2000.0;
 const LISTED: usize = 20;
@@ -75,7 +75,7 @@ enum Fault {
     UnknownFrame,
     NameTooWide,
     BacklogNameTooWide,
-    /// By the choice's place among those met, as an option's text has no message id.
+    /// Reported by the choice's place among those met, as an option's text has no message id.
     OptionLeavesButton,
     OptionLacksGlyph,
 }
@@ -401,7 +401,7 @@ struct Costs {
 impl Costs {
     fn split(&mut self, fonts: &mut Fonts, page: &Page, column: Column, style: Style) {
         let screens = fonts.split(page, column, style);
-        // The fastest of a few leaves out another program's turn on the processor.
+        // The fastest of a few runs, so another program's load does not count.
         let took = (0..5)
             .map(|_| {
                 let started = Instant::now();
@@ -560,7 +560,7 @@ impl Check {
         Ok(())
     }
 
-    /// A backlog entry's lines keep the low nibble of the page's `flags`.
+    /// The low nibble of the page's `flags` is the horizontal alignment, which its backlog entry keeps.
     fn entry(&mut self, id: u32, items: &[Item], flags: u8) -> Result<(), String> {
         let align = Align::from_flags(flags & 0xf);
         let style = self.style(None);

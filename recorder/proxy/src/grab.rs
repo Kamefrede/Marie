@@ -5,7 +5,7 @@
 //! - `<first>-<last>`: a range of frame numbers.
 //! - `filter:<n>`: `n` frames from the first load of a filtered picture.
 //! - `shade:<n>`: `n` frames from the first `<cg wipe='shade'>` tag.
-//! - `clicks:<n>`: `n` frames from each click after the first right click.
+//! - `clicks:<n>`: `n` frames from the first right click and from each click after it.
 #![allow(unsafe_code)]
 
 use core::ffi::c_void;
@@ -62,7 +62,7 @@ static FILTERED_FROM: AtomicU32 = AtomicU32::new(0);
 /// 0 until a shade tag runs.
 static SHADE_FROM: AtomicU32 = AtomicU32::new(0);
 static RIGHT_CLICKED: AtomicBool = AtomicBool::new(false);
-/// 0 until a click follows a right click.
+/// 0 until the first right click.
 static CLICKED_AT: AtomicU32 = AtomicU32::new(0);
 
 fn pick() -> Option<&'static Pick> {

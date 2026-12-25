@@ -1,5 +1,5 @@
-//! `tools voice-pauses <steam-data-dir> <data4.dat>`: where auto mode leaves each screen cut inside its page's one
-//! voice.
+//! `tools voice-pauses <steam-data-dir> <data4.dat>`: lists the screens of split pages that share one voice, with the
+//! pause in the voice at which auto mode leaves each.
 
 use std::path::Path;
 

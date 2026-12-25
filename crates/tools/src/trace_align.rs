@@ -389,7 +389,6 @@ mod tests {
         json!({"ev": "native", "t_us": t_us, "name": SEND_MESSAGE, "args": [7, code, third, fourth]})
     }
 
-    /// The first native's first argument fixes the reference's `VM_DATA` base.
     fn traces(pick: u64) -> (Vec<Value>, Vec<Value>) {
         let marie = vec![
             json!({"vm_data_len": "4096"}),

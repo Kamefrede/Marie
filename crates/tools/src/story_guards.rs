@@ -14,7 +14,7 @@ use crate::archives::Archives;
 use crate::engine_sweep::{Measure, start};
 use crate::read_marks::{CAP_FRAMES, Told, store, workers};
 
-/// A mark filed under a name other labels share would count their unread pages as read.
+/// Played before the checks. A mark filed under a name other labels share would count their unread pages as read.
 const READ_ELSEWHERE: &str = "ma_11_11_d";
 const FILM: scene::Micros = 3_000_000;
 const FILM_FRAMES: u64 = 90;
@@ -294,8 +294,8 @@ impl<'a> Guards<'a> {
         Ok(())
     }
 
-    /// A skip passes the film only once `after` is read. A film that plays with `before`'s page still up goes by that
-    /// page.
+    /// A skip passes the film only once `after` is read. A film that plays while `before`'s page is still up is passed
+    /// at once, since that page is read.
     fn film(&mut self, label: &'a str, before: u32, after: u32) -> Result<(), String> {
         for read_after in [false, true] {
             let mut first = self.play(label, "all", &self.elsewhere)?;

@@ -299,7 +299,7 @@ def measure(root, bench):
     found["saves"] = len(list(saves.glob("*.msv")))
     found["log"] = len(lines)
     missing = re.findall(r"^missing at .*", changes, re.M)
-    # A run that starts at a label lacks the dress an earlier label sets.
+    # A run that starts at a label has not run the earlier ones that dress its characters.
     found["undressed"] = sum(line.endswith("no dress yet") for line in missing)
     # The script misnames a few characters. The PC draws nobody there either.
     found["misnamed"] = sum(line.endswith("is not in the archives") and "/chara/" in line for line in missing)
@@ -326,11 +326,11 @@ def measure(root, bench):
     found["worst"] = f"{worst[0] // 1000}ms@{worst[1]}:{worst[2]}" if worst[0] else "-"
     mib = lambda count: f"{count / 2**20:.1f}"
     found["heap"] = mib(peak("heap_arena"))
-    # An older package has no such column.
     free_blocks = [int(row["heap_free_block_low"]) for row in memory if "heap_free_block_low" in row]
     found["free_block"] = mib(min(free_blocks)) if free_blocks else "-"
     found["textures"] = mib(peak("tex_main_peak") + peak("tex_cdram_peak"))
-    # The renderer waits the texture out, but the count of finished frames was wrong.
+    # The renderer waits before it frees a texture still being drawn, so the picture is right. That it had to wait is a
+    # bug.
     if "freed while drawn" in whole:
         faults.append("early-free")
     if lines:

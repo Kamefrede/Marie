@@ -24,9 +24,9 @@ struct Picture {
     alpha: i64,
     factor: i64,
     blend: [i64; 2],
-    /// `rrggbb`. `None` in older records.
+    /// `rrggbb`. `None` when the record has none.
     tint: Option<String>,
-    /// The part shown, in 1/256 texel. `None` in older records.
+    /// The part shown, in 1/256 texel. `None` when the record has none.
     uv: Option<[i64; 4]>,
     turn: Option<i64>,
     sampling: Option<[i64; 3]>,
@@ -46,7 +46,8 @@ struct Page {
     glyph_colours: Option<BTreeMap<String, i64>>,
     clear: Option<String>,
     glyph_lines: Option<Vec<GlyphLine>>,
-    /// Ours counts tiles where the PC draws one quad per picture, so the draw counts do not compare.
+    /// The first number of each counts draws and is not compared: marie draws tiles where the PC draws one quad per
+    /// picture.
     captures: Option<Vec<[i64; 5]>>,
     /// A fade or pan was running under the PC's page.
     moving: bool,
@@ -68,12 +69,12 @@ impl Page {
     }
 }
 
-/// FNV-1a 64 of `colour:rrggbb` for black, white and red. The PC draws such a quad page-size, ours clipped to the
+/// FNV-1a 64 of `colour:rrggbb` for black, white and red. The PC draws such a quad page-size, marie clips it to the
 /// display.
 const COLOURS: [&str; 3] = ["8ac7b3f360f0ee5d", "4cc02a2422b9b97d", "372f24a74887663d"];
 const DISPLAY: [i64; 2] = [1280 * PIXEL, 720 * PIXEL];
 
-/// The PC draws some pictures wholly outside the display. Ours culls them.
+/// The PC draws some pictures wholly outside the display. Marie culls them.
 fn on_display(picture: &Picture) -> bool {
     let [left, top, right, bottom] = picture.rect;
     left.min(right) < DISPLAY[0]
@@ -227,8 +228,8 @@ type Key = (String, i64, i64);
 const PC_FRAME_MS: f64 = 17.0;
 const LOAD_MS: f64 = 1000.0;
 
-/// A picture finding is the clock's when ours' own frames hold the PC's value from one PC frame before ours' page to
-/// [`LOAD_MS`] after it.
+/// A picture difference comes from the clock when marie's own frames hold the PC's value, from one PC frame before
+/// marie's page to [`LOAD_MS`] after it.
 fn is_clock(kind: &str, probe: &Probe, page_frame: i64, frames: &[Frame]) -> bool {
     let Some(at) = frames.iter().position(|frame| frame.number == page_frame) else {
         return false;
@@ -399,7 +400,8 @@ fn part_times(pc: &Picture, from: &Picture, to: &Picture) -> Option<(f64, f64)> 
     (first <= last).then_some((first, last))
 }
 
-/// `None` when a value lies outside or the edges that move disagree by over a quarter.
+/// How far `p` lies from `a` to `b`, 0 to 1. `None` when a value lies outside or the edges that move disagree by over
+/// a quarter.
 #[allow(
     clippy::cast_precision_loss,
     reason = "rects in 1/256 px and alphas are far below 2^52"
@@ -544,7 +546,7 @@ fn compare(pc: &Page, ours: &Page, findings: &mut Vec<Finding>) {
     }
 }
 
-/// The PC records some pages with the last glyph's fade at 0xfe where ours holds 0xff, so one alpha step passes.
+/// The PC records some pages with the last glyph's fade at 0xfe where marie holds 0xff, so one alpha step passes.
 fn colours_apart(pc: &BTreeMap<String, i64>, ours: &BTreeMap<String, i64>) -> bool {
     let glyphs = |counts: &BTreeMap<String, i64>| -> Option<Vec<[u32; 2]>> {
         let mut glyphs = Vec::new();

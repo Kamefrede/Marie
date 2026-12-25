@@ -364,8 +364,8 @@ pub fn named(texture: usize, name: &str) {
     with_state(|state| state.names.insert(texture, hash));
 }
 
-/// With `MARIE_RECORDER_PAGE_FILTERS=1` a blurred copy hashes apart from its sharp file. Off by default, as our
-/// engine's page hashes name the file only.
+/// With `MARIE_RECORDER_PAGE_FILTERS=1` a blurred copy hashes apart from its sharp file. Off by default, as marie's
+/// page hashes name the file only.
 fn keeps_filters() -> bool {
     static KEEPS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *KEEPS.get_or_init(|| {
@@ -380,7 +380,7 @@ pub fn filtered_name_hash(name: &str) -> u64 {
     fnv(name_hash(name), format!("@{filter}").as_bytes())
 }
 
-/// A quad with no texture is a colour: its file is the hash of `colour:rrggbb`, as our engine names its fill quads.
+/// A quad with no texture is a colour: its file is the hash of `colour:rrggbb`, as marie names its fill quads.
 pub fn picture(
     texture: usize,
     corners: &[[f32; 3]],

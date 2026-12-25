@@ -208,8 +208,8 @@ fn split_at_background(fresh: &Title, list: &DrawList) -> (Vec<gfx::Quad>, Vec<g
     (under, shown)
 }
 
-/// A main-story ending's title keeps the logo dialog at its hidden opacity, so what shows is compared with that title
-/// and the rest with a fresh start's.
+/// A main-story ending's title keeps the logo dialog at its hidden opacity. The draw list is therefore compared with
+/// that title's, the sound and the variables with a fresh start's.
 fn differences(fresh: &Title, ended: &Title, back: &Title) -> Vec<String> {
     let mut found = Vec::new();
     let (_, expected) = split_at_background(fresh, &ended.list);
@@ -371,7 +371,7 @@ const ROUTE_LABELS: [(title::Route, &str); 4] = [
     (title::Route::Rea, "ma_7_ma_7c"),
 ];
 
-/// The splice extends this label's tail with Amantes amentes pages, past every route test.
+/// The joined script continues this label with the Amantes amentes pages, past every route test.
 const SPLICED_ENDING: &str = "re_13_13_e2";
 
 /// `tools route-check [--all-ages] <data-dir>`: starts each route from New Game's dialog, skips to its first own label

@@ -1,4 +1,4 @@
-//! Text layout and glyph draws, so two runs at different back buffers can be compared.
+//! Logs text layout and glyph draws, so two runs with back buffers of different sizes can be compared.
 //!
 //! In skip mode the engine re-formats the page every frame, so a format's events are held until it returns and dropped
 //! when the page is unchanged.

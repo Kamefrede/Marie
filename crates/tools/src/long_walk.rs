@@ -40,7 +40,6 @@ impl Sink for Count {
     }
 }
 
-/// In KiB.
 fn status_kib(status: &str, name: &str) -> u64 {
     status
         .lines()

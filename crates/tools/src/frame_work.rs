@@ -1,5 +1,5 @@
-//! The most work one frame does over pages read and pages skipped, in counts: they are the same on every machine,
-//! where a time is not.
+//! Counts the most work one frame does over pages read and pages skipped. Counts are the same on every machine, unlike
+//! times.
 //!
 //! The frame a route starts on is left out: it lays out the first page under the boot's black.
 

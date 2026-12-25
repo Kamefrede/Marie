@@ -181,8 +181,8 @@ fn check_system(
     };
     for (name, mark) in &system.read {
         tally.marks += 1;
-        // A cut's shared pages show at the end of a label the script did not enter that way. They count as read both
-        // ways.
+        // Both versions of an all-ages cut show these pages, and they can follow a label the script did not enter by
+        // name. Any label that showed the message will do.
         if name.ends_with("#shared") && shown.values().any(|messages| messages.contains(mark)) {
             continue;
         }

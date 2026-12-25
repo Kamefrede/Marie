@@ -421,7 +421,6 @@ fn from_ycocg(y: u8, co: u8, cg: u8) -> [u8; 3] {
     [y + co - cg, y + cg, y - co - cg].map(byte)
 }
 
-// Clamped to 0..=255 before the cast.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 const fn byte(value: f32) -> u8 {
     value.round().clamp(0.0, 255.0) as u8

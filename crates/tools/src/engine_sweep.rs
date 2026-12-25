@@ -44,7 +44,7 @@ const SCREEN: [u32; 2] = [1280, 720];
 pub struct Measure<'a> {
     archives: &'a Archives,
     bytes: HashMap<TextureId, usize>,
-    /// With the BC tiles beside their RGBA8 copies.
+    /// Bytes when each BC tile has an RGBA8 copy beside it.
     exact: HashMap<TextureId, usize>,
     /// How long a film holds the script. At 0 it is one picture and holds nothing.
     pub film: scene::Micros,
@@ -777,7 +777,7 @@ fn check_save(
 struct Rest {
     memory: Vec<u8>,
     log: Vec<saves::LogEntry>,
-    /// One a channel: the order the save lists them in plays no part.
+    /// One per channel, because the save's order does not matter.
     sound: [Option<natives::Command>; 2],
     playing: Playing,
 }
@@ -898,7 +898,7 @@ impl Walk<'_> {
             self.held = 0;
             met = Step::Stop(Box::new(engine.save()?));
         }
-        // A load rests at its stop through the window's fade, when the engine refuses a save.
+        // After a load the window fades in and the engine refuses a save, but the walk is still at the same stop.
         self.at_stop = stopped || (self.at_stop && self.held < SAVE_HOLD);
         if self.at_stop {
             self.held += 1;
@@ -999,7 +999,8 @@ pub fn save_lists(
                 continue;
             }
             let (met, list) = check.walk.step(&mut store)?;
-            // A load stands the story SVGs, as the PC's does. The unbroken walk's still move.
+            // A loaded story SVG stands still, as on the PC, while the unbroken walk's still moves. For the comparison
+            // it moves again.
             check.walk.engine.stand_story_svgs(None);
             if check.frame >= SAVE_SETTLE
                 && let Some(expected) = check.expected.get(check.frame)

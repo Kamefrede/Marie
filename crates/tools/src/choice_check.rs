@@ -1,5 +1,5 @@
-//! Checks every choice of the script, however it is reached: no option's text is drawn without its plate, over another
-//! scene or under a message window.
+//! Checks every choice of the script, played by reading, by each kind of skip and by the jump to the next choice. No
+//! option's text may be drawn without its plate, over another scene or under a message window.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
@@ -24,7 +24,7 @@ const KEPT_FRAMES: u64 = 90;
 const STANDS: u64 = 60;
 const READ_FRAMES: u64 = 8;
 const CAP_FRAMES: u64 = 60_000;
-/// `auto` asks for the jump on a label's first page or not at all.
+/// With `SkipMode` at `auto`, the engine offers the jump on a label's first page or never.
 const JUMP_FRAMES: u64 = 3_000;
 const THREADS: usize = 8;
 const WAITS: u32 = 100_000;
@@ -129,7 +129,7 @@ impl Pictures for Slow<'_> {
 struct Labels {
     target: String,
     entered: Vec<String>,
-    /// `g_pro` is set before the script would open the title.
+    /// The script reached the title's label, so `g_pro` can be set without sending the walk to the title.
     past_title: bool,
 }
 
@@ -229,7 +229,7 @@ fn watch(
         engine.pages.clear();
     }
     seen.settled_overlap = overlaps(engine, count);
-    // A picture still fading out over the settled scene's own is no kept scene.
+    // A frame whose pictures all belong to the settled scene shows no other scene.
     if let Some(settled) = scenes.last() {
         let kept = scenes.iter().filter(|drawn| !settled.is_subset(drawn));
         seen.kept = u64::try_from(kept.count()).unwrap_or(u64::MAX);

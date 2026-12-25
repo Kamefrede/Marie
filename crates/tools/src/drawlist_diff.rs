@@ -37,7 +37,7 @@ struct Quad {
     edge: Option<u32>,
     blend: Option<[i64; 4]>,
     texture: Option<String>,
-    /// As the PC names it, `inv 100`.
+    /// The filter in the PC's notation, such as `inv 100`.
     filter: Option<String>,
     /// Top-left, bottom-left, top-right and bottom-right by the texture's UV.
     corners: Option<[[f64; 2]; 4]>,
@@ -52,7 +52,7 @@ struct Quad {
 struct MaskSweep {
     file: Option<String>,
     sweep: i16,
-    /// `None` where the frame is not known.
+    /// The frame of marie's capture that drew the mask. `None` on the PC, or when that capture was not recorded.
     captured: Option<u64>,
 }
 
@@ -76,7 +76,7 @@ struct Frame {
     missing: Vec<(String, Vec<u32>)>,
     /// Presented while a script call waits for the resource cache or a tag decodes its picture. Never paired.
     loading: bool,
-    /// In us, after a resource cache wait.
+    /// How far the PC's pictures run ahead after a resource cache wait, in us.
     picture_shift: Option<i64>,
     /// In us. The PC reads its camera's clock after its previous `Present` and before the tween pass.
     camera_window: Option<i64>,
@@ -155,10 +155,12 @@ const TAG_SRC: &str = " src='";
 const LAYER_TAG: &str = "<layer ";
 const SET_FOCUS: &str = "setFocus";
 
-/// The PC's other clear site clears a capture target or the startup screen.
+/// Return address of the exe's call that clears each frame. The exe's other clear call serves capture targets and the
+/// startup screen.
 const FRAME_CLEAR: &str = "0x517106";
 
-/// The draws up to the next [`FRAME_CLEAR`] paint the old screen into a transition's capture.
+/// A clear with this caller starts a transition's capture. The draws up to the next [`FRAME_CLEAR`] paint the old
+/// screen into it.
 const CAPTURE_CLEAR_CALLER: &str = "0x546acf";
 
 fn display_draws(list: Vec<(Value, Option<u32>)>) -> Vec<(Value, Option<u32>)> {
@@ -321,7 +323,7 @@ fn uv_corners(placed: &[([f64; 2], Option<[f64; 2]>)]) -> Option<[[f64; 2]; 4]> 
     ])
 }
 
-/// The texture counts as white. Older traces carry the stage as `stage0`, later ones as `stages[0].ops`.
+/// The texture counts as white. A trace holds the stage in `stages[0].ops` or in `stage0`.
 fn stage0_factor(draw: &Value, diffuse: Option<u32>) -> Option<u32> {
     let stage0 = if draw["stages"].is_array() {
         &draw["stages"][0]["ops"]
@@ -491,7 +493,8 @@ struct PcCall {
 
 const SWEEP: &str = "<sweep>";
 
-/// The PC builds a hide's tween after loading the next pictures, so the script call is no anchor for it.
+/// The message window's fade as an anchor. The PC builds a hide's tween after loading the next pictures, so the script
+/// call cannot anchor it.
 const WINDOW: &str = "<window>";
 
 /// A call before a tween pass, or one that builds tweens, is at the last pass's update time. When the next pass shows
@@ -863,7 +866,8 @@ fn picture_name(event: &Value) -> Option<(String, String)> {
     ))
 }
 
-/// The old pictures are drawn onto the screen, the new ones into slot `OL3D_0$`, and that slot's quad over the area.
+/// The draws of the PC's character crossfade, its `OL3D` class. The old pictures are drawn onto the screen, the new
+/// ones into slot `OL3D_0$`, and that slot's quad over the area.
 #[derive(Clone, Copy)]
 enum Ol3d {
     Old,
@@ -1690,7 +1694,7 @@ fn marie_crossfade(pictures: Vec<Quad>, area: Option<[f64; 4]>) -> Option<Quad> 
         ..Frame::default()
     };
     merge_tiles(&mut slot);
-    // The slot's sum blend is no screen blend. The screen blends the slot over itself.
+    // A picture's own blend only sums it into the slot. The screen sees the blend of the slot's quad.
     let mut sides = slot.quads.into_iter().map(|picture| Faded {
         weight: picture.fill.map_or(0, |fill| fill >> 24),
         file: dzi_file(&picture).map(|file| {
