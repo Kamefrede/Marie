@@ -3614,6 +3614,7 @@ mod vita {
         report_store_errors(&mut engine);
         if plays(player)? {
             engine.run.mode = engine::Mode::Play;
+            engine.show_marks(loader);
         }
         engine.run.jump = start_label(exec)?;
         let Some(path) = control("load.dat") else {

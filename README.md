@@ -52,6 +52,9 @@ that does not help, run the converter again first: it writes only what is missin
 
 On a Vita that confirms with Circle, Cross and Circle change places.
 
+A small tab at the foot of the text window, beside its close mark, shows what the game does: a triangle pointing down when
+it waits for your press, one pointing right while auto runs, two while skip runs.
+
 By touch, while reading: tap for the next page, flick left for auto, right for skip, up for the pages you have read, down for
 the menu. Holding a finger still for a second also starts auto. Touch with three fingers to hide the text.
 

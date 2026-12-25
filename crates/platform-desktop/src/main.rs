@@ -1701,6 +1701,9 @@ fn start<'a>(
     if options.play {
         engine.run.mode = engine::Mode::Play;
     }
+    if options.marks {
+        engine.show_marks(loader);
+    }
     if let Some(save) = &options.global {
         let bytes = fs::read(save).map_err(|error| format!("{}: {error}", save.display()))?;
         engine
@@ -2101,10 +2104,14 @@ fn take_input(
 
 const USAGE: &str = "usage: marie --window [--saves <dir>] [--packs <install dir>] [--global <save>] [--load <file>] [--label <name>] \
                      [--config <key>=<value>] [--seen-every <n>] <game dir>\n       marie [--packs <install dir>] [--pc <PC game dir>] [--choices first|<picks file>] \
-                     [--global <save>] [--inputs <file>] [--play] [--shots <frame,...>] \
+                     [--global <save>] [--inputs <file>] [--play] [--marks] [--shots <frame,...>] \
                      [--save-at <frame> <file>] [--load <file>] [--label <name>] [--config <key>=<value>] [--seen-every <n>] [--skip-from <frame>] [--skip-after-page <ms> [--skip-until <label> <message> <segment>]] [--drawlist <file> --at-ms <ms[@prev[@prevprev[@reveal]]],...|from..to[:step]>|--at-ms-file <file> [--at-shots]|--at-pages [--page-times <pc.jsonl>]|--at-frames --page-times <pc.jsonl>] <data4.dat> <out dir> <frames>";
 
 #[derive(Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "one per flag of the command line"
+)]
 struct Options {
     /// `--saves`: the folder the window's saves go to.
     saves: Option<PathBuf>,
@@ -2118,6 +2125,8 @@ struct Options {
     /// The inputs file's `<frame> text [<words>]` lines: the text the platform hands the comment box, or none.
     texts: Vec<(u64, Option<String>)>,
     play: bool,
+    /// `--marks`: the window shows the marks of auto, the skip and the page wait, which the PC has none of.
+    marks: bool,
     save_at: Option<(u64, PathBuf)>,
     load: Option<PathBuf>,
     /// `--label`: the label the first boot's scenario start plays instead.
@@ -2405,6 +2414,10 @@ fn cli(all: &[String]) -> Result<(), String> {
             }
             [flag, rest @ ..] if flag == "--vita-pace" => {
                 options.pace = Pace::Vita;
+                args = rest;
+            }
+            [flag, rest @ ..] if flag == "--marks" => {
+                options.marks = true;
                 args = rest;
             }
             [flag, rest @ ..] if flag == "--play" => {

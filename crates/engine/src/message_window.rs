@@ -232,6 +232,12 @@ impl MessageWindow {
         }
     }
 
+    /// The frame art's opacity once shown.
+    #[must_use]
+    pub const fn opacity(&self) -> f32 {
+        self.opacity
+    }
+
     /// When the window's latest show or hide started.
     #[must_use]
     pub const fn fade_start(&self) -> Micros {
@@ -292,7 +298,8 @@ impl MessageWindow {
     }
 
     /// The frame's close button in display px, once `window`'s SVG is read.
-    fn close_rect(&self, window: &Window) -> Option<[f32; 4]> {
+    #[must_use]
+    pub fn close_rect(&self, window: &Window) -> Option<[f32; 4]> {
         let name = window.frame.as_deref().unwrap_or(DEFAULT_FRAME);
         let (parsed, _) = self.parsed(name)?;
         let (_, [left, top, right, bottom], _) = scene::screen::buttons(parsed)

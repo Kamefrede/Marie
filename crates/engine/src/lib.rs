@@ -16,6 +16,7 @@ pub mod extra_grid;
 pub mod extra_music;
 pub mod extra_screen;
 pub mod file_screen;
+pub mod marks;
 pub mod menu;
 pub mod message_window;
 pub mod r_hold;
@@ -1392,6 +1393,8 @@ pub struct Engine<'a> {
     prepared: Option<Prepared>,
     /// The menu's pictures, asked for from the first page wait on.
     menu_ahead: Option<menu::Ahead>,
+    /// The art of the window's marks; `None` where the platform wants none, as a run compared with the PC.
+    marks_art: Option<marks::Art>,
     /// The Extra screen, over the title.
     pub extra: Option<extra_screen::ExtraScreen>,
     /// The Story screen over the title.
@@ -2312,6 +2315,7 @@ impl<'a> Engine<'a> {
             preview_tail: None,
             prepared: None,
             menu_ahead: None,
+            marks_art: None,
             extra: None,
             story_screen: None,
             route_screen: None,
@@ -3896,10 +3900,7 @@ impl<'a> Engine<'a> {
         self.times.stage_us = micros(drawing.elapsed());
         self.scene.layers.push(text_layer(Content::Window));
         let (prev, prevprev) = passes_before(time);
-        self.draw_window(prev, prevprev, pictures);
-        if let Some(frozen) = self.drawn_frozen() {
-            self.scene.window = frozen.window.clone();
-        }
+        self.draw_window(time, (prev, prevprev), pictures);
         let held = self
             .config
             .as_mut()
@@ -4222,7 +4223,12 @@ impl<'a> Engine<'a> {
     }
 
     /// Sets the message window's frame art, as the two passes before ran at `prev` and `prevprev`.
-    fn draw_window(&mut self, prev: Micros, prevprev: Micros, pictures: &mut impl Pictures) {
+    fn draw_window(
+        &mut self,
+        time: Micros,
+        (prev, prevprev): (Micros, Micros),
+        pictures: &mut impl Pictures,
+    ) {
         self.message_window
             .set_opacity(config::int(&self.run.system, "MessageOpacity"));
         self.message_window.animated = config::flag(&self.run.system, "EnableShowAnimation");
@@ -4235,7 +4241,55 @@ impl<'a> Engine<'a> {
             pictures,
             &mut self.run.missing,
         );
-        self.scene.window = framed.to_vec();
+        let mut window = framed.to_vec();
+        if let Some(frozen) = self.drawn_frozen() {
+            window.clone_from(&frozen.window);
+        }
+        self.take_marks(pictures);
+        self.mark_window(&mut window, time, self.text_alpha_at(prev, prevprev));
+        self.scene.window = window;
+    }
+
+    /// Has the platform make the art of the window's marks ([`marks`]), which the window shows from then on.
+    pub fn show_marks(&mut self, pictures: &mut impl Pictures) {
+        self.marks_art = Some(marks::Art::ask(pictures));
+    }
+
+    fn take_marks(&mut self, pictures: &mut impl Pictures) {
+        if let Some(Err(error)) = self.marks_art.as_mut().map(|art| art.take(pictures)) {
+            self.run.missing.push((self.frame, error));
+        }
+    }
+
+    /// The mark the message window shows at `time`, once it shows: none at a choice or over a film.
+    #[must_use]
+    pub fn mark(&self, time: Micros) -> Option<marks::Mark> {
+        if self.choice().is_some() || self.rest == Some(Wait::Movie) {
+            return None;
+        }
+        if self.skip.on {
+            return Some(marks::Mark::Skip);
+        }
+        if self.auto.on {
+            return Some(marks::Mark::Auto);
+        }
+        let since = self.reveal_end();
+        (self.waits_for_press() && time >= since).then_some(marks::Mark::Wait { since })
+    }
+
+    /// Puts the mark `window`, the frame art drawn at `time`, shows over it, at the text's `alpha`. The art a high skip
+    /// keeps may hold the mark of the frame it was kept on.
+    fn mark_window(&self, window: &mut Vec<Layer>, time: Micros, alpha: f32) {
+        let Some(texture) = self.marks_art.as_ref().and_then(marks::Art::texture) else {
+            return;
+        };
+        window.retain(|layer| layer.tiles().iter().all(|tile| tile.texture != texture));
+        if window.is_empty() || alpha <= 0.0 {
+            return;
+        }
+        let mark = self.mark(time).into_iter();
+        let opacity = self.message_window.opacity();
+        window.extend(mark.flat_map(|mark| marks::layers(texture, mark, time, alpha, opacity)));
     }
 
     /// Ends a dialog's mask sweep that has run by `time`; returns when it ended. A return to the title then hides the
@@ -4800,8 +4854,13 @@ impl<'a> Engine<'a> {
             && self.restoring == 0
     }
 
-    /// Whether the script waits for the reader's advance, its segment revealed or not.
+    /// Whether the script waits for the reader's advance, its segment revealed or not, and the menu may open.
     fn at_key_wait(&self) -> bool {
+        self.waits_for_press() && !self.natives.menu_disabled
+    }
+
+    /// Whether the script waits for the reader's advance, its segment revealed or not.
+    fn waits_for_press(&self) -> bool {
         self.reader_wait == ReaderWait::Advance
             && self.rest == Some(Wait::Key)
             && self.stopped.is_none()
@@ -4810,7 +4869,6 @@ impl<'a> Engine<'a> {
             && self.logo.is_none()
             && self.restoring == 0
             && !self.page_comes()
-            && !self.natives.menu_disabled
     }
 
     /// Acts on the menu's command once its close fade has ended: Title asks yes or no first.
@@ -6791,7 +6849,8 @@ impl<'a> Engine<'a> {
             .chain(logo)
             .flat_map(Layer::tiles)
             .map(|tile| tile.texture);
-        tiles.chain(mask).chain(old)
+        let marks = self.marks_art.as_ref().and_then(marks::Art::texture);
+        tiles.chain(mask).chain(old).chain(marks)
     }
 
     /// Runs a copy of the script [`LOOKAHEAD_MESSAGES`] message waits ahead with choices answered from `picks`, the open
@@ -7091,6 +7150,7 @@ impl<'a> Engine<'a> {
             scene.window.clone_from(&frozen.window);
             scene.effect = None;
         }
+        self.mark_window(&mut scene.window, time, self.text_alpha_at(prev, prevprev));
         scene
     }
 

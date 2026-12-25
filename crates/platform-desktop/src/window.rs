@@ -112,6 +112,7 @@ pub fn run(
     let mut store = saves::dir::Dir::new(saves, crate::clock::local_seconds);
     let mut engine = start(&exec, white, options, &mut loader)?;
     engine.run.mode = engine::Mode::Play;
+    engine.show_marks(&mut loader);
     crate::take_voice_pauses(packs, &mut engine)?;
     let sink = Box::new(std::io::sink());
     let mut text = TextLog::new(&vfs, sink, &mut engine, &mut loader.renderer)?;

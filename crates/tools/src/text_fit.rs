@@ -79,6 +79,8 @@ enum Fault {
     LeavesSides,
     PastBottom,
     LinesOverlap,
+    /// Text or its shadow stands where the window's marks do.
+    MeetsMark,
     MissingGlyph,
     EmptyScreen,
     TextDiffers,
@@ -168,6 +170,10 @@ const fn float(value: i32) -> f32 {
     value as f32
 }
 
+fn meet(a: Rect, b: Rect) -> bool {
+    a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
+}
+
 /// A letter's ink on the display.
 struct Ink {
     line: usize,
@@ -179,8 +185,7 @@ struct Ink {
 
 impl Ink {
     fn boxes_meet(&self, other: &Self) -> bool {
-        let (a, b) = (self.edges, other.edges);
-        a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
+        meet(self.edges, other.edges)
     }
 
     /// The pixels the letter inks.
@@ -215,6 +220,9 @@ fn check_screen(
         let shadow = rect(glyph.origin, &baked.shadow);
         if let Some(panel) = room.panel {
             for edges in ink.iter().chain(&shadow) {
+                if meet(*edges, engine::marks::area()) {
+                    faults.insert(Fault::MeetsMark);
+                }
                 let left_over = [
                     edges[0] - panel[0],
                     edges[1] - panel[1],
@@ -656,6 +664,46 @@ fn print_all_ages(exec: &Exec, frames: &BTreeMap<&[u32], BTreeSet<&str>>) {
     println!("all-ages messages {} of {total}", walked.len());
 }
 
+/// Checks that the window's marks stand clear of the close button and the name box in each of `frames`, and on the display in
+/// 4:3 too.
+fn check_marks(frames: BTreeSet<&str>, archives: &crate::archives::Archives) -> Result<(), String> {
+    frames
+        .into_iter()
+        .try_for_each(|name| check_frame_marks(name, archives))
+}
+
+fn check_frame_marks(name: &str, archives: &crate::archives::Archives) -> Result<(), String> {
+    let mut window = engine::message_window::MessageWindow::default();
+    let mut missing = Vec::new();
+    window.load(name, 0, &mut Screens(archives), &mut missing);
+    let shown = engine::Window {
+        frame: Some(name.to_owned()),
+        ..engine::Window::default()
+    };
+    let close = window
+        .close_rect(&shown)
+        .ok_or_else(|| format!("{name}: no close button: {missing:?}"))?;
+    let mark = engine::marks::area();
+    let plate = [
+        NAME.left,
+        float(NAME.top),
+        NAME.left + NAME.width,
+        float(NAME.top + NAME.height),
+    ];
+    if meet(mark, close)
+        || meet(mark, plate)
+        || mark[0] < 120.0
+        || mark[2] > 840.0
+        || mark[3] > 544.0
+    {
+        return Err(format!(
+            "{name}: the marks at {mark:?} meet the close button at {close:?}, the name or the edge"
+        ));
+    }
+    println!("{name}: marks at {mark:?}, close button at {close:?}");
+    Ok(())
+}
+
 pub fn run(data_dir: &Path, options: &[String]) -> Result<(), String> {
     let archives = crate::archives::Archives::open(data_dir)?;
     let exec = archives.script()?;
@@ -715,6 +763,8 @@ pub fn run(data_dir: &Path, options: &[String]) -> Result<(), String> {
             check.entry(id, &page, shown.flags)?;
         }
     }
+    let shown_in: BTreeSet<_> = frames.values().flatten().copied().collect();
+    check_marks(shown_in, &archives)?;
     print_all_ages(&exec, &frames);
     let unknown = frames.values().filter(|known| known.is_empty()).count();
     for (name, &id) in &names {
