@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use format::exec::Exec;
 use gfx::{DrawList, InFlight, Pass, Target, TextureId};
-use scene::page::{BAKES_AHEAD, Shown, Story};
-use scene::story::{SHORT, Style};
+use scene::page::{BAKES_AHEAD, Logged, Shown, Story};
+use scene::story::{OptionText, SHORT, Style};
 use scene::text::{Align, Label, Labels, Reveal};
 use scene::{Mark, Text};
 
@@ -171,5 +171,40 @@ fn a_story_sheet_that_starts_over_is_written_where_no_frame_reads() {
         run.frame(Text::Page);
     }
     assert!(run.story.bakes.turns >= 3, "{}", run.story.bakes.turns);
+    assert_eq!(run.gpu.in_flight.writes, []);
+}
+
+/// Options and backlog entries with letters of their own on each frame bake them beside those the last frame reads.
+#[test]
+fn options_and_the_backlog_bake_where_no_frame_reads() {
+    let letters: Vec<String> = ('¡'..='ÿ').map(String::from).collect();
+    let mut run = Run::new(&letters);
+    let baked = run.story.bakes.late;
+    for letter in &letters {
+        run.frame(Text::Options(vec![OptionText {
+            text: format!("a{letter}"),
+            button: [100.0, 200.0, 800.0, 254.0],
+            colour: [1.0; 3],
+            opacity: 1.0,
+        }]));
+    }
+    let options = run.story.bakes.late;
+    assert!(options > baked);
+
+    let messages: Vec<u32> = (0..).take(letters.len()).collect();
+    let entries = messages.chunks(1).map(|messages| Logged {
+        messages,
+        name: Some("Anna"),
+        flags: 0,
+    });
+    run.story.open_log(&run.exec, entries).unwrap();
+    for entry in 0..letters.len() {
+        run.frame(Text::Backlog {
+            entries: entry..entry + 1,
+            shift: 100.0,
+            alpha: 1.0,
+        });
+    }
+    assert!(run.story.bakes.late > options);
     assert_eq!(run.gpu.in_flight.writes, []);
 }
