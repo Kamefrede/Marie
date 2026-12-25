@@ -39,7 +39,7 @@ pub use memory::{
     texture_stats, tidy_texture_blocks,
 };
 pub use message::Message;
-pub use movie::{AudioFormat, AudioReport, Movie, PlayerState, VideoFrame};
+pub use movie::{AudioFormat, AudioReport, Movie, PlayerState, SoundRoute, VideoFrame};
 pub use power::{keep_awake, listen_for_resumes, take_left, take_resumed};
 #[cfg(feature = "shacccg")]
 pub use shacccg::{ShaderCompiler, Stage};

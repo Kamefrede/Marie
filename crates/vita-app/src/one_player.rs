@@ -47,6 +47,8 @@ pub struct OnePlayer {
     waiting: Option<Waiting>,
     /// The opens in a row that gave no frame.
     empty: BTreeMap<String, u8>,
+    /// The frames of the run in which each film showed a new picture, and those in which one came due.
+    pub pictures: BTreeMap<String, (u32, u32)>,
 }
 
 impl OnePlayer {
@@ -65,6 +67,13 @@ impl OnePlayer {
     /// `key` gave its first frame.
     pub fn plays(&mut self, key: &str) {
         self.empty.remove(key);
+    }
+
+    /// `key` played for a frame of the run.
+    pub fn stepped(&mut self, key: &str, is_new: bool, is_due: bool) {
+        let (shown, due) = self.pictures.entry(key.to_owned()).or_default();
+        *shown += u32::from(is_new);
+        *due += u32::from(is_due);
     }
 
     /// What to do with a request for `key` in `frame`, from a lookahead (`ahead`) or the script.

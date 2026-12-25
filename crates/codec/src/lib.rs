@@ -22,7 +22,7 @@ mod resample;
 pub mod tiles;
 pub mod yuv;
 pub use blur::blur;
-use resample::Resampler;
+pub use resample::Resampler;
 
 /// The size of a decoded picture. Its pixels are RGBA8, rows packed, `width * 4` bytes per row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

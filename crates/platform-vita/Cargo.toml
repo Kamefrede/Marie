@@ -18,8 +18,11 @@ undocumented_unsafe_blocks = "deny"
 # Sony's runtime Cg compiler (`ShaderCompiler`) and its weak SceShaccCg import. Only the shader build tool needs it;
 # the product must not carry the import.
 shacccg = []
+# The film sound routes art-bench's `film` step sets beside the product's.
+film-bench = []
 
 [target.'cfg(target_os = "vita")'.dependencies]
+codec = { path = "../codec" }
 gfx = { path = "../gfx" }
 res = { path = "../res" }
 texture-memory = { path = "../texture-memory" }

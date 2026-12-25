@@ -38,6 +38,7 @@ struct Plan {
 }
 
 impl Resampler {
+    #[must_use]
     pub const fn new(output: u32) -> Self {
         Self {
             output,

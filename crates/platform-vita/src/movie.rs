@@ -1,6 +1,9 @@
 //! Movie playback through `SceAvPlayer`: the file read through a positioned reader, the player's blocks in the film pool
 //! the GPU reads, one video frame taken per call, and audio frames fed to their own `sceAudioOut` port.
 //!
+//! The player's clock is its sound's: it runs as fast as the audio frames are taken. The system has one BGM-type port,
+//! the mixer's, so a film's sound goes to a MAIN one, and a film no port takes has its sound taken at its own pace.
+//!
 //! The start follows the shipped ports: `autoStart` on, no event callback, no `EnableStream` or `Start`
 //! (`research/vita-port-lessons.md` "Movies").
 
@@ -11,15 +14,17 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use vitasdk_sys::{
-    SCE_AUDIO_OUT_MODE_STEREO, SCE_AUDIO_OUT_PORT_TYPE_BGM, SCE_AUDIO_VOLUME_0DB,
+    SCE_AUDIO_OUT_MODE_STEREO, SCE_AUDIO_OUT_PORT_TYPE_MAIN, SCE_AUDIO_VOLUME_0DB,
     SCE_AUDIO_VOLUME_FLAG_L_CH, SCE_AUDIO_VOLUME_FLAG_R_CH, SCE_SYSMODULE_AVPLAYER,
-    SceAvPlayerEventReplacement, SceAvPlayerFileReplacement, SceAvPlayerFrameInfo,
-    SceAvPlayerHandle, SceAvPlayerMemReplacement, sceAudioOutOpenPort, sceAudioOutOutput,
-    sceAudioOutReleasePort, sceAudioOutSetVolume, sceAvPlayerAddSource, sceAvPlayerClose,
-    sceAvPlayerCurrentTime, sceAvPlayerGetAudioData, sceAvPlayerGetVideoData, sceAvPlayerIsActive,
-    sceAvPlayerPause, sceAvPlayerResume, sceAvPlayerStop, sceSysmoduleLoadModule,
+    SceAudioOutPortType, SceAvPlayerEventReplacement, SceAvPlayerFileReplacement,
+    SceAvPlayerFrameInfo, SceAvPlayerHandle, SceAvPlayerMemReplacement, sceAudioOutOpenPort,
+    sceAudioOutOutput, sceAudioOutReleasePort, sceAudioOutSetVolume, sceAvPlayerAddSource,
+    sceAvPlayerClose, sceAvPlayerCurrentTime, sceAvPlayerGetAudioData, sceAvPlayerGetVideoData,
+    sceAvPlayerIsActive, sceAvPlayerPause, sceAvPlayerResume, sceAvPlayerStop,
+    sceSysmoduleLoadModule,
 };
 
+use codec::{Pcm, Resampler};
 use texture_memory::{FILM_BLOCKS, FilmPool};
 
 use crate::memory::{GpuBlock, Kind, Mapping, free, memalign};
@@ -84,11 +89,40 @@ pub fn hold() {
 /// two before it; lessons "Movies" asks for at least 4, and other ports use 5.
 const VIDEO_BUFFERS: i32 = 5;
 const BASE_PRIORITY: u32 = 0xA0;
-/// AAC frames are 1,024 samples.
-const AUDIO_GRAIN: c_int = 1024;
+/// AAC frames are 1,024 samples, and a port's grain is as long.
+const AUDIO_GRAIN: u16 = 1024;
 const AUDIO_POLL: Duration = Duration::from_millis(2);
 /// `sceAvPlayerAddSource` refuses a name without a known extension; the file callbacks ignore the name.
 const SOURCE_NAME: &core::ffi::CStr = c"movie.mp4";
+
+/// Where a film's sound goes.
+#[derive(Clone, Copy)]
+pub struct SoundRoute {
+    /// The port's type and rate, `None` for no port.
+    port: Option<(SceAudioOutPortType, u32)>,
+    /// Whether sound no port takes is still taken from the player at its own pace.
+    is_paced: bool,
+}
+
+impl SoundRoute {
+    /// A MAIN port, which takes 48 kHz alone.
+    pub const FILM: Self = Self {
+        port: Some((SCE_AUDIO_OUT_PORT_TYPE_MAIN, 48_000)),
+        is_paced: true,
+    };
+    /// A BGM port, and the sound taken as fast as it comes when the system refuses one: the builds up to `b862882c`.
+    #[cfg(feature = "film-bench")]
+    pub const SECOND_BGM: Self = Self {
+        port: Some((vitasdk_sys::SCE_AUDIO_OUT_PORT_TYPE_BGM, 44_100)),
+        is_paced: false,
+    };
+    /// No port, at the sound's pace: what a refused port leaves.
+    #[cfg(feature = "film-bench")]
+    pub const NO_PORT: Self = Self {
+        port: None,
+        is_paced: true,
+    };
+}
 
 /// The movie's bytes: `len` bytes from `offset` in archive `archive` of a positioned reader.
 struct Files {
@@ -274,6 +308,21 @@ impl Movie {
         len: u64,
         gain: f32,
     ) -> Result<Self, Error> {
+        Self::open_on(SoundRoute::FILM, storage, archive, offset, len, gain)
+    }
+
+    /// [`Movie::open`] with its sound sent to `route`.
+    ///
+    /// # Errors
+    /// As [`Movie::open`].
+    pub fn open_on<S: res::Storage + Send + 'static>(
+        route: SoundRoute,
+        storage: S,
+        archive: u8,
+        offset: u64,
+        len: u64,
+        gain: f32,
+    ) -> Result<Self, Error> {
         let last = closing().take();
         if let Some(closing) = last {
             // A panic there would have ended the process.
@@ -286,11 +335,12 @@ impl Movie {
             OPEN.store(false, Ordering::Release);
             return Err(Error::Invalid("the film pool has no room"));
         }
-        Self::start(storage, archive, offset, len, gain)
+        Self::start(route, storage, archive, offset, len, gain)
             .inspect_err(|_| OPEN.store(false, Ordering::Release))
     }
 
     fn start<S: res::Storage + Send + 'static>(
+        route: SoundRoute,
         storage: S,
         archive: u8,
         offset: u64,
@@ -368,7 +418,7 @@ impl Movie {
         });
         let stop = Arc::clone(&movie.audio.stop);
         movie.audio.thread = Some(std::thread::spawn(move || {
-            feed_audio(handle, gain, &stop, &stats);
+            feed_audio(handle, route, gain, &stop, &stats);
         }));
         Ok(movie)
     }
@@ -508,6 +558,17 @@ impl Movie {
             .take()
     }
 
+    /// Why the film's sound is not heard, once.
+    #[must_use]
+    pub fn take_audio_error(&self) -> Option<String> {
+        self.audio
+            .stats
+            .error
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+    }
+
     /// Decoder frame allocations that failed or came back misaligned.
     #[must_use]
     pub fn frame_alloc_failures(&self) -> u32 {
@@ -609,8 +670,75 @@ fn set_volume(port: c_int, gain: f32) -> Result<(), Error> {
     .map(drop)
 }
 
-fn feed_audio(handle: SceAvPlayerHandle, gain: f32, stop: &AtomicBool, stats: &AudioStats) {
-    let mut port = None;
+/// An open port and what waits for it, at the port's rate.
+struct FilmPort {
+    port: c_int,
+    resampler: Resampler,
+    waiting: Vec<i16>,
+}
+
+impl FilmPort {
+    fn open(kind: SceAudioOutPortType, rate: u32, gain: f32) -> Result<Self, Error> {
+        let frequency = c_int::try_from(rate).map_err(|_| Error::Invalid("rate too large"))?;
+        // SAFETY: plain values; the port is released in Drop.
+        let port = check("sceAudioOutOpenPort", unsafe {
+            sceAudioOutOpenPort(
+                kind,
+                AUDIO_GRAIN.into(),
+                frequency,
+                SCE_AUDIO_OUT_MODE_STEREO,
+            )
+        })?;
+        let film = Self {
+            port,
+            resampler: Resampler::new(rate),
+            waiting: Vec::new(),
+        };
+        set_volume(port, gain)?;
+        Ok(film)
+    }
+
+    /// Queues `samples`, 16-bit stereo at `rate`, and blocks while the port plays the grains before them.
+    fn play(&mut self, samples: &[u8], rate: u32) -> Result<(), Error> {
+        let floats: Vec<f32> = samples
+            .as_chunks()
+            .0
+            .iter()
+            .map(|&sample| f32::from(i16::from_le_bytes(sample)) / 32_768.0)
+            .collect();
+        let from = Pcm { rate, channels: 2 };
+        self.waiting
+            .extend_from_slice(self.resampler.process(from, &floats));
+        let grain = usize::from(AUDIO_GRAIN) * 2;
+        let whole = self.waiting.len() / grain * grain;
+        for samples in self.waiting[..whole].chunks_exact(grain) {
+            // SAFETY: `samples` is one stereo grain, which the call copies out before it returns.
+            check("sceAudioOutOutput", unsafe {
+                sceAudioOutOutput(self.port, samples.as_ptr().cast())
+            })?;
+        }
+        self.waiting.drain(..whole);
+        Ok(())
+    }
+}
+
+impl Drop for FilmPort {
+    fn drop(&mut self) {
+        // SAFETY: the port was opened in `open` and is released once, here.
+        unsafe { sceAudioOutReleasePort(self.port) };
+    }
+}
+
+fn feed_audio(
+    handle: SceAvPlayerHandle,
+    route: SoundRoute,
+    gain: f32,
+    stop: &AtomicBool,
+    stats: &AudioStats,
+) {
+    let mut port: Option<FilmPort> = None;
+    // When the sound no port took would have played out.
+    let mut unheard_until = 0;
     let fail = |error: String| {
         stats
             .error
@@ -639,43 +767,45 @@ fn feed_audio(handle: SceAvPlayerHandle, gain: f32, stop: &AtomicBool, stats: &A
                 rate: audio.sampleRate,
                 size: audio.size,
             });
-        if audio.channelCount != 2 {
-            fail(format!("audio frame with {} channels", audio.channelCount));
-            continue;
-        }
-        if port.is_none() {
-            let rate = c_int::try_from(audio.sampleRate).unwrap_or(0);
-            // SAFETY: plain values; the port is released below.
-            let opened = check("sceAudioOutOpenPort", unsafe {
-                sceAudioOutOpenPort(
-                    SCE_AUDIO_OUT_PORT_TYPE_BGM,
-                    AUDIO_GRAIN,
-                    rate,
-                    SCE_AUDIO_OUT_MODE_STEREO,
-                )
+        // SAFETY: a stereo frame holds 1,024 16-bit samples a channel and stays valid until the next GetAudioData.
+        let samples = (audio.channelCount == 2).then(|| unsafe {
+            core::slice::from_raw_parts(
+                info.pData.cast_const(),
+                usize::from(AUDIO_GRAIN) * 2 * size_of::<i16>(),
+            )
+        });
+        let heard = samples
+            .ok_or_else(|| format!("audio frame with {} channels", audio.channelCount))
+            .and_then(|samples| {
+                if port.is_none()
+                    && let Some((kind, rate)) = route.port
+                {
+                    port =
+                        Some(FilmPort::open(kind, rate, gain).map_err(|error| error.to_string())?);
+                }
+                let Some(port) = &mut port else {
+                    return Err("no port".to_owned());
+                };
+                port.play(samples, audio.sampleRate)
+                    .map_err(|error| error.to_string())
             });
-            port = opened.map_err(|error| fail(error.to_string())).ok();
-            if let Some(port) = port {
-                set_volume(port, gain).unwrap_or_else(|error| fail(error.to_string()));
+        if let Err(error) = heard {
+            fail(error);
+            // A standby can end a port, so the next frame opens another.
+            port = None;
+            if route.is_paced {
+                let frame_us =
+                    u64::from(AUDIO_GRAIN) * 1_000_000 / u64::from(audio.sampleRate.max(1));
+                let now = process_time_us();
+                unheard_until = unheard_until.max(now) + frame_us;
+                std::thread::sleep(Duration::from_micros(unheard_until - now));
             }
-        }
-        let Some(port) = port else {
-            continue;
-        };
-        // SAFETY: the frame holds 1,024 stereo 16-bit samples and stays valid until the next GetAudioData.
-        let output = unsafe { sceAudioOutOutput(port, info.pData.cast_const().cast()) };
-        if let Err(error) = check("sceAudioOutOutput", output) {
-            fail(error.to_string());
             continue;
         }
         stats.position_ms.store(info.timeStamp, Ordering::Relaxed);
         stats
             .samples
-            .fetch_add(AUDIO_GRAIN.unsigned_abs().into(), Ordering::Relaxed);
-    }
-    if let Some(port) = port {
-        // SAFETY: the port was opened above and is released once.
-        unsafe { sceAudioOutReleasePort(port) };
+            .fetch_add(AUDIO_GRAIN.into(), Ordering::Relaxed);
     }
 }
 

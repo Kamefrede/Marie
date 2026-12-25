@@ -647,6 +647,8 @@ mod vita {
         /// The packets the picture trailed by when a second take last came back with no new one, 0 for none
         /// ([`scene::take_movie_frames`]).
         empty_gap: u64,
+        /// The packet the clock last named.
+        due: u64,
         sync: FilmSync,
     }
 
@@ -1060,7 +1062,11 @@ mod vita {
                 if let Some(error) = playing.movie.take_read_error() {
                     report_load(&playing.key, &error);
                 }
+                if let Some(error) = playing.movie.take_audio_error() {
+                    report_load(&format!("{}, its sound", playing.key), &error);
+                }
                 let count = scene::movie_packet(&playing.packets, playing.length, clock, once);
+                let shown_before = playing.shown;
                 let (mut video_ms, mut gpu_wait_us) = (None, 0);
                 let (movie, renderer, first_ms) =
                     (&mut playing.movie, &mut self.renderer, playing.first_ms);
@@ -1084,6 +1090,11 @@ mod vita {
                         Ok(Some(video.timestamp_ms.saturating_sub(first_ms) * 1000))
                     },
                 )?;
+                self.one_player.stepped(
+                    &playing.key,
+                    playing.shown != shown_before,
+                    count != std::mem::replace(&mut playing.due, count),
+                );
                 let audio = playing.movie.audio();
                 writeln!(
                     movies,
@@ -1468,6 +1479,7 @@ mod vita {
                     shown: 0,
                     first_ms: first.timestamp_ms,
                     empty_gap: 0,
+                    due: 0,
                     sync: FilmSync::default(),
                 },
             );
@@ -3927,8 +3939,9 @@ mod vita {
             &mut changes,
         ])?;
         Ok(format!(
-            "{}; {:?}",
+            "{}; pictures shown of due {:?}; {:?}",
             summary(&engine, &end, boot_ms),
+            loader.one_player.pictures,
             text.story.bakes
         ))
     }

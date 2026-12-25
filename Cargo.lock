@@ -1604,6 +1604,7 @@ dependencies = [
 name = "platform-vita"
 version = "0.1.0"
 dependencies = [
+ "codec",
  "gfx",
  "res",
  "texture-memory",
