@@ -31,6 +31,6 @@ fn pc_glyphs_match_byte_for_byte() {
     })
     .unwrap_or_else(|error| panic!("{error}"));
     eprintln!("{report:?}");
-    assert_eq!(report.glyphs, 65, "the recorder-14 capture holds 65 glyphs");
+    assert_eq!(report.glyphs, 65, "the capture holds 65 glyphs");
     assert!(report.exact(), "{report:?}");
 }

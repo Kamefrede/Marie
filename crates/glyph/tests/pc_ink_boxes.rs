@@ -57,8 +57,5 @@ fn pc_slot_metrics_match_at_25_ppem() {
         );
         boxes += 1;
     }
-    assert_eq!(
-        boxes, 66,
-        "the recorder-wine-5 run-box trace holds 66 glyph boxes"
-    );
+    assert_eq!(boxes, 66, "the trace holds 66 glyph boxes");
 }
