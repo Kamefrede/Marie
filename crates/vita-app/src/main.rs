@@ -89,8 +89,8 @@ mod vita {
     use gfx::{HEIGHT, Renderer as _, Target, TextureId, WIDTH};
     use platform_vita::{
         Archives, Controls, Keyboard, Message, Movie, PlayerState, Renderer, SceIo, TexelFormat,
-        TextureMemory, VideoFrame, exit_process, free_memory, log, place_current_thread,
-        process_time_us, site,
+        TextureMemory, VideoFrame, exit_process, free_memory, log, place_background_thread,
+        place_current_thread, process_time_us, site,
     };
     use res::manifest::MANIFEST;
     use res::pack::PackLoad;
@@ -491,7 +491,7 @@ mod vita {
                     let (cuttings, receiver) = mpsc::channel::<Arc<ExactCutting>>();
                     let (vfs, finished) = (Arc::clone(vfs), finished.clone());
                     std::thread::spawn(move || {
-                        if let Err(error) = place_current_thread(core, EXACT_PRIORITY) {
+                        if let Err(error) = place_background_thread(core, EXACT_PRIORITY) {
                             log(&format!("marie: exact helper placement: {error}"));
                         }
                         while let Ok(cutting) = receiver.recv() {
@@ -2769,7 +2769,7 @@ mod vita {
         {
             let vfs = Arc::clone(&vfs);
             std::thread::spawn(move || {
-                if let Err(error) = place_current_thread(EXACT_CORES[0], EXACT_PRIORITY) {
+                if let Err(error) = place_background_thread(EXACT_CORES[0], EXACT_PRIORITY) {
                     log(&format!("marie: exact worker placement: {error}"));
                 }
                 let helpers = ExactHelpers::start(&vfs);

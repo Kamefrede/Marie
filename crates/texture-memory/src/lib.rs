@@ -13,12 +13,14 @@
 //! budget and the floors like the textures' own, and go back to the kernel before a load is refused room.
 
 mod film_pool;
+mod heap_lock;
 mod id_table;
 
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 pub use film_pool::{FILM_BLOCKS, FilmPool};
+pub use heap_lock::{HOLDER_PRIORITY, HeapLock, Threads};
 pub use id_table::IdTable;
 
 /// Main memory a texture never takes: films' heaps, thread stacks and the system's libraries need it.

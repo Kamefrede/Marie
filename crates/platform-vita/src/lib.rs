@@ -7,6 +7,7 @@ mod audiodec;
 mod clib;
 mod clock;
 mod gxm;
+mod heap_lock;
 mod ime;
 mod input;
 mod jpeg;
@@ -31,6 +32,7 @@ pub use gxm::{
     DrawProbe, Filter, ProgramsId, QuadId, Renderer, TexelFormat, TextureId, TextureMemory,
     flipped_at,
 };
+pub use heap_lock::place_background_thread;
 pub use ime::Keyboard;
 pub use input::{Buttons, Controls, Touch, circle_confirms};
 pub use jpeg::{Mjpeg, ProbeMemory, ProbeOutcome, probe as probe_jpeg};
