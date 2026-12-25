@@ -479,6 +479,27 @@ pub trait Pictures {
         Err(format!("screen {path}: not drawn on this platform yet"))
     }
 
+    /// Screen SVG `path` as `edit` leaves it, once read and parsed: the default parses [`Pictures::screen`]'s text on
+    /// the calling thread; a platform that loads off the frame thread parses there.
+    ///
+    /// # Errors
+    /// As [`Pictures::screen`], or when the text does not parse.
+    fn dialog(
+        &mut self,
+        path: &str,
+        edit: dialog::Edit,
+    ) -> Result<Option<&'static dialog::Parsed>, String> {
+        self.screen(path)?
+            .map(|text| dialog::parsed(path, edit.apply(text)))
+            .transpose()
+    }
+
+    /// Asks for [`Pictures::dialog`]'s screen before one opens on it: whether it needs no more asking. A platform that
+    /// reads it on the calling thread, the default, has nothing to gain and reads nothing.
+    fn dialog_ahead(&mut self, _path: &str, _edit: dialog::Edit) -> bool {
+        true
+    }
+
     /// A screen's picture `path` (a DZI below `data/`) scaled to one unit wide at the origin, once every tile is
     /// resident.
     ///
@@ -1449,6 +1470,8 @@ pub struct Run {
     pub changes: Changes,
     /// Picture changes the platform could not supply, with the reason.
     pub missing: Vec<(u64, String)>,
+    /// How many of [`dialog::AHEAD`]'s screens are read or failed.
+    dialogs_ahead: usize,
     /// Reads and writes of the saves and the system file that failed, each naming its file: the platform takes them for
     /// the log a player sends.
     pub store_errors: Vec<String>,
@@ -5014,9 +5037,31 @@ impl<'a> Engine<'a> {
         });
     }
 
+    /// Asks for the next of [`dialog::AHEAD`]'s screens while the title or a page waits for the player. A failure
+    /// waits for the screen's own opening, which reports it.
+    fn read_dialog_ahead(&mut self, time: Micros, pictures: &mut impl Pictures) {
+        let Some(&(path, edit)) = dialog::AHEAD.get(self.run.dialogs_ahead) else {
+            return;
+        };
+        let at_title = self.title.as_ref().is_some_and(|title| title.ready(time));
+        if !at_title && !self.at_page_wait() {
+            return;
+        }
+        let edit =
+            if path == extra_screen::SVG && !self.switched_on(config_screen::Switch::AdultScenes) {
+                dialog::Edit::NoSceneTab
+            } else {
+                edit
+            };
+        if pictures.dialog_ahead(path, edit) {
+            self.run.dialogs_ahead += 1;
+        }
+    }
+
     /// Readies the screen the closing menu leads to, one part a frame, so that its open frame only draws. A command
     /// that opens nothing, as a replay's Save and Load, readies nothing.
     fn prepare(&mut self, time: Micros, pictures: &mut impl Pictures) {
+        self.read_dialog_ahead(time, pictures);
         if self.menu_ahead.is_none() && (self.at_page_wait() || self.at_film()) {
             self.menu_ahead = Some(menu::Ahead::default());
         }

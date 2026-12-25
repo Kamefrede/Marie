@@ -78,6 +78,7 @@ mod vita {
     use std::sync::{Arc, Mutex, PoisonError, mpsc};
 
     use crate::film_sync::{self, FilmSync};
+    use engine::dialog::{Edit, Parsed};
     use engine::residency::{PICTURE_BUDGET, PICTURE_ESTIMATE, Residency};
     use engine::{Engine, Found, Input, MaskError, Pictures};
     use format::dzi::Dzi;
@@ -362,6 +363,7 @@ mod vita {
         },
         /// A screen's SVG text.
         Text(String),
+        Dialog(&'static Parsed),
         /// A story picture's SVG when it is a story SVG, else `None`.
         Story(Option<StoryText>),
         /// A movie, its visible size, its length and its video packet times in microseconds.
@@ -542,6 +544,7 @@ mod vita {
         Layer(Layer),
         Mask(scene::Mask),
         Text(String),
+        Dialog(&'static Parsed),
         Story(Option<StoryText>),
         Failed(String),
     }
@@ -551,7 +554,11 @@ mod vita {
             match self {
                 Self::Layer(layer) => layer.tiles().iter().map(|tile| tile.texture).collect(),
                 Self::Mask(mask) => vec![mask.texture],
-                Self::Text(_) | Self::Story(_) | Self::Loading | Self::Failed(_) => Vec::new(),
+                Self::Text(_)
+                | Self::Dialog(_)
+                | Self::Story(_)
+                | Self::Loading
+                | Self::Failed(_) => Vec::new(),
             }
         }
     }
@@ -563,6 +570,8 @@ mod vita {
         Chara(String),
         /// A screen's SVG text.
         Svg(String),
+        /// A dialog's screen SVG, below `data/`, parsed.
+        Dialog(String, Edit),
         /// A screen's DZI, one unit wide.
         Screen(String),
         /// A screen's movie: `tools vita-install`'s frames of it, at its own size, with no player.
@@ -580,7 +589,7 @@ mod vita {
                 Self::Picture(_) => c"decode picture",
                 Self::Mask(_) => c"decode mask",
                 Self::Chara(_) => c"decode chara",
-                Self::Svg(_) => c"decode screen SVG",
+                Self::Svg(_) | Self::Dialog(..) => c"decode screen SVG",
                 Self::Screen(_) => c"decode screen",
                 Self::Story(_) => c"decode story picture",
                 Self::ScreenMovie(_) => c"decode screen movie",
@@ -591,7 +600,7 @@ mod vita {
         /// The texture bytes this job is expected to take before its decode knows.
         const fn estimate(&self) -> usize {
             match self {
-                Self::Svg(_) | Self::StorySvg(_) => 0,
+                Self::Svg(_) | Self::Dialog(..) | Self::StorySvg(_) => 0,
                 Self::Picture(_)
                 | Self::Mask(_)
                 | Self::Chara(_)
@@ -605,6 +614,7 @@ mod vita {
             match self {
                 Self::Picture(name) => format!("picture:{name}"),
                 Self::Mask(name) => format!("mask:{name}"),
+                Self::Dialog(path, edit) => format!("dialog:{edit:?}:{path}"),
                 Self::StorySvg(name) => format!("story:{name}"),
                 Self::ScreenMovie(path) => format!("movie:{path}"),
                 Self::Chara(path) | Self::Svg(path) | Self::Screen(path) | Self::Story(path) => {
@@ -847,7 +857,11 @@ mod vita {
                         stats.2 += story.dir.len() + story.text.len() + standard;
                     }
                     Slot::Loading => stats.3 += 1,
-                    Slot::Story(None) | Slot::Layer(_) | Slot::Mask(_) | Slot::Failed(_) => {}
+                    Slot::Dialog(_)
+                    | Slot::Story(None)
+                    | Slot::Layer(_)
+                    | Slot::Mask(_)
+                    | Slot::Failed(_) => {}
                 }
             }
             stats
@@ -1519,6 +1533,7 @@ mod vita {
         fn make(&mut self, decoded: Decoded) -> Result<(usize, Slot), String> {
             match decoded {
                 Decoded::Text(text) => Ok((0, Slot::Text(text))),
+                Decoded::Dialog(parsed) => Ok((0, Slot::Dialog(parsed))),
                 Decoded::Story(found) => Ok((0, Slot::Story(found))),
                 Decoded::Fill {
                     colour,
@@ -1586,7 +1601,9 @@ mod vita {
                 None | Some(Slot::Loading) => Ok(None),
                 Some(Slot::Layer(layer)) => Ok(Some(layer.clone())),
                 Some(Slot::Mask(_)) => Err(format!("{key} decoded as a mask")),
-                Some(Slot::Text(_) | Slot::Story(_)) => Err(format!("{key} decoded as text")),
+                Some(Slot::Text(_) | Slot::Dialog(_) | Slot::Story(_)) => {
+                    Err(format!("{key} decoded as text"))
+                }
                 Some(Slot::Failed(error)) => Err(error.clone()),
             }
         }
@@ -1601,9 +1618,9 @@ mod vita {
             match self.poll(Job::Mask(name.to_owned())) {
                 None | Some(Slot::Loading) => Ok(None),
                 Some(Slot::Mask(mask)) => Ok(Some(*mask)),
-                Some(Slot::Layer(_) | Slot::Text(_) | Slot::Story(_)) => Err(MaskError::Failed(
-                    format!("mask {name} decoded as a picture"),
-                )),
+                Some(Slot::Layer(_) | Slot::Text(_) | Slot::Dialog(_) | Slot::Story(_)) => Err(
+                    MaskError::Failed(format!("mask {name} decoded as a picture")),
+                ),
                 Some(Slot::Failed(error)) => {
                     let error = error.clone();
                     if self.vfs.lookup(&mask_path(name)).is_none() {
@@ -1631,8 +1648,23 @@ mod vita {
             match self.poll(Job::Svg(path.clone())) {
                 None | Some(Slot::Loading) => Ok(None),
                 Some(Slot::Text(text)) => Ok(Some(text.clone())),
-                Some(Slot::Layer(_) | Slot::Mask(_) | Slot::Story(_)) => {
+                Some(Slot::Layer(_) | Slot::Mask(_) | Slot::Dialog(_) | Slot::Story(_)) => {
                     Err(format!("{path} decoded as a picture"))
+                }
+                Some(Slot::Failed(error)) => Err(error.clone()),
+            }
+        }
+
+        fn dialog_ahead(&mut self, path: &str, edit: Edit) -> bool {
+            !matches!(self.dialog(path, edit), Ok(None))
+        }
+
+        fn dialog(&mut self, path: &str, edit: Edit) -> Result<Option<&'static Parsed>, String> {
+            match self.poll(Job::Dialog(path.to_owned(), edit)) {
+                None | Some(Slot::Loading) => Ok(None),
+                Some(Slot::Dialog(parsed)) => Ok(Some(parsed)),
+                Some(Slot::Layer(_) | Slot::Mask(_) | Slot::Text(_) | Slot::Story(_)) => {
+                    Err(format!("{path} decoded as another kind"))
                 }
                 Some(Slot::Failed(error)) => Err(error.clone()),
             }
@@ -1662,7 +1694,7 @@ mod vita {
                     text: story.text.clone(),
                     standard: story.standard.clone(),
                 })),
-                Some(Slot::Layer(_) | Slot::Mask(_) | Slot::Text(_)) => {
+                Some(Slot::Layer(_) | Slot::Mask(_) | Slot::Text(_) | Slot::Dialog(_)) => {
                     Err(format!("story picture {name} decoded as another kind"))
                 }
                 Some(Slot::Failed(error)) => Err(error.clone()),
@@ -1766,6 +1798,11 @@ mod vita {
                 Job::Svg(path) => String::from_utf8(read(&self.vfs, path)?)
                     .map(Decoded::Text)
                     .map_err(|error| format!("{path}: {error}")),
+                Job::Dialog(path, edit) => {
+                    let text = String::from_utf8(read(&self.vfs, &format!("data/{path}"))?)
+                        .map_err(|error| format!("{path}: {error}"))?;
+                    Parsed::read(path, &edit.apply(text)).map(Decoded::Dialog)
+                }
                 Job::Screen(path) => {
                     let (inflated, width, height) = self.dzi(path)?;
                     Ok(placed(

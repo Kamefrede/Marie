@@ -21,13 +21,82 @@ pub fn to_display([x, y]: [f32; 2]) -> [f32; 2] {
     [x * SCALE, y.mul_add(SCALE, TOP)]
 }
 
+/// What a screen's text goes through before it is parsed: our own switches in the PC's files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Edit {
+    None,
+    /// Config's game page with our two switches.
+    GameSwitches,
+    /// Extra with its scene tab out and the tabs after it moved up.
+    NoSceneTab,
+}
+
+impl Edit {
+    #[must_use]
+    pub fn apply(self, text: String) -> String {
+        match self {
+            Self::None => text,
+            Self::GameSwitches => crate::config_screen::with_switches(text),
+            Self::NoSceneTab => crate::extra_screen::without_scene_tab(text),
+        }
+    }
+}
+
+/// The screens the title and the menu open, in the order [`crate::Engine::step`] readies them, one at a time, once a
+/// run: a first opening finds its screen parsed.
+pub(crate) const AHEAD: [(&str, Edit); 15] = [
+    (crate::file_screen::SVG, Edit::None),
+    (crate::config_screen::SVG, Edit::None),
+    ("screen/config/game.svg", Edit::GameSwitches),
+    (crate::extra_screen::SVG, Edit::None),
+    (crate::extra_screen::GRID_SVG, Edit::None),
+    (crate::yes_no::SVG, Edit::None),
+    ("screen/config/text.svg", Edit::None),
+    ("screen/config/sound.svg", Edit::None),
+    ("screen/config/voice.svg", Edit::None),
+    (crate::extra_music::SVG, Edit::None),
+    (crate::menu::SVG, Edit::None),
+    (crate::backlog_screen::SVG, Edit::None),
+    (crate::choice_screen::SVG, Edit::None),
+    (crate::yes_no::NOTICE_SVG, Edit::None),
+    (crate::yes_no::COMMENT_SVG, Edit::None),
+];
+
+/// A screen's file as every opening of it needs it: a platform that loads off the frame thread reads it there
+/// ([`crate::Pictures::dialog`]).
+pub struct Parsed {
+    screen: &'static Screen,
+    /// The screen with every button at rest: an opening walks only the others.
+    kept: Kept<'static>,
+    /// Each `ui:button` in document order: its id, its hit box in the root's units and whether it is a tab stop.
+    buttons: Vec<(&'static str, [f32; 4], bool)>,
+}
+
+impl Parsed {
+    /// Reads `text`, [`Edit::apply`]'s, and keeps it for the run.
+    ///
+    /// # Errors
+    /// What in the file at `path` does not parse.
+    pub fn read(path: &str, text: &str) -> Result<&'static Self, String> {
+        let screen = screen::parse(text).map_err(|error| format!("{path}: {error}"))?;
+        let screen: &'static Screen = Box::leak(Box::new(screen));
+        let mut kept = Kept::new(screen);
+        kept.resolve(|_| ("off", 0.0), |_| None);
+        Ok(Box::leak(Box::new(Self {
+            screen,
+            kept,
+            buttons: scene::screen::buttons(screen),
+        })))
+    }
+}
+
 #[derive(Clone)]
 pub struct Dialog {
     screen: &'static Screen,
     /// What the last [`Self::resolve`] gave: a frame at rest walks no button again.
     kept: RefCell<Kept<'static>>,
     /// Each `ui:button` in document order: its id, its hit box in the root's units and whether it is a tab stop.
-    buttons: Vec<(String, [f32; 4], bool)>,
+    buttons: &'static [(&'static str, [f32; 4], bool)],
     /// The SVG's directory, where its `./name.png` pictures sit as `name.dzi`.
     dir: String,
 }
@@ -38,7 +107,7 @@ impl Dialog {
     /// # Errors
     /// The file failed to load or to parse.
     pub fn load(pictures: &mut impl Pictures, path: &str) -> Result<Option<Self>, String> {
-        Self::load_edited(pictures, path, |text| text)
+        Self::load_edited(pictures, path, Edit::None)
     }
 
     /// The dialog in the file at `path` as `edit` leaves its text.
@@ -48,21 +117,16 @@ impl Dialog {
     pub fn load_edited(
         pictures: &mut impl Pictures,
         path: &str,
-        edit: impl FnOnce(String) -> String,
+        edit: Edit,
     ) -> Result<Option<Self>, String> {
-        let Some(text) = pictures.screen(path)? else {
+        let Some(parsed) = pictures.dialog(path, edit)? else {
             return Ok(None);
         };
-        let screen = parsed(&edit(text)).map_err(|error| format!("{path}: {error}"))?;
         let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir).to_owned();
-        let buttons = scene::screen::buttons(screen)
-            .into_iter()
-            .map(|(id, rect, tabstop)| (id.to_owned(), rect, tabstop))
-            .collect();
         Ok(Some(Self {
-            screen,
-            kept: RefCell::new(Kept::new(screen)),
-            buttons,
+            screen: parsed.screen,
+            kept: RefCell::new(parsed.kept.clone()),
+            buttons: &parsed.buttons,
             dir,
         }))
     }
@@ -105,12 +169,12 @@ impl Dialog {
         self.buttons
             .iter()
             .filter(|(_, _, tabstop)| *tabstop)
-            .map(|(id, _, _)| id.as_str())
+            .map(|(id, _, _)| *id)
     }
 
     /// Every `ui:button` and slider id in document order.
     pub fn button_ids(&self) -> impl Iterator<Item = &str> {
-        self.buttons.iter().map(|(id, _, _)| id.as_str())
+        self.buttons.iter().map(|(id, _, _)| *id)
     }
 
     /// The value slider `id` takes one `page` step up (or down) from `value`, held in its range. `None` when `id` is no
@@ -152,9 +216,7 @@ impl Dialog {
         self.buttons
             .iter()
             .enumerate()
-            .filter_map(move |(index, (id, _, _))| {
-                Some((id.as_str(), self.button_box(origin, index)?))
-            })
+            .filter_map(move |(index, (id, _, _))| Some((*id, self.button_box(origin, index)?)))
     }
 
     /// The value slider `id` takes for a touch at display x `x`, the dialog placed at page point `origin`: the knob's
@@ -173,7 +235,7 @@ impl Dialog {
         else {
             return None;
         };
-        let (_, [left, _, right, _], _) = self.buttons.iter().find(|(each, _, _)| each == id)?;
+        let (_, [left, _, right, _], _) = self.buttons.iter().find(|(each, _, _)| *each == id)?;
         let scale = (right - left) / width;
         let knob = bar * scale;
         let [start, _] = to_display([origin_x + left + knob / 2.0, 0.0]);
@@ -197,7 +259,7 @@ impl Dialog {
     #[must_use]
     pub fn slider_side(&self, id: &str, x: f32, value: f32) -> Option<Option<bool>> {
         let (min, max, start, end) = self.slider_travel(id)?;
-        let (_, [left, _, right, _], _) = self.buttons.iter().find(|(each, _, _)| each == id)?;
+        let (_, [left, _, right, _], _) = self.buttons.iter().find(|(each, _, _)| *each == id)?;
         let screen::Kind::Scrollbar {
             rect: [_, _, width, _],
             bar,
@@ -229,7 +291,7 @@ impl Dialog {
         else {
             return None;
         };
-        let (_, [left, _, right, _], _) = self.buttons.iter().find(|(each, _, _)| each == id)?;
+        let (_, [left, _, right, _], _) = self.buttons.iter().find(|(each, _, _)| *each == id)?;
         let knob = bar * (right - left) / width;
         let [start, _] = to_display([left + knob / 2.0, 0.0]);
         let [end, _] = to_display([right - knob / 2.0, 0.0]);
@@ -248,7 +310,7 @@ impl Dialog {
                         (left..right).contains(&x) && (top..bottom).contains(&y)
                     })
             })
-            .map(|(_, (id, _, _))| id.as_str())
+            .map(|(_, (id, _, _))| *id)
     }
 }
 
@@ -393,19 +455,22 @@ impl<K: Copy + PartialEq> Buttons<K> {
     }
 }
 
-/// The screen `text` parses to, parsed once a run: a dialog opened again keeps its parse. The set of system screens
+/// `text` parsed on the calling thread, once a run: a dialog opened again keeps its parse. The set of system screens
 /// is fixed, so what stays is bounded by their files.
-fn parsed(text: &str) -> Result<&'static Screen, String> {
-    static PARSED: OnceLock<Mutex<HashMap<String, &'static Screen>>> = OnceLock::new();
+///
+/// # Errors
+/// As [`Parsed::read`].
+pub(crate) fn parsed(path: &str, text: String) -> Result<&'static Parsed, String> {
+    static PARSED: OnceLock<Mutex<HashMap<String, &'static Parsed>>> = OnceLock::new();
     let mut parsed = PARSED
         .get_or_init(Mutex::default)
         .lock()
         .map_err(|error| error.to_string())?;
-    if let Some(screen) = parsed.get(text) {
-        return Ok(screen);
+    if let Some(known) = parsed.get(&text) {
+        return Ok(known);
     }
-    let screen: &'static Screen = Box::leak(Box::new(screen::parse(text)?));
-    parsed.insert(text.to_owned(), screen);
+    let read = Parsed::read(path, &text)?;
+    parsed.insert(text, read);
     drop(parsed);
-    Ok(screen)
+    Ok(read)
 }

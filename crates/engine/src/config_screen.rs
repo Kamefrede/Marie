@@ -11,7 +11,7 @@ use scene::screen::{Paint, Placed};
 use scene::text::Label;
 use scene::{Content, Layer, Micros, Tween};
 
-use crate::dialog::{self, Buttons, Dialog, KnobOver};
+use crate::dialog::{self, Buttons, Dialog, Edit, KnobOver};
 use crate::title_screen::layer;
 use crate::{Input, Pictures, SystemSe, config};
 
@@ -179,6 +179,11 @@ const LABELS_AT: [f32; 2] = [0.0, 100.0];
 const LABELS_WIDTH: f32 = 1228.0;
 /// The Window Mode label in it, in the page's units.
 const OLD_LABEL_BOX: [f32; 4] = [70.0, 166.0, 300.0, 212.0];
+
+/// The game page's `svg` with our two switches.
+pub(crate) fn with_switches(svg: String) -> String {
+    with_adult_switch(with_branch_switch(svg))
+}
 
 /// The game page with its Window Mode row made the extra branch's switch: a Vita has one screen mode, and the row is
 /// the one the Hint option of light's Android port would need. The buttons keep their place and take the art of the
@@ -653,9 +658,7 @@ impl ConfigScreen {
         }
         let svg = self.page.svg();
         let loaded = if self.page == Page::Game {
-            Dialog::load_edited(pictures, &svg, |svg| {
-                with_adult_switch(with_branch_switch(svg))
-            })?
+            Dialog::load_edited(pictures, &svg, Edit::GameSwitches)?
         } else {
             Dialog::load(pictures, &svg)?
         };

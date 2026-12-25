@@ -11,7 +11,7 @@ use saves::system::System;
 use scene::screen::Paint;
 use scene::{Content, Ease, Layer, Micros, Tween};
 
-use crate::dialog::{Buttons, Dialog, SCALE, to_display};
+use crate::dialog::{Buttons, Dialog, Edit, SCALE, to_display};
 use crate::extra::{self, Gallery};
 use crate::extra_grid::{self, Entry, Grid, Pick, Picture, Quad, Slide};
 use crate::extra_music::Music;
@@ -106,7 +106,7 @@ impl Tab {
 const TAB_STEP: u32 = 296;
 
 /// `extra.svg` without the scene tab: the music tab takes its place, so the row has no hole.
-fn without_scene_tab(mut svg: String) -> String {
+pub(crate) fn without_scene_tab(mut svg: String) -> String {
     if let Some(start) = svg.find("<ui:button id='tab_scene_opt'")
         && let Some(len) = svg[start..].find("/>")
     {
@@ -367,7 +367,7 @@ impl ExtraScreen {
             if self.adult_scenes {
                 Dialog::load(pictures, SVG)?
             } else {
-                Dialog::load_edited(pictures, SVG, without_scene_tab)?
+                Dialog::load_edited(pictures, SVG, Edit::NoSceneTab)?
             },
             Dialog::load(pictures, GRID_SVG)?,
         ) else {

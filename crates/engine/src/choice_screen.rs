@@ -12,7 +12,7 @@ use crate::Pictures;
 use crate::config::READ_COLOUR;
 use crate::dialog::{Buttons, Dialog, SCALE, TOP};
 
-const SVG: &str = "screen/select/select.svg";
+pub const SVG: &str = "screen/select/select.svg";
 /// Where the stack of options ends on the page.
 const STACK_END: f32 = 400.0;
 /// The page's logical width.
