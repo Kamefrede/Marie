@@ -331,7 +331,9 @@ job_stage() {
         note "moved an earlier stage's saves to prev/$stamp/unused-saves"
     fi
     note "staging $run_dir"
-    job_push "$run_dir"
+    # vita-agent takes a finished upload of the same source and destination as done, even once the file has gone.
+    cp -rL "$run_dir" "$job_dir/staged"
+    job_push "$job_dir/staged"
     if [[ -d "$run_dir/saves" ]]; then
         vita_mkdir_p "$player"
         va fs move "$bench/saves" "$player/saves" >/dev/null
