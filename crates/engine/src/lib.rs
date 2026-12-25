@@ -3726,7 +3726,7 @@ impl<'a> Engine<'a> {
     /// 147 ms into it focused nothing, so a Return after the fade picked nothing).
     fn choose(&mut self, input: Input, count: usize, sink: &mut impl Sink) -> Result<(), String> {
         let fading_in = self.choice_screen.fading_in(self.frame.saturating_sub(1));
-        if count == 0 || self.choice_screen.loading() || fading_in {
+        if count == 0 || self.choice_screen.waits() || fading_in {
             return Ok(());
         }
         match input {
@@ -5222,6 +5222,9 @@ impl<'a> Engine<'a> {
     /// that opens nothing, as a replay's Save and Load, readies nothing.
     fn prepare(&mut self, time: Micros, pictures: &mut impl Pictures) {
         self.read_dialog_ahead(time, pictures);
+        if self.at_page_wait() {
+            self.choice_screen.ask(pictures);
+        }
         if self.menu_ahead.is_none() && (self.at_page_wait() || self.at_film()) {
             self.menu_ahead = Some(menu::Ahead::default());
         }
@@ -5452,6 +5455,15 @@ impl<'a> Engine<'a> {
         }
     }
 
+    /// Whether the scene the open choice belongs to is on screen: every command before the choice has applied, and no
+    /// scene kept by a skip, nor the jump's black, shows in its place.
+    fn choice_stands(&self) -> bool {
+        self.held.is_empty()
+            && !self.passing.standing()
+            && self.passing.frozen.is_none()
+            && !self.jump_covers()
+    }
+
     /// Lays the logo, title and choice dialogs over the scene's layers.
     fn draw_dialogs(&mut self, time: Micros, sink: &mut impl Sink, pictures: &mut impl Pictures) {
         if let Some(logo) = &mut self.logo {
@@ -5478,6 +5490,8 @@ impl<'a> Engine<'a> {
         // and draw again on the frame it ends, with no fade.
         if self.choice().is_some() && self.reader_hidden {
             self.choice_screen.texts.clear();
+        } else if self.choice().is_some() && !self.choice_stands() {
+            self.choice_screen.wait();
         } else if self.choice().is_some() {
             self.choice_screen.skip_fade_in(self.skip.held_on());
             let options = self.choice_options();
@@ -6268,8 +6282,9 @@ impl<'a> Engine<'a> {
     /// after it, as after a reveal.
     fn show_restored(&mut self, time: Micros) {
         // The PC's save holds the window's shown flag (`0x7bd63c`, written by `0x65ff47`): a window hidden at the
-        // save stays hidden.
-        let shown = if self.window.hidden {
+        // save stays hidden. Ours holds the script's own hide alone, and the `<cg>` before a choice hides it too: no
+        // choice of the game stands with its window (`tools choice-check`).
+        let shown = if self.window.hidden || self.choice().is_some() {
             time
         } else {
             let shown = self.message_window.show(true, time, false);
@@ -6701,7 +6716,7 @@ impl<'a> Engine<'a> {
             .message_window
             .layers
             .iter()
-            .chain(&self.choice_screen.layers);
+            .chain(self.choice_screen.plates());
         let title = self
             .title
             .iter()

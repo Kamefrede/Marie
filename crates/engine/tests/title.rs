@@ -261,6 +261,7 @@ impl Pictures for Title {
         }
         if path == engine::extra_screen::SVG
             || path == engine::extra_screen::GRID_SVG
+            || path == engine::choice_screen::SVG
             || path.starts_with("screen/config/")
         {
             return Ok(Some("<svg width='640px' height='360px'></svg>".to_owned()));

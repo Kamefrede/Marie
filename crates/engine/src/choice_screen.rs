@@ -51,12 +51,18 @@ pub struct ChoiceScreen {
     shown: Option<u64>,
     /// A skip ran into the choice, so its options show whole from their first frame.
     whole: bool,
-    /// `select.svg` was still loading at the last draw, so no option showed.
-    loading: bool,
+    /// The open choice's options were not on screen yet at the last draw: they wait for their scene or their plates.
+    waits: bool,
     /// The answered choice's options, the picked option and the frame of the pick; its fade out runs from there.
     answered: Option<(Vec<ChoiceOption>, usize, u64)>,
-    /// What failed to load, reported once each.
-    reported: Vec<String>,
+    /// The plates of every state, held resident from the story's first page wait on, so a choice waits for none.
+    plates: Vec<(String, Layer)>,
+    /// `select.svg` and every plate are in or failed: asked for no more.
+    ready: bool,
+    /// The plates that failed: the options draw without them.
+    failed: Vec<String>,
+    /// The failures the next choice reports: a story that opens none misses nothing.
+    unreported: Vec<String>,
     /// The layers last drawn, so their textures stay resident.
     pub layers: Vec<Layer>,
     /// The option texts last drawn, for the platform to typeset.
@@ -71,9 +77,12 @@ impl Default for ChoiceScreen {
             buttons: Buttons::new([], None, 0),
             shown: None,
             whole: false,
-            loading: false,
+            waits: false,
             answered: None,
-            reported: Vec::new(),
+            plates: Vec::new(),
+            ready: false,
+            failed: Vec::new(),
+            unreported: Vec::new(),
             layers: Vec::new(),
             texts: Vec::new(),
         }
@@ -97,8 +106,63 @@ impl ChoiceScreen {
             .collect()
     }
 
-    /// The layers frame `frame` shows for a choice of `options` with option `focus` focused, if any, top last. Pictures still
-    /// loading are left out; failures join `missing` once.
+    /// Asks for `select.svg` and the plates of every state a button takes, until each is in or failed.
+    pub fn ask(&mut self, pictures: &mut impl Pictures) {
+        if self.ready {
+            return;
+        }
+        if self.dialog.is_none() {
+            match Dialog::load(pictures, SVG) {
+                Ok(Some(dialog)) => self.dialog = Some(dialog),
+                Ok(None) => return,
+                Err(error) => {
+                    self.ready = true;
+                    self.unreported.push(error);
+                }
+            }
+        }
+        let Some(dialog) = &self.dialog else {
+            return;
+        };
+        let mut waiting = false;
+        for state in ["off", "off_over", "off_focus", "off_focusover"] {
+            for placed in dialog.resolve(|_| (state, 0.0)) {
+                let scene::screen::Paint::Picture(href) = placed.paint else {
+                    continue;
+                };
+                let path = dialog.picture(href);
+                if self.failed.contains(&path) || self.plates.iter().any(|(held, _)| *held == path)
+                {
+                    continue;
+                }
+                match pictures.screen_picture(&path) {
+                    Ok(Some(plate)) => self.plates.push((path, plate)),
+                    Ok(None) => waiting = true,
+                    Err(error) => {
+                        self.failed.push(path);
+                        self.unreported.push(error);
+                    }
+                }
+            }
+        }
+        self.ready = !waiting;
+    }
+
+    /// The plates held resident.
+    pub fn plates(&self) -> impl Iterator<Item = &Layer> {
+        self.plates.iter().map(|(_, plate)| plate)
+    }
+
+    /// Draws none of the open choice's options: the scene it belongs to is not on screen yet.
+    pub fn wait(&mut self) {
+        self.layers.clear();
+        self.texts.clear();
+        self.waits = true;
+    }
+
+    /// The layers frame `frame` shows for a choice of `options` with option `focus` focused, if any, top last: none
+    /// until every plate is in, so an option never shows its text alone. Failures join
+    /// `missing` once.
     pub fn draw(
         &mut self,
         frame: u64,
@@ -107,24 +171,16 @@ impl ChoiceScreen {
         pictures: &mut impl Pictures,
         missing: &mut Vec<(u64, String)>,
     ) -> &[Layer] {
-        self.layers.clear();
-        self.texts.clear();
+        self.ask(pictures);
+        let failures = self.unreported.drain(..);
+        missing.extend(failures.map(|error| (frame, format!("choice screen: {error}"))));
+        self.wait();
+        if !self.ready {
+            return &self.layers;
+        }
+        self.waits = false;
         self.buttons.resize(0..options.len(), frame);
         self.buttons.set(frame, focus, self.over);
-        let mut report = |reported: &mut Vec<String>, error: String| {
-            if !reported.contains(&error) {
-                missing.push((frame, format!("choice screen: {error}")));
-                reported.push(error);
-            }
-        };
-        if self.dialog.is_none() {
-            let loaded = Dialog::load(pictures, SVG);
-            self.loading = matches!(loaded, Ok(None));
-            match loaded {
-                Ok(dialog) => self.dialog = dialog,
-                Err(error) => report(&mut self.reported, error),
-            }
-        }
         let Some(dialog) = &self.dialog else {
             return &self.layers;
         };
@@ -161,13 +217,8 @@ impl ChoiceScreen {
                     scene::screen::Paint::Fill(_) => continue,
                 };
                 let path = dialog.picture(href);
-                let picture = match pictures.screen_picture(&path) {
-                    Ok(Some(picture)) => picture,
-                    Ok(None) => continue,
-                    Err(error) => {
-                        report(&mut self.reported, error);
-                        continue;
-                    }
+                let Some((_, picture)) = self.plates.iter().find(|(held, _)| *held == path) else {
+                    continue;
                 };
                 let [left, top, right, _] = placed.rect;
                 self.layers.push(Layer {
@@ -180,7 +231,7 @@ impl ChoiceScreen {
                     } else {
                         Blend::Alpha
                     },
-                    content: picture.content,
+                    content: picture.content.clone(),
                     filter: None,
                     standard: None,
                 });
@@ -222,11 +273,11 @@ impl ChoiceScreen {
         }
     }
 
-    /// Whether `select.svg` is still loading, so no option has shown: the PC's choice takes no key or click before
-    /// its first frame with them. A screen that failed to load leaves the cursor keys working.
+    /// Whether the open choice's options are still to show: the PC's choice takes no key or click before its first
+    /// frame with them. A screen that failed to load leaves the cursor keys working.
     #[must_use]
-    pub const fn loading(&self) -> bool {
-        self.loading
+    pub const fn waits(&self) -> bool {
+        self.waits
     }
 
     /// Forgets the drawn choice, so the next one fades in from its own first frame.
