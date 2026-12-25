@@ -1,4 +1,4 @@
-//! Movie playback through `SceAvPlayer`: the file read through a positioned reader, decoder frames in phycont memory
+//! Movie playback through `SceAvPlayer`: the file read through a positioned reader, the player's blocks in the film pool
 //! the GPU reads, one video frame taken per call, and audio frames fed to their own `sceAudioOut` port.
 //!
 //! The start follows the shipped ports: `autoStart` on, no event callback, no `EnableStream` or `Start`
@@ -6,7 +6,7 @@
 
 use core::ffi::{c_char, c_int, c_void};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -20,8 +20,10 @@ use vitasdk_sys::{
     sceAvPlayerPause, sceAvPlayerResume, sceAvPlayerStop, sceSysmoduleLoadModule,
 };
 
-use crate::memory::{CDRAM_BLOCK, GpuBlock, Kind, Mapping, free, memalign};
-use crate::{Error, check};
+use texture_memory::{FILM_POOL, FilmPool};
+
+use crate::memory::{GpuBlock, Kind, Mapping, free, memalign};
+use crate::{Error, check, log, process_time_us};
 
 // vita-headers declares `autoStart` as a 4-byte SceBool, which puts `defaultLanguage` at 0x44. The firmware module
 // reads `autoStart` as one byte at 0x3C and `defaultLanguage` at 0x40, inside a 0x44-byte struct: sceAvPlayerInit
@@ -99,13 +101,53 @@ struct Files {
     read_error: Mutex<Option<String>>,
 }
 
-/// Decoder output frames, each a phycont or CDRAM block mapped for GPU reads.
+/// The memory of every film's blocks, of which [`film_memory`] has the address.
+static POOL: FilmPool = FilmPool::new();
+
+/// Set for an emulator's run: its decoder asks for less than the Vita's ([`Movie::ask_vita_sizes`]).
+static VITA_SIZES: AtomicBool = AtomicBool::new(false);
+
+/// The decoder's work block, as `Vita3K`'s size query has it and as the Vita's does.
+const EMULATED_DECODER: usize = 4 << 20;
+const VITA_DECODER: usize = 15 << 20;
+
+/// The film pool's address, taken from the kernel once and kept until the process ends.
+fn film_memory() -> Result<usize, Error> {
+    static BASE: OnceLock<usize> = OnceLock::new();
+    static TAKING: Mutex<()> = Mutex::new(());
+    let _taking = TAKING.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(&base) = BASE.get() {
+        return Ok(base);
+    }
+    let block = GpuBlock::new(Kind::Phycont, FILM_POOL, Mapping::Read)?;
+    let base = block.base() as usize;
+    core::mem::forget(block);
+    Ok(*BASE.get_or_init(|| base))
+}
+
+/// One film's blocks in [`POOL`].
 struct Frames {
-    blocks: Mutex<Vec<GpuBlock>>,
-    /// Blocks the player freed. A movie layer may still show the last frame after the player ends or stops, and a
-    /// submitted draw list may sample it, so a freed block lives until the `Movie` drops.
-    retired: Mutex<Vec<GpuBlock>>,
+    film: u32,
+    /// The pool's address.
+    base: usize,
     alloc_failures: AtomicU32,
+}
+
+impl Frames {
+    fn new() -> Result<Self, Error> {
+        static FILMS: AtomicU32 = AtomicU32::new(1);
+        Ok(Self {
+            film: FILMS.fetch_add(1, Ordering::Relaxed),
+            base: film_memory()?,
+            alloc_failures: AtomicU32::new(0),
+        })
+    }
+}
+
+impl Drop for Frames {
+    fn drop(&mut self) {
+        POOL.forget(self.film);
+    }
 }
 
 /// What the audio thread saw.
@@ -150,7 +192,7 @@ pub struct VideoFrame {
     pub timestamp_ms: u64,
 }
 
-// SAFETY: `data` points into a phycont block the player owns, not into thread-local state; `Movie` bounds its life.
+// SAFETY: `data` points into a film pool block the player owns, not into thread-local state; `Movie` bounds its life.
 unsafe impl Send for VideoFrame {}
 
 impl VideoFrame {
@@ -172,6 +214,16 @@ struct AudioFeed {
     thread: Option<JoinHandle<()>>,
 }
 
+/// The one player, as a film that wants it finds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlayerState {
+    Free,
+    /// It plays a film, or holds one opened ahead.
+    Open,
+    /// The last film's player closes, or frames that still show leave no room for another film.
+    Closing,
+}
+
 /// The thread closing the last movie.
 static CLOSING: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
 
@@ -181,7 +233,7 @@ fn closing() -> MutexGuard<'static, Option<JoinHandle<()>>> {
 
 /// One playing movie. Only one may be open at a time: `SceAvPlayer` keeps its state in module globals.
 ///
-/// Its frames' memory lives until it drops, so drop it only once the GPU finished every frame that sampled one.
+/// The block its frames show from lives until it drops, so drop it only once the GPU finished every frame that sampled one.
 pub struct Movie {
     handle: SceAvPlayerHandle,
     audio: AudioFeed,
@@ -195,7 +247,7 @@ impl Movie {
     /// Starts playing `len` bytes from `offset` of `archive` in `storage`, an H.264 MP4, its sound at linear `gain`.
     ///
     /// # Errors
-    /// Another movie still open, loading the `SceAvPlayer` module, `sceAvPlayerInit` or `sceAvPlayerAddSource`
+    /// Another movie still open, no room for it in the film pool ([`Movie::player`]), loading the `SceAvPlayer` module, `sceAvPlayerInit` or `sceAvPlayerAddSource`
     /// failing.
     pub fn open<S: res::Storage + Send + 'static>(
         storage: S,
@@ -211,6 +263,10 @@ impl Movie {
         }
         if OPEN.swap(true, Ordering::AcqRel) {
             return Err(Error::Invalid("another movie is open"));
+        }
+        if !POOL.has_room() {
+            OPEN.store(false, Ordering::Release);
+            return Err(Error::Invalid("the film pool has no room"));
         }
         Self::start(storage, archive, offset, len, gain)
             .inspect_err(|_| OPEN.store(false, Ordering::Release))
@@ -237,11 +293,7 @@ impl Movie {
             read_errors: AtomicU32::new(0),
             read_error: Mutex::new(None),
         });
-        let frames = Arc::new(Frames {
-            blocks: Mutex::new(Vec::new()),
-            retired: Mutex::new(Vec::new()),
-            alloc_failures: AtomicU32::new(0),
-        });
+        let frames = Arc::new(Frames::new()?);
         let mut init = InitData {
             memory_replacement: SceAvPlayerMemReplacement {
                 objectPointer: Arc::as_ptr(&frames).cast_mut().cast(),
@@ -315,6 +367,7 @@ impl Movie {
         if got == 0 || info.pData.is_null() {
             return None;
         }
+        POOL.show(info.pData as usize - self.frames.base);
         // SAFETY: a video frame fills the `video` member of the details union.
         let video = unsafe { info.details.video };
         Some(VideoFrame {
@@ -443,16 +496,43 @@ impl Movie {
 }
 
 impl Movie {
-    /// Whether a movie is open, so another one would be refused.
+    /// Takes the film pool from the kernel, before the pictures take its addresses.
+    ///
+    /// # Errors
+    /// The kernel's refusal.
+    pub fn reserve() -> Result<(), Error> {
+        film_memory().map(drop)
+    }
+
+    /// Gives the decoder's block the size it has on the Vita, where an emulator's asks for less.
+    pub fn ask_vita_sizes() {
+        VITA_SIZES.store(true, Ordering::Relaxed);
+    }
+
+    /// What the next [`Movie::open`] would meet. It never waits.
     #[must_use]
-    pub fn any_open() -> bool {
-        OPEN.load(Ordering::Acquire)
+    pub fn player() -> PlayerState {
+        if OPEN.load(Ordering::Acquire) {
+            return PlayerState::Open;
+        }
+        let closed = closing().as_ref().is_none_or(JoinHandle::is_finished);
+        if closed && POOL.has_room() {
+            PlayerState::Free
+        } else {
+            PlayerState::Closing
+        }
+    }
+
+    /// The film pool's bytes no film holds.
+    #[must_use]
+    pub fn free_pool_bytes() -> usize {
+        POOL.free_bytes()
     }
 
     /// Closes the player, so another movie may open. The last frame taken stays readable until the movie drops.
     ///
     /// The audio thread's last wait and the player's own stop took 16 to 57 ms in `Vita3K`, so a thread of their own does
-    /// them, and the next [`Movie::open`] waits for it.
+    /// them; [`Movie::player`] tells when it is done.
     pub fn close(&mut self) {
         if std::mem::replace(&mut self.closed, true) {
             return;
@@ -463,6 +543,7 @@ impl Movie {
         let (handle, audio) = (self.handle, self.audio.thread.take());
         let held = (Arc::clone(&self.files), Arc::clone(&self.frames));
         *closing() = Some(std::thread::spawn(move || {
+            let started = process_time_us();
             // The audio thread polls a decoder pointer that the stop clears, so it is joined first.
             if let Some(audio) = audio {
                 let _ = audio.join();
@@ -472,6 +553,9 @@ impl Movie {
                 sceAvPlayerStop(handle);
                 sceAvPlayerClose(handle);
             }
+            POOL.close(held.1.film);
+            let took = process_time_us() - started;
+            log(&format!("marie: film player closed in {took} us"));
             drop(held);
         }));
         OPEN.store(false, Ordering::Release);
@@ -587,60 +671,29 @@ unsafe extern "C" fn memory_free(_object: *mut c_void, pointer: *mut c_void) {
 }
 
 unsafe extern "C" fn frame_alloc(object: *mut c_void, alignment: u32, size: u32) -> *mut c_void {
-    // SAFETY: the object pointer is the Movie's `Frames` box, alive until the player closes.
+    // SAFETY: the object pointer is the Movie's `Frames`, alive until the player closes.
     let frames = unsafe { &*object.cast::<Frames>() };
-    let (alignment, size) = (alignment.max(1) as usize, size as usize);
-    let Some((base, block)) = frame_block(alignment, size) else {
+    let size = match size as usize {
+        EMULATED_DECODER if VITA_SIZES.load(Ordering::Relaxed) => VITA_DECODER,
+        size => size,
+    };
+    let address = POOL
+        .take(frames.film, size)
+        .map(|offset| frames.base + offset);
+    let Some(address) = address.filter(|address| address.is_multiple_of(alignment.max(1) as usize))
+    else {
         frames.alloc_failures.fetch_add(1, Ordering::Relaxed);
         return core::ptr::null_mut();
     };
-    frames
-        .blocks
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push(block);
-    base
-}
-
-/// A block that holds `size` bytes from a multiple of `alignment`, and that address.
-///
-/// The decoder writes only contiguous memory. Phycont blocks share the pictures' 256 MiB of addresses, so one can be
-/// refused with its pool free; textures leave CDRAM for that (`texture_memory::CDRAM_FLOOR`). A CDRAM block starts on any
-/// [`CDRAM_BLOCK`], short of the player's alignment, so it is taken with room to reach it: refused a frame, the
-/// player gives the movie up.
-fn frame_block(alignment: usize, size: usize) -> Option<(*mut c_void, GpuBlock)> {
-    let padded = size + alignment.saturating_sub(CDRAM_BLOCK);
-    [(Kind::Phycont, size), (Kind::Cdram, padded)]
-        .into_iter()
-        .find_map(|(kind, bytes)| {
-            let block = GpuBlock::new(kind, bytes, Mapping::Read).ok()?;
-            let base = block.base();
-            let skipped = (base as usize).next_multiple_of(alignment) - base as usize;
-            // SAFETY: the block holds `skipped + size` bytes from its base.
-            (skipped + size <= block.size()).then(|| (unsafe { base.byte_add(skipped) }, block))
-        })
+    address as *mut c_void
 }
 
 unsafe extern "C" fn frame_free(object: *mut c_void, pointer: *mut c_void) {
     // SAFETY: as in `frame_alloc`.
     let frames = unsafe { &*object.cast::<Frames>() };
-    let freed = {
-        let mut blocks = frames.blocks.lock().unwrap_or_else(PoisonError::into_inner);
-        blocks
-            .iter()
-            .position(|block| {
-                (block.base()..block.base().wrapping_byte_add(block.size())).contains(&pointer)
-            })
-            .map(|index| blocks.swap_remove(index))
-    };
-    let Some(block) = freed else {
-        return;
-    };
-    frames
-        .retired
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push(block);
+    if let Some(offset) = (pointer as usize).checked_sub(frames.base) {
+        POOL.give(offset);
+    }
 }
 
 const unsafe extern "C" fn file_open(_object: *mut c_void, _name: *const c_char) -> c_int {

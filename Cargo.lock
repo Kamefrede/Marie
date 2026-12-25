@@ -2328,6 +2328,7 @@ dependencies = [
  "res",
  "saves",
  "scene",
+ "texture-memory",
  "trace",
 ]
 

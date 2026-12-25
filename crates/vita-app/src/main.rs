@@ -36,6 +36,7 @@
 //! or choice's first frame, the Nth as `wait-<N>.ppm`. `skips.txt`, when present, holds N:
 //! every Nth frame goes undrawn, as when the clock has passed it, unless a capture, a shot or `compare.txt` needs it.
 //! `budget.txt`, when present, holds the picture budget in bytes in place of `PICTURE_BUDGET`.
+//! `vita-films.txt`, when present, gives films' decoder the memory it takes on the Vita, for runs in `Vita3K`.
 //! `dump-copies.txt`, when present, writes the first baked copy of each filter and its picture as `copy-<picture>.bin`.
 //! `load.dat`, when present, is a save (`marie --save-at` writes one) the run starts from instead of first boot.
 //! `label.txt`, when present, holds the label the first boot's scenario plays instead, as `marie --label`.
@@ -87,8 +88,9 @@ mod vita {
     use format::tf::{Aspect, Transform};
     use gfx::{HEIGHT, Renderer as _, Target, TextureId, WIDTH};
     use platform_vita::{
-        Archives, Controls, Keyboard, Message, Movie, Renderer, SceIo, TexelFormat, TextureMemory,
-        VideoFrame, exit_process, free_memory, log, place_current_thread, process_time_us, site,
+        Archives, Controls, Keyboard, Message, Movie, PlayerState, Renderer, SceIo, TexelFormat,
+        TextureMemory, VideoFrame, exit_process, free_memory, log, place_current_thread,
+        process_time_us, site,
     };
     use res::manifest::MANIFEST;
     use res::pack::PackLoad;
@@ -102,7 +104,7 @@ mod vita {
 
     use crate::error_log::{self, Repeats};
     use crate::message_box;
-    use crate::one_player::{OnePlayer, Turn};
+    use crate::one_player::{self, OnePlayer, Turn};
     use crate::spool::{Spool, Spooled};
     use crate::still::Still;
 
@@ -788,7 +790,7 @@ mod vita {
         }
 
         /// Returns `job`'s slot after [`Loader::receive`], queueing it first if it is new. None when a lookahead asks
-        /// for a new picture past the budget.
+        /// for a new picture past the budget, or while the player is not free for a movie.
         fn poll(&mut self, job: Job) -> Option<&Slot> {
             self.receive();
             let key = job.key();
@@ -800,10 +802,25 @@ mod vita {
                 self.residency.ask(&key);
             }
             if !self.slots.contains_key(&key) {
-                match self.one_player.ask(&key, self.ahead, Movie::any_open()) {
+                let player = match Movie::player() {
+                    PlayerState::Free => one_player::Player::Free,
+                    PlayerState::Open => one_player::Player::Open,
+                    PlayerState::Closing => one_player::Player::Closing,
+                };
+                match self.one_player.ask(&key, self.ahead, player, self.frame) {
                     Turn::Open => {}
                     Turn::Wait => return None,
-                    Turn::CloseFirst => self.close_movies(),
+                    Turn::Close => {
+                        self.close_movies();
+                        return None;
+                    }
+                    Turn::GiveUp => {
+                        let error = "the film before it left no memory".to_owned();
+                        report_load(&key, &error);
+                        self.residency.failed(&key);
+                        self.slots.insert(key.clone(), Slot::Failed(error));
+                        return self.slots.get(&key);
+                    }
                 }
                 self.residency.request(&key, job.estimate());
                 let slot = match self.jobs.send(job) {
@@ -1381,7 +1398,7 @@ mod vita {
                 },
             );
             // The tile spans the padded frame, placed by the movie's own size so its padding rows fall below it; the
-            // decoder's frames are in phycont memory `SceAvPlayer` owns, outside the picture budget.
+            // decoder's frames are in the film pool, outside the picture budget.
             let tile = Tile {
                 texture,
                 x: 0,
@@ -2070,7 +2087,7 @@ mod vita {
             .ok_or_else(|| format!("{mp4}: no video sample times"))?;
         let packs = format!("{}/{}", dir(), res::PACKS);
         let storage = Archives::open(SceIo, &[packs]).map_err(|error| error.to_string())?;
-        if Movie::any_open() {
+        if Movie::player() != PlayerState::Free {
             return Ok(Decoded::PlayerTaken);
         }
         let gain = f32::from_bits(MOVIE_GAIN.load(Ordering::Relaxed));
@@ -2788,7 +2805,7 @@ mod vita {
             "{frame},{},{},{},{},{},{},{large},{large_count},{slots},{text_slots},{text_bytes},{loading},{},{},{},{},{},{},{},{},{},{},{}",
             free.user,
             free.cdram,
-            free.phycont,
+            free.phycont as usize + Movie::free_pool_bytes(),
             free.heap_arena,
             free.heap_used,
             small.iter().sum::<usize>(),
@@ -3652,6 +3669,10 @@ mod vita {
         let memory = memory_csv(spool)?;
         site(c"renderer");
         let mut renderer = Renderer::new().map_err(|error| error.to_string())?;
+        Movie::reserve().map_err(|error| format!("film memory: {error}"))?;
+        if control("vita-films.txt").is_some_and(|path| fs::exists(path).unwrap_or(false)) {
+            Movie::ask_vita_sizes();
+        }
         site(c"archive index");
         let vfs = match check_folder()
             .and_then(|()| mount_archives().map_err(|problem| (problem.clone(), problem)))

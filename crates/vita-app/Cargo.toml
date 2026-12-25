@@ -21,6 +21,7 @@ engine = { path = "../engine" }
 format = { path = "../format" }
 gfx = { path = "../gfx" }
 scene = { path = "../scene" }
+texture-memory = { path = "../texture-memory" }
 trace = { path = "../trace" }
 
 [lints]

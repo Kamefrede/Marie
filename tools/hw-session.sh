@@ -47,7 +47,7 @@ release_title=MARIE0001
 pkg_dir=ux0:data/marie-bench-pkg
 # Files the apps read from $bench to pick a run's mode; a file left over from an earlier run changes the next one.
 control_files=(inputs.txt play.txt save.txt load.dat shots.txt compare.txt plan.txt frames.txt global.dat
-    label.txt exact.txt budget.txt grains.txt skips.txt stop.txt dump-copies.txt)
+    label.txt exact.txt budget.txt grains.txt skips.txt stop.txt dump-copies.txt vita-films.txt)
 protected_title=P3VB00001
 # No transfer rate has been measured yet; the first upload over 8 MiB replaces this guess in $state/rate.
 assumed_rate=1500000

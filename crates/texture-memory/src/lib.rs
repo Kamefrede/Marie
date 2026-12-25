@@ -8,17 +8,19 @@
 //! multiple of the largest power of two in its size, up to 1 MiB. So the kernel can refuse one with physical memory
 //! free (0x80024804, no address range): the reason the policy tries CDRAM on a refusal, not only past the budget.
 
+mod film_pool;
 mod id_table;
 
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+pub use film_pool::{FILM_POOL, FilmPool};
 pub use id_table::IdTable;
 
 /// Main memory a texture never takes: films' heaps, thread stacks and the system's libraries need it.
 pub const MAIN_FLOOR: usize = 32 << 20;
-/// CDRAM a texture never takes: the thumbnail's surfaces, and a film's frames when their own pool has no room.
-pub const CDRAM_FLOOR: usize = 32 << 20;
+/// CDRAM a texture never takes: the thumbnail's surfaces and the system's. Films have their own pool ([`FilmPool`]).
+pub const CDRAM_FLOOR: usize = 12 << 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pool {

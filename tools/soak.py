@@ -179,7 +179,7 @@ def prepare(root, label, mode, seed, seconds):
         shutil.rmtree(stray) if stray.is_dir() else stray.unlink(missing_ok=True)
     (bench / "out").mkdir()
     for name, text in {
-        "bench": "", "play.txt": "", "exact.txt": "on\n", "label.txt": f"{label}\n",
+        "bench": "", "play.txt": "", "exact.txt": "on\n", "vita-films.txt": "", "label.txt": f"{label}\n",
         "frames.txt": f"{seconds * FPS}\n", "inputs.txt": inputs(mode, seed, seconds * FPS),
     }.items():
         (bench / name).write_text(text)
