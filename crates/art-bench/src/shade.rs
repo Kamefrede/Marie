@@ -1,16 +1,11 @@
-//! A `<cg wipe='shade'>` over two made-up full-screen pictures.
-//!
-//! The Vita's shade programs are drawn and compared with the desktop's without game data. The old picture is a fine checker under a colour ramp, which a blur step
-//! moves the most; the new one is a coarse ramp. The capture is taken at 0 and the overlap runs 1 s.
+//! A `<cg wipe='shade'>` over two made-up pictures, so the shade is compared without game data.
 
 use gfx::{Blend, CaptureSlot, HEIGHT, Renderer, WIDTH};
 use scene::{Content, Layer, Micros, Scene, Tile, Tween};
 
 const DURATION: Micros = 1_000_000;
-/// The last frame the overlap still draws: frame 30 is at its end.
 pub const LAST_FRAME: u32 = 29;
 
-/// The time of frame `frame`, at 30 per second.
 #[must_use]
 pub fn frame_time(frame: u32) -> Micros {
     u64::from(frame) * 1_000_000 / 30
@@ -60,10 +55,6 @@ fn picture(texture: gfx::TextureId) -> Layer {
     }
 }
 
-/// Uploads both pictures and schedules the shade from the old to the new.
-///
-/// # Errors
-/// A texture the renderer refuses.
 pub fn scene<R: Renderer>(renderer: &mut R) -> Result<Scene, R::Error> {
     let white = renderer.upload(1, 1, &[255; 4])?;
     let old = renderer.upload(WIDTH, HEIGHT, &pixels(old_texel))?;

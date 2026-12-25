@@ -1,22 +1,15 @@
-//! The `exact` step's CPU side (row 102): a picture's exact texels, from its decoded DZI source tiles straight to
-//! swizzled RGBA8 tiles of both levels, without joining the whole picture.
+//! The `exact` step's CPU side: a picture's exact texels, cut from its decoded DZI source tiles without joining the
+//! whole picture.
 //!
-//! Source tiles are whole 256-texel cells at a 256 pitch (the `dzi_source_tiles_are_whole_256_texel_cells` test), so
-//! a bordered tile reads at most 2x2 of them. Every tile is written 256 texels square with its 128-texel box level, as
-//! the `mips` step draws them; `codec::tiles::cut` makes edge tiles smaller, and its texels are this tile's top-left.
+//! Source tiles are whole 256-texel cells, so a bordered tile reads at most 2x2 of them.
 
 use codec::tiles::{BORDER, CONTENT};
 
-/// A source tile's side and pitch in texels.
 pub const SOURCE: u32 = 256;
-/// A source tile's RGBA8 bytes.
 pub const SOURCE_BYTES: usize = (SOURCE * SOURCE * 4) as usize;
-/// A written tile's side in texels.
 pub const TILE: u32 = 256;
-/// A written tile's bytes: level 0, then level 1 right after it, where GXM looks for it.
 pub const TILE_BYTES: usize = (TILE * TILE * 4 + (TILE / 2) * (TILE / 2) * 4) as usize;
 
-/// A picture's decoded source tiles, row-major on the DZI grid; `None` is a fully transparent cell.
 pub struct Sources<'a> {
     pub width: u32,
     pub height: u32,
@@ -25,7 +18,6 @@ pub struct Sources<'a> {
 }
 
 impl Sources<'_> {
-    /// Picture texel (`x`, `y`), each coordinate clamped into the picture.
     #[cfg(test)]
     fn texel(&self, x: i64, y: i64) -> [u8; 4] {
         let clamp =
@@ -39,8 +31,6 @@ impl Sources<'_> {
         [tile[at], tile[at + 1], tile[at + 2], tile[at + 3]]
     }
 
-    /// Fills `row` with picture row `y` from column `x` on, `row.len() / 4` texels, columns clamped into the picture:
-    /// at most one span per source cell, and the edge texel repeated past either side.
     fn copy_row(&self, x: i64, y: u32, row: &mut [u8]) {
         let last = i64::from(self.width) - 1;
         let end = x + i64::try_from(row.len() / 4).unwrap_or(0);
@@ -79,7 +69,6 @@ impl Sources<'_> {
     }
 }
 
-/// A tile's working rows in cached memory, reused from tile to tile.
 pub struct Scratch {
     level0: Vec<u8>,
     level1: Vec<u8>,
@@ -96,7 +85,6 @@ impl Default for Scratch {
     }
 }
 
-/// Each tile's content top-left in the picture, row-major, as `codec::tiles::cut` steps.
 #[must_use]
 pub fn origins(width: u32, height: u32) -> Vec<(u32, u32)> {
     (0..height)
@@ -105,10 +93,8 @@ pub fn origins(width: u32, height: u32) -> Vec<(u32, u32)> {
         .collect()
 }
 
-/// A tile to cut: its index in [`origins`]' order and its content top-left.
 pub type Placed = (usize, (u32, u32));
 
-/// A picture's tiles not yet cut.
 pub struct Uncut(Vec<Placed>);
 
 impl Uncut {
@@ -127,9 +113,8 @@ impl Uncut {
         self.0.is_empty()
     }
 
-    /// Takes the tiles whose source cells have all landed (`landed(cell)`; a transparent cell has always landed), with
-    /// their index in [`origins`]' order, and counts the decoded source tiles (`Some` in `sources`) the tiles left still
-    /// need: those that must stay held.
+    /// Takes the tiles whose source cells have all landed, and counts the decoded source tiles the tiles left still
+    /// need. A transparent cell has always landed.
     pub fn take_ready(
         &mut self,
         sources: &Sources,
@@ -154,7 +139,6 @@ impl Uncut {
     }
 }
 
-/// The source cells, row-major, the tile at content top-left (`x`, `y`) reads.
 #[must_use]
 pub fn needs(sources: &Sources, x: u32, y: u32) -> Vec<usize> {
     let span = |at: u32, side: u32| {
@@ -171,11 +155,10 @@ pub fn needs(sources: &Sources, x: u32, y: u32) -> Vec<usize> {
         .collect()
 }
 
-/// The tile at content top-left (`x`, `y`), [`TILE_BYTES`] long: both levels in GXM's swizzled texel order (Morton,
-/// y in the lowest bit), A8B8G8R8 bytes.
+/// Both levels in GXM's swizzled texel order (Morton, y in the lowest bit), A8B8G8R8 bytes.
 ///
-/// Rows are gathered and both levels swizzled in cached `scratch`; the caller copies the result into texture memory
-/// front to back in one pass, as that memory may be uncached, where scattered writes are slow.
+/// They are built in cached `scratch` for the caller to copy in one pass: texture memory may be uncached, where
+/// scattered writes are slow.
 pub fn cut_tile<'s>(sources: &Sources, x: u32, y: u32, scratch: &'s mut Scratch) -> &'s [u8] {
     let origin = [
         i64::from(x) - i64::from(BORDER),
@@ -193,11 +176,8 @@ pub fn cut_tile<'s>(sources: &Sources, x: u32, y: u32, scratch: &'s mut Scratch)
     &scratch.tile
 }
 
-/// The tile's 2x2 box level from its level 0 rows, as `codec::tiles::cut` takes it from the whole picture's box level.
-///
-/// Where the box level's coordinate is inside it, its two picture rows and columns are level 0's rows and columns
-/// `2v`, `2v + 1` (the tile's origin is even). Past the box level's edge, `cut` clamps to the edge texel, which is the
-/// nearest unclamped one: those rows and columns are copies.
+/// The tile's origin is even, so its box texels are level 0's rows and columns `2v` and `2v + 1`. Past the box level's
+/// edge, `cut` clamps to the edge texel, so those rows and columns are copies.
 fn box_rows(sources: &Sources, origin: [i64; 2], level0: &[u8], level1: &mut [u8]) {
     let side = TILE / 2;
     let inside = |at: i64, picture: u32| {
@@ -248,8 +228,7 @@ fn box_rows(sources: &Sources, origin: [i64; 2], level0: &[u8], level1: &mut [u8
     }
 }
 
-/// Swizzles the `side`-square row-major `rows` into `out` by 8x8 blocks: each block is 64 consecutive texels of
-/// GXM's order, so `out` fills front to back.
+/// Works by 8x8 blocks: each is 64 consecutive texels of GXM's order, so `out` fills front to back.
 fn swizzle(rows: &[u8], side: u32, out: &mut [u8]) {
     const BLOCK: usize = 8;
     let spread = |at: usize| (0..8).fold(0, |wide, bit| wide | ((at >> bit) & 1) << (2 * bit));
@@ -274,8 +253,6 @@ mod tests {
     use super::*;
     use codec::tiles::{Level, cut};
 
-    /// Pictures of 1602x1200 (`bg_13a`'s size), odd sides and one smaller than a tile, whose texels all differ, with
-    /// one transparent cell where the grid has more than one.
     #[test]
     fn tiles_equal_the_cut_of_the_joined_picture() {
         for (width, height, cols, rows) in [(1602, 1200, 7, 5), (1601, 1199, 7, 5), (253, 5, 1, 1)]
@@ -364,9 +341,6 @@ mod tests {
         cut_as_cells_land(&sources, cols, &mut scratch);
     }
 
-    /// Lands the cells one by one in row-major order, the order the tile files are read, and cuts each tile as soon as
-    /// its cells are in: each equals its cut from every cell, every tile is cut once, and at most a row of cells and
-    /// two more stay held.
     fn cut_as_cells_land(all: &Sources, cols: u32, scratch: &mut Scratch) {
         let mut uncut = Uncut::new(all.width, all.height);
         let mut landed = 0;

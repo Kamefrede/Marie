@@ -1,18 +1,13 @@
-//! The `movie` step's bookkeeping: where the movie sits on screen, and which frames came late or never came.
-
 use std::fmt::Write as _;
 
 use crate::scene::{ms, percentile};
 
 const SCREEN: [f32; 2] = [960.0, 544.0];
-/// One frame at 30 fps.
 const FRAME_US: u64 = 33_333;
 const FRAME_MS: u64 = 33;
 
-/// The movie fitted inside the 960x544 screen, centred.
-///
-/// A triangle strip of (x, y, u, v) in normalised device coordinates: top-left, bottom-left, top-right,
-/// bottom-right. The decoder pads each frame to `padded`, so the texture coordinates stop at the picture's own edge.
+/// A triangle strip of (x, y, u, v) in normalised device coordinates. The decoder pads each frame to `padded`, so the
+/// texture coordinates stop at the picture's own edge.
 #[must_use]
 pub fn letterbox(size: [u32; 2], padded: [u32; 2]) -> [[f32; 4]; 4] {
     let [width, height] = size.map(to_f32);
@@ -33,7 +28,6 @@ fn to_f32(value: u32) -> f32 {
     f32::from(u16::try_from(value).unwrap_or(u16::MAX))
 }
 
-/// Every video frame the step showed and what each call cost, in microseconds.
 #[derive(Default)]
 pub struct Playback {
     first: Option<(u64, u64)>,
@@ -41,11 +35,8 @@ pub struct Playback {
     last_shown_us: Option<u64>,
     pub size: [u32; 2],
     pub shown: u32,
-    /// Shown more than one frame after its timestamp, counted from the first frame.
     pub late: u32,
-    /// Frames the timestamps skip over: the player dropped them.
     pub skipped: u64,
-    /// Takes that returned the frame already shown.
     pub repeated: u32,
     pub take_us: Vec<u64>,
     pub draw_us: Vec<u64>,
@@ -53,8 +44,8 @@ pub struct Playback {
 }
 
 impl Playback {
-    /// Records a frame with presentation time `timestamp_ms`, taken at `now_us`. Returns false, and counts a
-    /// repeat, when the player handed back the frame it handed last: `Vita3K`'s player returns a frame on every call.
+    /// Returns false, and counts a repeat, when the player handed back the frame it handed last: `Vita3K`'s player
+    /// returns a frame on every call.
     pub fn shown(&mut self, now_us: u64, timestamp_ms: u64) -> bool {
         if self.last_timestamp_ms == Some(timestamp_ms) {
             self.repeated += 1;
@@ -78,13 +69,11 @@ impl Playback {
         true
     }
 
-    /// When the first frame was shown, on the caller's clock.
     #[must_use]
     pub fn first_shown_us(&self) -> Option<u64> {
         self.first.map(|(us, _)| us)
     }
 
-    /// The counts and the p50/p99 of each timing, as JSON object fields.
     #[must_use]
     pub fn json_fields(&mut self) -> String {
         let mut fields = format!(
@@ -131,7 +120,6 @@ mod tests {
     #[test]
     fn counts_dropped_and_late_frames() {
         let mut playback = Playback::default();
-        // On time, on time, then the player skips two frames (100 -> 200 ms), then one frame shown 50 ms late.
         for (now_us, timestamp_ms) in [
             (1_000_000, 0),
             (1_033_000, 33),

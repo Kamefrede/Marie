@@ -1,22 +1,15 @@
-//! A held D-pad button's repeat, as the PC's pad poller (`0x4ff890`) repeats a held button: its key again after the
-//! keyboard delay, `(SPI_GETKEYBOARDDELAY + 1) * 250` ms (500 ms when the call fails, Windows' default delay 1 gives
-//! 500 too), then every `(31 - SPI_GETKEYBOARDSPEED) * 367 / 31 + 33` ms (33 at Windows' default speed 31). Only the
-//! button pressed last repeats; a new press starts its own delay.
+//! A held D-pad button's repeat, with the PC's keyboard delay and rate at Windows' defaults. Only the button pressed
+//! last repeats.
 
-/// The delay before the first repeat, in ms.
 pub const DELAY_MS: u64 = 500;
-/// The time between repeats, in ms.
 pub const RATE_MS: u64 = 33;
 
-/// The button repeating and when it next repeats.
 #[derive(Debug, Default)]
 pub struct Repeat {
     held: Option<(u32, u64)>,
 }
 
 impl Repeat {
-    /// Takes the sample at `now_ms`: the buttons `held`, and those of them `pressed` since the last sample, a bit
-    /// each. Returns the button that repeats at this sample, if any.
     pub fn sample(&mut self, now_ms: u64, held: u32, pressed: u32) -> Option<u32> {
         if let Some(button) = highest_bit(pressed) {
             self.held = Some((button, now_ms + DELAY_MS));
@@ -50,7 +43,6 @@ mod tests {
     const UP: u32 = 0x10;
     const DOWN: u32 = 0x40;
 
-    /// Samples every 33 ms from `from_ms` to `to_ms` with `held` pressed at the first, the times that repeat.
     fn repeats(repeat: &mut Repeat, from_ms: u64, to_ms: u64, held: u32) -> Vec<u64> {
         (from_ms..=to_ms)
             .step_by(33)

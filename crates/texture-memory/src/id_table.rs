@@ -1,12 +1,7 @@
-//! The renderer's textures by id.
-
 const PAGE: usize = 64;
 
 /// Values under ids counted up from 0 and never used twice, so an id kept too long finds nothing rather than another's
-/// value.
-///
-/// The memory follows the values held, not the ids given: ids lie in pages of [`PAGE`], and a page goes with its last
-/// value. A long skip gives a hundred thousand ids and holds a few thousand values.
+/// value. A page goes with its last value, so the memory follows the values held.
 pub struct IdTable<T> {
     pages: Vec<Option<Box<[Option<T>; PAGE]>>>,
     next: usize,
@@ -27,7 +22,6 @@ impl<T> IdTable<T> {
         }
     }
 
-    /// The id the next [`IdTable::push`] gives.
     #[must_use]
     pub const fn next_id(&self) -> usize {
         self.next
@@ -57,7 +51,6 @@ impl<T> IdTable<T> {
         Some(&mut self.pages.get_mut(id / PAGE)?.as_mut()?[id % PAGE])
     }
 
-    /// Takes the value of `id` out.
     pub fn take(&mut self, id: usize) -> Option<T> {
         let page = self.pages.get_mut(id / PAGE)?;
         let values = page.as_mut()?;
@@ -68,7 +61,6 @@ impl<T> IdTable<T> {
         value
     }
 
-    /// Swaps the values of `a` and `b`; false, and nothing changed, unless both have one.
     pub fn swap(&mut self, a: usize, b: usize) -> bool {
         if self.get(a).is_none() || self.get(b).is_none() {
             return false;

@@ -1,21 +1,15 @@
-//! The system's message boxes, one at a time. The system holds one dialog, and one told to close is gone only some
-//! frames later: a box asked for before then is refused, so it is asked for again at each frame.
+//! The system's message boxes. The system holds one dialog, and one told to close is gone only some frames later. A
+//! box asked for before then is refused, so it is asked for again at each frame.
 
-/// How long a box is asked for again before the caller goes on without it: far past a closing dialog's frames.
 const ASKED_FRAMES: u32 = 600;
 
-/// The system's dialog and the frames it is drawn over.
 pub trait System {
     type Box;
-    /// Opens a box with an OK button.
     fn open(&mut self, text: &str) -> Result<Self::Box, String>;
-    /// Whether the box is gone, closed by the player.
     fn gone(&mut self, message: &mut Self::Box) -> Result<bool, String>;
-    /// Shows one frame, and with it the dialog's next one.
     fn frame(&mut self) -> Result<(), String>;
 }
 
-/// Shows `text` until the player closes it.
 pub fn tell<S: System>(system: &mut S, text: &str) -> Result<(), String> {
     let mut asked = 1;
     let mut message = loop {
@@ -38,10 +32,8 @@ pub fn tell<S: System>(system: &mut S, text: &str) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    /// A system whose dialog takes `closing` frames to go, and whose player presses OK after 5 frames of a box.
     struct Fake {
         closing: u32,
-        /// The box up: its text, and the frames until it is gone.
         up: Option<(String, u32)>,
         shown: Vec<String>,
     }
@@ -80,7 +72,6 @@ mod tests {
         }
     }
 
-    /// The box before is still going away, told to close by something that did not wait, as a dropped keyboard.
     #[test]
     fn a_refused_box_is_asked_for_again_until_it_shows() {
         let mut system = system(20);

@@ -1,38 +1,25 @@
-//! The CPU cost of one mixer grain with the decoding that feeds it (rows 46 and 77).
-//!
-//! vita-app's audio decode thread and mixer thread run here on one thread, so a grain's decoding and mixing are
-//! timed together.
-//!
-//! Every decoding lane plays the same Ogg Vorbis file. Voices and effects are shorter files of the same codec, most of
-//! them mono, so a stereo music file is the dearer case. The four one-shots are clips of the file's first second.
+//! The CPU cost of one mixer grain with the decoding that feeds it. Every decoding lane plays the same Ogg Vorbis
+//! file.
 
 use std::borrow::Cow;
 
 use audio::{Channel, Clip, Fed, Feeder, Mixer, Streamed, Volumes};
 use codec::{Decoded, Pcm, VorbisStream};
 
-/// vita-app's grain and port rate (crates/vita-app/src/sound.rs).
 pub const GRAIN: usize = 512;
 pub const RATE: u32 = 44_100;
-/// What vita-app's decode thread reads from a file at a time: whole tracks for every lane do not fit in memory.
+/// Files are read in chunks: whole tracks for every lane do not fit in memory.
 const CHUNK: usize = 16 * 1024;
 const ONE_SHOTS: usize = 4;
-/// Long enough that the track set aside never ends inside a step.
 const ASIDE_FADE: u32 = u32::MAX / 2;
 
-/// What plays during the step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Load {
-    /// One music track.
     Music,
-    /// The heaviest the engine plays: a track fading under a new one, a voice and four one-shots.
     Full,
 }
 
 impl Load {
-    /// # Errors
-    ///
-    /// When `word` is neither `music` nor `full`.
     pub fn parse(word: &str) -> Result<Self, String> {
         match word {
             "music" => Ok(Self::Music),
@@ -42,7 +29,6 @@ impl Load {
     }
 }
 
-/// One grain's cost in microseconds.
 #[derive(Clone, Copy, Debug)]
 pub struct Cost {
     pub decode_us: u64,
@@ -59,11 +45,7 @@ pub struct Grains<'a> {
 }
 
 impl<'a> Grains<'a> {
-    /// Starts `load`'s lanes on `ogg`, each with a grain queued, so the first timed grain decodes as a steady one does.
-    ///
-    /// # Errors
-    ///
-    /// When `ogg` does not decode at [`RATE`].
+    /// Each lane starts with a grain queued, so the first timed grain decodes as a steady one does.
     pub fn new(ogg: &'a [u8], load: Load) -> Result<Self, String> {
         let clips = match load {
             Load::Music => Vec::new(),
@@ -99,11 +81,6 @@ impl<'a> Grains<'a> {
         Ok(grains)
     }
 
-    /// Decodes what each lane needs for the next grain, then mixes it.
-    ///
-    /// # Errors
-    ///
-    /// When a lane's decoding fails.
     pub fn grain(&mut self, mut clock_us: impl FnMut() -> u64) -> Result<Cost, String> {
         let t0 = clock_us();
         for lane in &mut self.lanes {
@@ -125,13 +102,11 @@ impl<'a> Grains<'a> {
         })
     }
 
-    /// The last grain's mixed stereo frames.
     #[must_use]
     pub fn samples(&self) -> &[i16] {
         &self.out
     }
 
-    /// Output frames where an open lane had nothing ready.
     #[must_use]
     pub fn underruns(&self) -> u64 {
         self.feeder.underruns()
@@ -147,7 +122,6 @@ impl<'a> Grains<'a> {
     }
 }
 
-/// Keeps `lane` a grain ahead of the mixer, restarting the file at its end as music loops.
 fn fill(feeder: &mut Feeder, lane: &mut Streamed, ogg: &[u8]) -> Result<(), String> {
     let fed = lane.feed(feeder, GRAIN, |offset| {
         let start = usize::try_from(offset).map_err(|error| error.to_string())?;
@@ -172,7 +146,6 @@ fn push_chunk(stream: &mut VorbisStream, read: &mut usize, ogg: &[u8]) -> Result
     Ok(())
 }
 
-/// Up to the file's first second, decoded once: decoding a whole track would take the Vita longer than the step.
 fn first_second(ogg: &[u8]) -> Result<(Pcm, Vec<i16>), String> {
     let mut stream = VorbisStream::new(RATE);
     let mut read = 0;

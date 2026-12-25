@@ -1,43 +1,30 @@
-//! Which movie gets the one player `SceAvPlayer` has. A movie the worker found it taken for is asked for again: by a
-//! lookahead once it is free, by the script too, which first closes the movie before it. The old picture stays on screen
-//! until then. One the player gave no frame of is asked for again a few times.
+//! Which movie gets the one player `SceAvPlayer` has.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Times a movie the player gave no frame of is opened again.
 const TRIES_AGAIN: u8 = 2;
 
-/// Frames the script waits for a closing player's memory: past them the movie is given up, and the story goes on. Two
-/// films' frames held on screen at once would never leave room for a third.
+/// Frames the script waits for a closing player's memory. Past them the movie is given up, so the story goes on.
 const LONGEST_WAIT: u64 = 90;
 
-/// The player as a request finds it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Player {
     Free,
-    /// It plays a movie, or holds one opened ahead.
     Open,
-    /// The last movie's memory is not back yet.
     Closing,
 }
 
-/// What to do with a request for a picture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Turn {
     Open,
-    /// The player plays another movie, which the script has not left, or its memory is not back yet.
     Wait,
-    /// The script moved on to this movie, which opens once the player before it is closed.
     Close,
-    /// The memory never came back.
     GiveUp,
 }
 
-/// The movie the script waits for a closing player with.
 struct Waiting {
     key: String,
     since: u64,
-    /// The last frame it was asked for: a movie the script left and comes back to waits anew.
     asked: u64,
 }
 
@@ -45,38 +32,31 @@ struct Waiting {
 pub struct OnePlayer {
     refused: BTreeSet<String>,
     waiting: Option<Waiting>,
-    /// The opens in a row that gave no frame.
     empty: BTreeMap<String, u8>,
-    /// The frames of the run in which each film showed a new picture, and those in which one came due.
     pub pictures: BTreeMap<String, (u32, u32)>,
 }
 
 impl OnePlayer {
-    /// The worker found the player taken as it came to open `key`.
     pub fn refuse(&mut self, key: String) {
         self.refused.insert(key);
     }
 
-    /// `key` gave no frame: whether to open it again.
     pub fn gave_none(&mut self, key: &str) -> bool {
         let opens = self.empty.entry(key.to_owned()).or_default();
         *opens += 1;
         *opens <= TRIES_AGAIN
     }
 
-    /// `key` gave its first frame.
     pub fn plays(&mut self, key: &str) {
         self.empty.remove(key);
     }
 
-    /// `key` played for a frame of the run.
     pub fn stepped(&mut self, key: &str, is_new: bool, is_due: bool) {
         let (shown, due) = self.pictures.entry(key.to_owned()).or_default();
         *shown += u32::from(is_new);
         *due += u32::from(is_due);
     }
 
-    /// What to do with a request for `key` in `frame`, from a lookahead (`ahead`) or the script.
     pub fn ask(&mut self, key: &str, ahead: bool, player: Player, frame: u64) -> Turn {
         if !self.refused.contains(key) {
             return Turn::Open;
@@ -118,19 +98,15 @@ mod tests {
     use super::{LONGEST_WAIT, OnePlayer, Player, Turn};
 
     const MIB: usize = 1 << 20;
-    /// Frames a close takes on its thread, and a film's open to its first frame.
     const CLOSE: u64 = 3;
     const OPEN: u64 = 17;
 
     struct Film {
         key: String,
         id: u32,
-        /// The frame its first picture comes in.
         ready: u64,
     }
 
-    /// The loader, its worker and the Vita's player over the real pool: a film asks for the blocks the Vita's does, a
-    /// close gives them back [`CLOSE`] frames on, and the last frame shown stays until another film's shows.
     #[derive(Default)]
     struct Fake {
         turns: OnePlayer,
@@ -170,7 +146,6 @@ mod tests {
             }
         }
 
-        /// Whether `key` shows after this request.
         fn ask(&mut self, key: &str, ahead: bool) -> bool {
             if let Some(film) = self.open.as_ref().filter(|film| film.key == key) {
                 if film.ready > self.frame {
@@ -209,7 +184,6 @@ mod tests {
             });
         }
 
-        /// The frames the script waits for `key`.
         fn wait_for(&mut self, key: &str) -> u64 {
             let asked = self.frame;
             while !self.ask(key, false) {
@@ -230,7 +204,6 @@ mod tests {
         assert_eq!(one.pictures["picture:b"], (1, 1));
     }
 
-    /// The hardware run's films, each asked for while the one before it shows.
     #[test]
     fn films_right_after_each_other_each_find_a_whole_films_memory() {
         let mut fake = Fake::default();

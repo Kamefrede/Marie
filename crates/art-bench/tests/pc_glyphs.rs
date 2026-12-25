@@ -1,7 +1,8 @@
 //! Renders every glyph the PC recorder captured and requires each to match the PC byte for byte.
-//! The font and the capture are game data and stay out of git, so the test reads them from the paths in
-//! `MARIE_GLYPH_FONT` (the game's AnticCezanne Pro M `.otf`), `MARIE_GLYPH_TRACE` (a recorder `run-N-trace.jsonl` with
-//! glyph events) and `MARIE_GLYPH_DIR` (its `glyphs-N/` folder of PGM files). It skips when any is unset.
+//!
+//! The font and the capture are game data, read from the paths in `MARIE_GLYPH_FONT` (the game's `.otf`),
+//! `MARIE_GLYPH_TRACE` (a recorder trace with glyph events) and `MARIE_GLYPH_DIR` (its folder of PGM files). The test
+//! skips when any is unset.
 
 use std::path::PathBuf;
 

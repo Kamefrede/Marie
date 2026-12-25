@@ -1,24 +1,14 @@
-//! Keeps `SceAvPlayer`'s clock with the story's. A film's sound is stretched to the story's pace and its player's clock
-//! follows, so only a suspend parts them. A film with no sound runs on real time, 0.1 % faster than the story: it is held
-//! for a frame each time that has made it lead too far.
-//!
-//! The suspend pauses the player where it stands and the
-//! story's clock never runs through one, so the first frame back lets the player go on. A lead it still has is waited
-//! out with the player paused. A jump back would land on a key frame, up to 250 frames from the time asked for (x264's
-//! default), so it is never made; a player behind is left behind.
+//! Keeps `SceAvPlayer`'s clock with the story's. A film ahead of the story waits paused.
+//! A film behind is left behind: a jump lands on a key frame, up to 250 frames from the time asked for.
 
 use scene::Micros;
 
-/// The lead left alone: a film starts one to two packets ahead ([`opens_on`]), and the player steps in its own time.
 const NEAR_US: i64 = 100_000;
-/// The lead a held player goes on at: one frame's hold brings [`NEAR_US`] under it, with the next packet still ready.
 const GOES_ON_US: i64 = 70_000;
-/// How long past its picture's time a player must be before it waits paused on it, so that the time a resume takes does
-/// not leave each later picture just short of its frame.
+/// How long past its picture's time a player must be before it waits paused on it. A resume takes time, which would
+/// leave each later picture just short of its frame.
 const MARGIN_US: Micros = 10_000;
-/// Frames run with the player held and no resume heard before it goes on all the same: the suspend never came.
 const HELD_FRAMES: u32 = 30;
-/// A gap between two frames that is taken for a suspend nobody told of.
 const GAP_US: u64 = 1_000_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,23 +19,18 @@ pub enum Act {
 
 #[derive(Default)]
 pub struct FilmSync {
-    /// A resume was heard, or a gap seen, and the clocks are still to be compared.
     woken: bool,
-    /// Paused here until the story catches up.
     waiting: bool,
     held_frames: u32,
     last_us: Option<u64>,
 }
 
 impl FilmSync {
-    /// The device came back.
     pub const fn resumed(&mut self) {
         self.woken = true;
     }
 
-    /// What to do with the player on the frame at `now_us`: resume it before the frame's pictures are taken, pause it
-    /// after. `held` tells that a suspend paused it, `lead_us` how far its clock is ahead of the story's ([`lead`]),
-    /// `silent` that no sound sets its pace.
+    /// `lead_us` is how far the player's clock is ahead of the story's. `silent` means that no sound sets its pace.
     pub fn frame(&mut self, now_us: u64, held: bool, lead_us: i64, silent: bool) -> Option<Act> {
         let last_us = self.last_us.replace(now_us).unwrap_or(now_us);
         self.woken |= now_us.saturating_sub(last_us) > GAP_US;
@@ -69,8 +54,6 @@ impl FilmSync {
     }
 }
 
-/// How far a player at `player` is ahead of a story clock at `story`, both from the film's start. A looping film of
-/// `length` starts the player's time over each round, so its lead is the shorter way round.
 pub const fn lead(player: Micros, story: Micros, length: Micros, once: bool) -> i64 {
     if once || length == 0 {
         return player.cast_signed() - story.cast_signed();
@@ -83,19 +66,13 @@ pub const fn lead(player: Micros, story: Micros, length: Micros, once: bool) -> 
     }
 }
 
-/// The packet a film waits paused on for its layer's clock to start, given the player's next picture, stamped `since`
-/// past the first; none while the film plays on to it.
-///
-/// It is the second. The PC draws each packet at the time of the one before ([`scene::movie_packet`]), so the second is
-/// due as the clock starts, and the player hands a packet out only once its own clock is there: one paused on the first
-/// trails the PC by a packet to its end.
+/// The packet a film waits paused on for its layer's clock to start: the second. The PC draws each packet at the time
+/// of the one before, and the player hands a packet out only once its own clock is there.
 pub fn opens_on(packets: &[Micros], since: Micros) -> Option<u64> {
     let shown = scene::movie_shown(packets, 0, since);
     (shown > 0 || packets.len() < 2).then_some(shown)
 }
 
-/// Whether a player at `player` only just reached its picture of `since`, both past the first packet: it plays on for a
-/// frame before it waits on it.
 pub const fn just_reached(player: Micros, since: Micros) -> bool {
     player < since + MARGIN_US
 }
@@ -106,7 +83,6 @@ mod tests {
 
     const FRAME: u64 = 33_333;
 
-    /// A film and its player, one story frame a step.
     #[derive(Default)]
     struct Fake {
         sync: FilmSync,
@@ -198,19 +174,13 @@ mod tests {
         assert_eq!(lead(300, 100, 10_000, true), 200);
     }
 
-    /// A story frame on the screen, in ns.
     const SCREEN_FRAME: u64 = 33_366_667;
-    /// What a resume holds the player's clock back by, in ns.
     const RESUME: u64 = 5_000_000;
 
-    /// Plays a film of `count` pictures through its opening and to its end, as `Loader` does, on a player whose clock is
-    /// `player_us` at the first look and which hands out the oldest picture it has reached. Returns the frames that did
-    /// not show the PC's picture, the pictures shown, and the furthest the player's clock was from the story's.
     fn play(count: u64, silent: bool, player_us: u64) -> (usize, usize, u64) {
         let picture_us = |k: u64| (k * 1_000_000 + 15) / 30;
         let packets: Vec<u64> = (0..count).map(picture_us).collect();
         let length = picture_us(count);
-        // The player's clock follows its sound, stretched to the screen's pace, or real time.
         let step = if silent {
             SCREEN_FRAME
         } else {
@@ -260,7 +230,6 @@ mod tests {
         (wrong, seen.len(), apart)
     }
 
-    /// Where the player's clock may stand when its first picture is first looked for.
     const FIRST_LOOKS: [u64; 5] = [0, 100, 9_900, 16_000, 33_000];
 
     #[test]

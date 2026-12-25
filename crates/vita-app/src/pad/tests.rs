@@ -26,7 +26,6 @@ impl Sink for Ignore {
     fn event(&mut self, _: &Event<'_>) {}
 }
 
-/// `main` appends 2,000 messages to one page, a page wait after each.
 fn exec() -> Exec {
     let mut code = Vec::new();
     let mut call = |args: &[u32]| {
@@ -60,7 +59,6 @@ fn exec() -> Exec {
     }
 }
 
-/// The app's frame: the pad's inputs, the skip button's level, a step.
 struct Play<'a> {
     engine: Engine<'a>,
     pad: Pad,
@@ -120,7 +118,6 @@ impl<'a> Play<'a> {
         self.hold(Sample::default(), 2);
     }
 
-    /// Whether pages pass with nothing pressed.
     fn runs(&mut self) -> bool {
         let before = self.engine.page.len();
         self.hold(Sample::default(), 10);
@@ -205,12 +202,10 @@ fn a_touch_that_stops_the_skip_does_nothing_more() {
     assert!(play.engine.skip.on, "a flick right starts it");
 }
 
-/// The samples of one frame, from the buttons alone.
 fn held(buttons: &[u32]) -> Vec<Sample> {
     samples(Sample::default(), buttons, &[])
 }
 
-/// A pad past its first frame, which counts nothing.
 fn started() -> Pad {
     let mut pad = Pad::new(false);
     assert_eq!(pad.frame(0, &held(&[0]), true), []);

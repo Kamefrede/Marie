@@ -1,14 +1,8 @@
-//! What the pad and the front panel send the engine, by research/controls.md's map: Cross confirms and advances, Circle
-//! cancels (the two swap where the system confirms on Circle), Up and Left move the focus or choice cursor back, Down
-//! and Right forward, and a held D-pad button repeats as the PC's pad poller does. A finger on the front panel hovers,
-//! so the button under it lights, and lifting it taps where it last was.
-
 use engine::Input;
 use engine::r_hold::R_PRESS;
 
 use crate::repeat::Repeat;
 
-/// `sceCtrl`'s button bits.
 const SELECT: u32 = 0x1;
 const START: u32 = 0x8;
 const UP: u32 = 0x10;
@@ -22,10 +16,8 @@ const CIRCLE: u32 = 0x2000;
 const CROSS: u32 = 0x4000;
 const SQUARE: u32 = 0x8000;
 
-/// The buttons one input each answers, Cross and Circle aside.
 const MAP: [(u32, Input); 9] = [
     (TRIANGLE, Input::Menu),
-    // Hides the window and brings it back, the PC's `H`.
     (SQUARE, Input::Hide),
     (START, Input::Auto),
     (SELECT, Input::Voice),
@@ -33,14 +25,11 @@ const MAP: [(u32, Input); 9] = [
     (DOWN, Input::Forward),
     (LEFT, Input::Left),
     (RIGHT, Input::Right),
-    // Turns a paged screen's page back, and opens the backlog at a page wait.
     (L, Input::PagePrev),
 ];
 
-/// One sample of the panel: the first finger on it, in display px, and how many are.
 pub type Touch = (Option<[f32; 2]>, u32);
 
-/// One sample: the held buttons, the first finger on the panel, in display px, and how many are on it.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Sample {
     pub buttons: u32,
@@ -48,8 +37,8 @@ pub struct Sample {
     pub fingers: u32,
 }
 
-/// The samples of a frame, oldest first, from the buttons and the panel samples the two devices took since `last`. Both
-/// sample at each vertical blank, so the newest of each belong together; the one with fewer held what it had before.
+/// The samples of a frame, oldest first. Both devices sample at each vertical blank, so the newest of each belong
+/// together; the one with fewer held what it had before.
 pub fn samples(last: Sample, buttons: &[u32], touches: &[Touch]) -> Vec<Sample> {
     let count = buttons.len().max(touches.len());
     let (no_buttons, no_touches) = (count - buttons.len(), count - touches.len());
@@ -74,16 +63,12 @@ pub fn samples(last: Sample, buttons: &[u32], touches: &[Touch]) -> Vec<Sample> 
 pub struct Pad {
     last: Sample,
     repeat: Repeat,
-    /// Cross and Circle, or Circle and Cross where the system confirms on Circle, as a Japanese Vita does.
+    /// Swapped where the system confirms on Circle, as a Japanese Vita does.
     confirm: u32,
     cancel: u32,
-    /// The most fingers on the front panel since the touch went down.
     fingers: u32,
-    /// The next frame's samples are not the game's ([`Pad::forget`]).
     forgets: bool,
-    /// The buttons down since then: each counts again once it is let go.
     ignored: u32,
-    /// A finger down since then: the panel counts again once it lifts.
     ignores_touch: bool,
     r_down: bool,
 }
@@ -103,21 +88,17 @@ impl Pad {
         }
     }
 
-    /// Leaves out what the pad and the panel took until now, for the next frame: presses made before the game started,
-    /// in the background or in the system's keyboard are not the game's. What is still held then does nothing until
-    /// it is let go.
+    /// Leaves out what the pad and the panel took until now: presses made before the game started, in the background
+    /// or in the system's keyboard are not the game's.
     pub const fn forget(&mut self) {
         self.forgets = true;
         self.r_down = false;
     }
 
-    /// Whether R was down this frame, be it for a part of it.
     pub const fn r_down(&self) -> bool {
         self.r_down
     }
 
-    /// What a frame's `samples`, oldest first, send: a press and its release inside one frame count, once, in order.
-    /// `now_ms` and `reading` are [`Pad::inputs`]'.
     pub fn frame(&mut self, now_ms: u64, samples: &[Sample], reading: bool) -> Vec<Input> {
         if self.forgets {
             return samples
@@ -128,7 +109,6 @@ impl Pad {
         self.r_down = self.last.buttons & R != 0;
         for (at, &sample) in samples.iter().enumerate() {
             for input in self.inputs(now_ms, sample, reading) {
-                // A finger's way inside one frame is its last place.
                 if let (Input::Hover { .. }, Some(last @ Input::Hover { .. })) =
                     (input, inputs.last_mut())
                 {
@@ -143,7 +123,6 @@ impl Pad {
         inputs
     }
 
-    /// Ends a forgetting at `newest`; the finger the game knew of is gone, without a tap.
     fn start_from(&mut self, newest: Sample) -> Vec<Input> {
         let touched = self.last.touch.is_some();
         self.forgets = false;
@@ -160,8 +139,7 @@ impl Pad {
         }
     }
 
-    /// What `now`, sampled at `now_ms`, sends. While `reading`, a held button's repeat starts none of the reader's
-    /// commands (skip, the menu, the backlog): their press alone does. Down's still turns pages.
+    /// While `reading`, a held button's repeat starts neither skip, the menu nor the backlog: only a press does.
     fn inputs(&mut self, now_ms: u64, mut now: Sample, reading: bool) -> Vec<Input> {
         self.ignored &= now.buttons;
         now.buttons &= !self.ignored;
@@ -202,7 +180,6 @@ impl Pad {
             self.fingers = self.fingers.max(now.fingers);
         }
         match (self.last.touch, now.touch) {
-            // A three-finger tap hides the window (research/controls.md).
             (Some(_), None) if self.fingers >= 3 => {
                 inputs.push(Input::Hide);
                 inputs.push(Input::Hover { x: -1.0, y: -1.0 });

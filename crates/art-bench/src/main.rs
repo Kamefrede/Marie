@@ -1,86 +1,28 @@
-//! Art benchmark: times reads, thread creation and texture draws on the Vita, as `ux0:data/marie-bench/plan.txt`
-//! lists them, and writes one JSON object per measurement to `out/results.jsonl`, then `out/done.txt`; frames go to
-//! `out/` too, so a session script can archive and pull the outputs without touching the inputs. The file is rewritten
-//! before and after each step, so when a step kills the process its last line is that step marked `"running":true`.
+//! Art benchmark: runs the steps `ux0:data/marie-bench/plan.txt` lists on the Vita and writes one JSON object per
+//! measurement to `out/results.jsonl`, then `out/done.txt`. Frames go to `out/frame-STEP.ppm`.
 //!
-//! Plan lines, fields separated by spaces; blank lines and lines starting with `#` are skipped:
+//! Plan lines have fields separated by spaces. Blank lines and lines starting with `#` are skipped. A file without a
+//! device prefix is relative to `ux0:data/marie-bench/`.
 //!
-//! - `read FILE CHUNK_BYTES TOTAL_BYTES`: positioned reads of `CHUNK_BYTES` from offset 0 on, until `TOTAL_BYTES` or
-//!   the end of `FILE`.
-//! - `draw-probe`: draws 72 copies of a small white quad as one frame under each of a fixed list of draw-state
-//!   variants (`probe_variants`), each changing one thing from the renderer's own setup, and reports each
-//!   variant's outcome, `ok` or the failing call and its code. A failing variant does not stop the next one.
-//! - `thread AFFINITY_MASK PRIORITY`: creates, runs and deletes one thread; both numbers take a `0x` prefix.
-//! - `draw FILE WIDTH HEIGHT FRAMES`: uploads FILE, raw RGBA, as a texture and draws it on a full-screen quad
-//!   `FRAMES` times, then saves the last frame as `frame-STEP.ppm`, STEP being the plan step's index;
-//!   `desktop compare-rgba` checks it against the 960x544 image that draw should show.
-//! - `scene ARCHIVE_SET PICTURE LEVEL DECODER [BGM]`: mounts the set's archives from `ux0:data/marie-bench/` (once
-//!   per set), then runs a scene change through `res` in 64 KiB chunks: the BGM streaming first when given, then
-//!   every tile file of the DZI `PICTURE` at `LEVEL` as one urgent batch. The I/O thread runs on core 1 at priority
-//!   140; decode workers on cores 1 and 2 at priority 160 decode each file into its texture's memory. Then every
-//!   tile is drawn once at 1:1 over black, from the frame's top-left, and the frame is saved as `frame-STEP.ppm`.
-//!   `DECODER` is `rust-webp`, `rust-webp-scratch` (decodes into cached memory, then copies) or `c-webp` for the
-//!   archive's tiles, or, for `tools bench-prep` files under
-//!   `pictures/`, `raw` (`.rgba`), `hw-jpeg-q90` or `hw-jpeg-q95` (`.q90.jpg`, `.q95.jpg` through sceJpeg, one
-//!   worker: the library is one unit) or `gpu-bc` (`.bc`: BC1 or BC3 blocks copied as they are, the GPU samples them).
-//!   Sets are named in `art_bench::scene::archive_set`.
-//! - `audio FILE DECODER`: decodes a whole file, `symphonia` for an archive path in the mounted set, or
-//!   `sceaudiodec-aac` / `sceaudiodec-mp3` for a `tools bench-prep` file, and reports the speed as x realtime. Both
-//!   decode frame by frame and count the samples without keeping them, as streamed music would.
-//! - `film VARIANT FILE SECONDS`: plays the MP4 `FILE` at 30 frames a second by the product's take rule
-//!   ([`scene::take_movie_frames`]) and writes `film-STEP-VARIANT.csv`, a row a frame from the resume. `VARIANT` says who
-//!   holds the BGM port, where the film's sound goes and when frames are taken (`art_bench::film::Variant`).
-//! - `movie FILE SECONDS`: plays the H.264 MP4 `FILE` through `SceAvPlayer` for up to `SECONDS`, reading it through
-//!   file-replacement callbacks, and draws each decoded frame letterboxed through a `YVU420P2_CSC1` texture pointed
-//!   at the decoder frame. Reports frames shown, late and skipped, the p50/p99 of taking a frame, of submitting its
-//!   draw and of the interval between frames, and the audio frames that arrived.
-//!
-//! - `glyphs FONT TRACE DIR`: loads every glyph the PC recorder trace `TRACE` captured from the font file `FONT`,
-//!   renders it, and compares it with the PC's PGM in `DIR` (`art_bench::glyphs`). Reports the glyph count, box,
-//!   advance and coverage mismatches, and the time to load and render them all.
-//!
-//! - `jpeg-probe FILE`: calls `sceJpegGetOutputInfo` on the JPEG `FILE` with the input in each memory type
-//!   (`platform_vita::ProbeMemory`) at offsets 256 and 4096 into its block, and the output-info struct on the stack
-//!   or in its own physically contiguous block; where that passes, decodes to YCbCr too. Logs and reports every
-//!   placement's return codes.
-//!
-//! - `shacccg MODULE SOURCE STAGE OUTPUT [precise]`: loads Sony's runtime Cg compiler from the `.suprx` `MODULE`,
-//!   compiles the Cg file `SOURCE` (entry `main`) for `STAGE`, `vertex` or `fragment`, with fast math and fast
-//!   precision off when `precise` is given, writes the GXP to `out/OUTPUT`, and unloads the compiler. Reports the program size and the load and compile times. `tools/build-shaders-vita3k.sh`
-//!   runs these steps in `Vita3K` for the shaders open-shacccg cannot compile.
-//!
-//! - `shade FRAME...`: draws `art_bench::shade`'s shade over made-up pictures, frames 0 to the last `FRAME`, and
-//!   writes each `FRAME` as `out/shade-FRAME.ppm`, with the submit times.
-//! - `replay DIR FRAME...`: builds build step 3's scene change (`art_bench::replay`) from the archive files under
-//!   `DIR`, by archive path, as `tools replay` writes them, draws frames 0 to the last `FRAME` through the
-//!   `gfx::Renderer` draw list, and saves each listed frame as `frame-FRAME.ppm` for `tools frame-compare`.
-//!
-//! - `pack SET CHUNK_BYTES BGM FILE...`: a picture change from Vita picture packs (`tools vita-install`): reads every
-//!   pack `FILE` through `res` as one urgent batch, each in one pass of `CHUNK_BYTES` reads, LZ4-inflating each tile
-//!   through a cached tile buffer into texture memory as its block arrives (`art_bench::pack`). `BGM` is `-`, or an archive path in the set `SET`,
-//!   mounted as for `scene`, streamed from before the packs are queued. Reports when each pack is read and ready to
-//!   draw; the first pack's tiles are drawn at 1:1 over black and saved as `frame-STEP.ppm`.
-//! - `inflate VARIANT SET CHUNK_BYTES BGM FILE...`: the `pack` step with the tiles inflated as `VARIANT` says
-//!   (`art_bench::pack::Inflate`): `tile` (as `pack`), `direct` (in place, the old product path), `staged`, `cached`, `direct-N` or `staged-N` (N workers).
-//!
-//! - `mips VARIANT LAYERS FRAMES [FORMAT]`: the PC's picture softening at minification under each design (row 74): a
-//!   generated 1600x1200 picture in 256-texel BC1 tiles (`art_bench::mips`) drawn `LAYERS` deep, alpha-blended, at
-//!   960/1600 for `FRAMES` frames from an idle GPU each. `VARIANT` is `bilinear` (today), `trilinear` (design B,
-//!   the stored box level), `taps` (design C, five taps in the shader) or `levels` (B over a red level 0 and a
-//!   green level 1). `FORMAT` is the tiles' texels, `bc1` (when absent), `bc3` or `rgba8` (swizzled; row 100's exact
-//!   texels): the colours are the same in each, so the frames must be too. Reports the p50 and p99 of recording a
-//!   frame and of then waiting for the GPU to finish it, and saves the last frame as `frame-STEP.ppm`.
-//! - `frame FILE VARIANT FORMAT FRAMES`: the same tiles drawn as a real frame's picture quads, taken in turn, from
-//!   `FILE` (`art_bench::mips::parse_quads`: a frame of marie's draw list, its draw count, coverage and scales).
-//!
-//! - `crossfade CHARACTERS fading|still FRAMES`: a generated full scene (`art_bench::fade`), a background and 1 to 3
-//!   characters, each halfway through a picture crossfade (one capture pass per character) or drawn still, submitted
-//!   as a draw list `FRAMES` times from an idle GPU. Reports the p50 of recording the draws and the p50 and p99 of the
-//!   GPU's frame, from the first draw call to the GPU finishing, and saves the last frame as `frame-STEP.ppm`.
-//! - `picture plain|inv|col FRAMES`: the same for the background alone, full screen, drawn plain or through the
-//!   `inv` or `col` picture filter.
-//!
-//! A `FILE` without a device prefix is relative to `ux0:data/marie-bench/`.
+//! - `read FILE CHUNK_BYTES TOTAL_BYTES`
+//! - `draw-probe`
+//! - `thread AFFINITY_MASK PRIORITY`
+//! - `draw FILE WIDTH HEIGHT FRAMES`
+//! - `scene ARCHIVE_SET PICTURE LEVEL DECODER [BGM]`
+//! - `audio FILE DECODER`
+//! - `film VARIANT FILE SECONDS`
+//! - `movie FILE SECONDS`
+//! - `glyphs FONT TRACE DIR`
+//! - `jpeg-probe FILE`
+//! - `shacccg MODULE SOURCE STAGE OUTPUT [precise]`
+//! - `shade FRAME...`
+//! - `replay DIR FRAME...`
+//! - `pack SET CHUNK_BYTES BGM FILE...`
+//! - `inflate VARIANT SET CHUNK_BYTES BGM FILE...`
+//! - `mips VARIANT LAYERS FRAMES [FORMAT]`
+//! - `frame FILE VARIANT FORMAT FRAMES`
+//! - `crossfade CHARACTERS fading|still FRAMES`
+//! - `picture plain|inv|col FRAMES`
 
 #[cfg(target_os = "vita")]
 mod vita {
@@ -111,18 +53,14 @@ mod vita {
     use scene::Content;
 
     const DIR: &str = "ux0:data/marie-bench";
-    /// Everything the app writes; `tools/hw-session.sh` archives and pulls only this folder, so inputs stay put.
     const OUT: &str = "ux0:data/marie-bench/out";
     const VERTEX_GXP: &[u8] = include_bytes!("../../vita-app/shaders/open-shacccg/quad_v.gxp");
     const FRAGMENT_GXP: &[u8] = include_bytes!("../../vita-app/shaders/open-shacccg/quad_f.gxp");
     const MIPS_VERTEX_GXP: &[u8] = include_bytes!("../../vita-app/shaders/shacccg/mips_v.gxp");
     const MIPS_GXP: &[u8] = include_bytes!("../../vita-app/shaders/shacccg/mips_f.gxp");
     const MIPS_TAPS_GXP: &[u8] = include_bytes!("../../vita-app/shaders/shacccg/mips_taps_f.gxp");
-    /// Texture memory for this many tile files per scene step; a 1600x2400 event picture has 70 at level 0.
     const MAX_TILE_FILES: usize = 80;
-    /// How long the exact step draws beside its job before it fails rather than hang.
     const BESIDE_CAP_US: u64 = 30_000_000;
-    /// Bench-prep files take archive numbers from here up, after the mounted archives.
     const BENCH_ARCHIVE: u8 = 128;
     const CORE_0: i32 = 0x10000;
     const CORE_1: i32 = 0x20000;
@@ -162,7 +100,7 @@ mod vita {
             .filter(|line| !line.is_empty() && !line.starts_with('#'));
         for (index, line) in steps.enumerate() {
             log(&format!("art-bench: {line}"));
-            // A step that kills the process (a fault inside a system library) leaves this line last.
+            // A step that kills the process leaves this line last.
             save(&format!(
                 "{results}{{\"step\":{index},\"plan\":{},\"running\":true}}\n",
                 quote(line)
@@ -182,7 +120,6 @@ mod vita {
         Ok(results)
     }
 
-    /// Runs one plan line's step, split into `fields`; `index` names its frame files.
     fn step(
         fields: &[&str],
         index: usize,
@@ -291,7 +228,6 @@ mod vita {
         }
     }
 
-    /// Writes the results so far, so the steps before a crash survive it.
     fn save(results: &str) {
         if let Err(error) = std::fs::write(format!("{OUT}/results.jsonl"), results) {
             log(&format!("art-bench: writing results failed: {error}"));
@@ -401,11 +337,8 @@ mod vita {
         ))
     }
 
-    /// What `mips_step` draws with its tiles.
     enum Draws {
-        /// The whole picture this many times, one layer over another.
         Layers(usize),
-        /// A real frame's picture quads, the tiles taken in turn.
         Quads(Vec<[[f32; 4]; 4]>),
     }
 
@@ -479,9 +412,6 @@ mod vita {
         ))
     }
 
-    /// Builds a [`fade`] scene and submits its frame `frames` times from an idle GPU, then frees its textures. Reports
-    /// the p50 and p99 of the submit's draw recording and of the GPU's whole frame: from the first draw call to the
-    /// GPU finishing, as `mips` times it.
     fn fade_step(
         renderer: &mut Option<(Renderer, ProgramsId)>,
         frame_ppm: &str,
@@ -532,8 +462,6 @@ mod vita {
         ))
     }
 
-    /// Draws [`bc1`]'s texture 1:1 with point sampling for `frames` frames and writes the last as `frame_ppm`, whose
-    /// top-left 256x256 pixels are the GPU's decode of every texel.
     fn bc1_step(
         renderer: &mut Option<(Renderer, ProgramsId)>,
         frame_ppm: &str,
@@ -643,7 +571,6 @@ mod vita {
         ))
     }
 
-    /// The renderer's own draw state, then one change to it per variant, then libvita2d's whole setup as a control.
     const fn probe_variants() -> [(&'static str, DrawProbe); 7] {
         let own = DrawProbe {
             mip_count: 0,
@@ -913,7 +840,6 @@ mod vita {
         ))
     }
 
-    /// Pack files by `BENCH_ARCHIVE` numbers, read as they are; the mounted archives for the rest.
     struct PackSource<'a> {
         vfs: Option<&'a Vfs<Archives>>,
         packs: Plain<Archives>,
@@ -1033,7 +959,6 @@ mod vita {
         ))
     }
 
-    /// The mixer's port as the product holds it, fed silence.
     fn hold_mixer_port(stop: &AtomicBool) -> Result<(), String> {
         const GRAIN: usize = 512;
         let port = AudioOut::open(GRAIN, 44_100).map_err(|error| error.to_string())?;
@@ -1057,7 +982,6 @@ mod vita {
             let mixer = variant
                 .is_mixer_on
                 .then(|| scope.spawn(|| hold_mixer_port(&stop)));
-            // The mixer's port is open before the film asks for one, as in the product.
             for _ in 0..10 {
                 wait_vblank();
             }
@@ -1079,7 +1003,6 @@ mod vita {
         })
     }
 
-    /// A film paused on its first frame.
     struct Opened {
         movie: Movie,
         first: VideoFrame,
@@ -1124,7 +1047,6 @@ mod vita {
         })
     }
 
-    /// Plays `file` for `seconds` from its resume. Returns the rows and the step's JSON fields.
     fn film(
         renderer: &mut Option<(Renderer, ProgramsId)>,
         variant: &Variant,
@@ -1220,7 +1142,6 @@ mod vita {
             }
             vblank = vcount();
         }
-        // The decoder takes its frames back on close, so the GPU must be done with them first.
         renderer.release();
         Ok((
             rows,
@@ -1284,7 +1205,6 @@ mod vita {
             .map_err(|error| error.to_string())
     }
 
-    /// A bench-prep `.rgba` tile has no header: it is a full `TILE`-wide tile, as every picture tile is.
     fn raw(file: &[u8], texels: &mut [u8]) -> Result<(u32, u32, Texels), String> {
         let row = TILE as usize * 4;
         if file.len() > texels.len() || !file.len().is_multiple_of(row) {
@@ -1295,9 +1215,8 @@ mod vita {
         Ok((TILE, height, Texels::Rgba8))
     }
 
-    /// A bench-prep `.bc` tile: width and height as little-endian u16s, then the swizzled BC1 or BC3 blocks of its
-    /// [`TexelFormat::stored_size`] texture, told apart by their size. The blocks are copied into the texture as
-    /// they are.
+    /// A `.bc` tile: width and height as little-endian u16s, then swizzled BC1 or BC3 blocks, told apart by their
+    /// size.
     fn gpu_bc(file: &[u8], texels: &mut [u8]) -> Result<(u32, u32, Texels), String> {
         let (size, blocks) = file.split_at_checked(4).ok_or("bc tile without its size")?;
         let width = u32::from(u16::from_le_bytes([size[0], size[1]]));
@@ -1319,8 +1238,7 @@ mod vita {
         Ok((width, height, layout))
     }
 
-    /// Decodes through sceJpeg and copies into the texture with alpha forced opaque: JPEG has none, and the CSC's
-    /// alpha byte is not documented.
+    /// Alpha is forced opaque: JPEG has none, and the CSC's alpha byte is not documented.
     fn hw_jpeg(
         mjpeg: &mut Mjpeg,
         file: &[u8],
@@ -1343,8 +1261,8 @@ mod vita {
         Ok((width, height, Texels::Rgba8))
     }
 
-    /// The renderer and its one program pair, made on first use: GXM allows one renderer per process, and
-    /// registering the programs again each step would fill the patcher's memory.
+    /// Made once: GXM allows one renderer per process, and registering the programs again each step would fill the
+    /// patcher's memory.
     fn gpu(
         renderer: &mut Option<(Renderer, ProgramsId)>,
     ) -> Result<&mut (Renderer, ProgramsId), platform_vita::Error> {
@@ -1358,7 +1276,6 @@ mod vita {
             .ok_or(platform_vita::Error::Invalid("no renderer"))
     }
 
-    /// Draws black over the whole frame, then every grid cell's tile at 1:1 from the top-left corner.
     fn draw_tiles(
         renderer: &mut Renderer,
         programs: ProgramsId,
@@ -1383,8 +1300,6 @@ mod vita {
         Ok(renderer.finish())
     }
 
-    /// A pixel rectangle as the triangle strip `Renderer::quad` takes, in normalised device coordinates, sampling
-    /// the `width` x `height` image at the top-left of its `format` texture.
     #[expect(
         clippy::cast_precision_loss,
         reason = "pixel coordinates stay far below 2^24"
@@ -1405,10 +1320,10 @@ mod vita {
         ]
     }
 
-    /// The archives plus `tools bench-prep` tile files: `pictures/<picture>/<level>/<NN>.<ext>`.
+    /// The archives plus prepared tile files: `pictures/<picture>/<level>/<NN>.<ext>`.
     ///
-    /// Each read opens its tile file and closes it again: an event picture's level has up to 70 tile files, more
-    /// than the descriptors a Vita process may hold open at once (sceIoOpen then fails with EMFILE, 0x80010018).
+    /// Each read opens its tile file and closes it again: a level can have more tile files than the descriptors a Vita
+    /// process may hold open at once.
     struct BenchStore<'a> {
         vfs: &'a Vfs<Archives>,
         ext: &'static str,
@@ -1499,11 +1414,6 @@ mod vita {
         Ok(process_time_us() - t0)
     }
 
-    /// Row 102's background decode. Draws `quads` (a frame's picture tile quads, RGBA8 trilinear) at the display's
-    /// pace `frames` times alone, then again while `picture`'s level-0 tile files are read from the archives, decoded
-    /// with libwebp on cores 1 and 2 into cached memory and cut into exact RGBA8 tiles in texture memory; `bgm` plays
-    /// on a music lane through both. Reports each part's ms, start to last tile ready, both runs' frame intervals and
-    /// the lane's underruns.
     fn exact_step(
         renderer: &mut Option<(Renderer, ProgramsId)>,
         mounted: &mut Option<(String, Vfs<Archives>)>,
@@ -1536,7 +1446,6 @@ mod vita {
             let job_ended = &job_ended;
             let playing = &playing;
             let lane = scope.spawn(move || music_lane(&ogg, playing));
-            // Draws until `ended` returns true; returns the frame intervals and the vblanks the run spanned.
             let mut draw = |ended: &dyn Fn(usize) -> bool| -> Result<(Vec<u64>, i32), String> {
                 let mut intervals = Vec::with_capacity(frames);
                 let (start, vblanks) = (process_time_us(), vcount());
@@ -1611,7 +1520,6 @@ mod vita {
         ))
     }
 
-    /// `file`'s bytes from the mounted archives.
     fn archive_file(vfs: &Vfs<Archives>, file: &str) -> Result<Vec<u8>, String> {
         let entry = vfs
             .lookup(file)
@@ -1625,8 +1533,6 @@ mod vita {
         Ok(bytes)
     }
 
-    /// The draws of a frame's picture tile quads read from `file`, over `mips`' tiles in swizzled RGBA8 with both
-    /// levels, sampled trilinear.
     fn rgba8_frame(
         renderer: &mut Renderer,
         file: &str,
@@ -1667,18 +1573,13 @@ mod vita {
         scene: art_bench::scene::Report,
         cut_us: Vec<u64>,
         copy_us: Vec<u64>,
-        /// From the start to the tile files queued, to the first decode booked, and to the first and the last tile copied.
         queued_us: u64,
         first_booked_us: u64,
         first_tile_us: u64,
         last_tile_us: u64,
-        /// The most decoded source tiles held at once that a tile not yet cut still needs: the slots a decode into a
-        /// pool would need.
         peak_held: usize,
     }
 
-    /// Reads and decodes `scene`'s tile files into `decoded` and cuts each exact tile into `texture` as soon as its
-    /// source tiles are in. The cut runs on this thread, placed on core 2 beside a decoder.
     fn exact_job(
         vfs: &Vfs<Archives>,
         scene: &Scene,
@@ -1760,12 +1661,10 @@ mod vita {
 
     struct Lane {
         grains: u64,
-        /// Grains whose decoding and mixing took longer than the grain plays.
         late: u64,
         underruns: u64,
     }
 
-    /// Plays `ogg` on one music lane through the BGM port on core 0 until `playing` clears.
     fn music_lane(ogg: &[u8], playing: &AtomicBool) -> Result<Lane, String> {
         place_current_thread(CORE_0, AUDIO_PRIORITY).map_err(|error| error.to_string())?;
         let port = AudioOut::open(grain::GRAIN, grain::RATE).map_err(|error| error.to_string())?;
@@ -1788,7 +1687,6 @@ mod vita {
         })
     }
 
-    /// Times `grains` mixer grains of `load` with their decoding, each lane playing `file` from archive set `set`.
     fn grain_step(
         mounted: &mut Option<(String, Vfs<Archives>)>,
         set: &str,
@@ -1875,7 +1773,6 @@ mod vita {
         let t2 = process_time_us();
         let frames = samples / u64::from(channels.max(1));
         let decode_us = t2 - t1;
-        // Audio seconds per decode second, in thousandths.
         let realtime_milli = frames * 1_000_000_000 / u64::from(rate.max(1)) / decode_us.max(1);
         Ok(format!(
             "\"kind\":\"audio\",\"decoder\":\"{decoder}\",\"bytes\":{},\"rate\":{rate},\"channels\":{channels},\"frames\":{frames},\"read_ms\":{},\"decode_ms\":{},\"x_realtime\":{}.{:03}",
@@ -1996,7 +1893,6 @@ mod vita {
             .ok_or_else(|| format!("bad number {field}"))
     }
 
-    /// Bytes per microsecond is MB/s; printed with three decimals, as a JSON number.
     fn mb_per_s(bytes: u64, us: u64) -> String {
         let milli = u128::from(bytes) * 1000 / u128::from(us.max(1));
         format!("{}.{:03}", milli / 1000, milli % 1000)

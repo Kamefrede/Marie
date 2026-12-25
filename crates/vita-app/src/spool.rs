@@ -1,13 +1,10 @@
-//! Output files written on their own thread, so the frame thread never waits on the memory card. On hardware, the
-//! frames that flushed `trace.jsonl`'s 8 KiB buffer took a median 8.5 ms and up to 92.8 ms, every one of the 7 frames
-//! over 33.3 ms among them; frames with trace events and no flush took at most 1.9 ms (step-profile).
+//! Output files written on their own thread, so the frame thread never waits on the memory card.
 
 use std::io::{self, Write};
 use std::mem;
 use std::sync::mpsc::{self, Sender};
 use std::thread::{self, JoinHandle};
 
-/// Bytes a file gathers before they go to the thread.
 const CHUNK: usize = 8 * 1024;
 
 enum Message {
@@ -16,7 +13,6 @@ enum Message {
     Close,
 }
 
-/// The thread that writes every [`Spooled`] file.
 pub struct Spool {
     sender: Sender<Message>,
     files: usize,
@@ -24,7 +20,6 @@ pub struct Spool {
 }
 
 impl Spool {
-    /// Starts the thread, which runs `place` first.
     pub fn start(place: impl FnOnce() + Send + 'static) -> Self {
         let (sender, received) = mpsc::channel();
         let thread = thread::spawn(move || {
@@ -51,7 +46,6 @@ impl Spool {
         }
     }
 
-    /// A file the thread writes to `out`.
     pub fn file(&mut self, out: impl Write + Send + 'static) -> Spooled {
         drop(self.sender.send(Message::Open(Box::new(out))));
         let id = self.files;
@@ -63,10 +57,6 @@ impl Spool {
         }
     }
 
-    /// Waits until the thread has written everything flushed or dropped before this call.
-    ///
-    /// # Errors
-    /// The first write that failed.
     pub fn finish(self) -> io::Result<()> {
         drop(self.sender.send(Message::Close));
         self.thread
@@ -75,17 +65,14 @@ impl Spool {
     }
 }
 
-/// A file written through a [`Spool`]: writes gather here, and a flush, a full chunk or the drop hands them to the
-/// thread without waiting for the card.
+/// A flush, a full chunk or the drop hands the writes to the thread without waiting for the card.
 pub struct Spooled {
     id: usize,
     buffer: Vec<u8>,
-    /// `None` for a log a player's run keeps: its writes go nowhere.
     sender: Option<Sender<Message>>,
 }
 
 impl Spooled {
-    /// A log that drops every write, for a run with no spool.
     pub const fn discard() -> Self {
         Self {
             id: 0,
@@ -134,7 +121,6 @@ mod tests {
 
     use super::*;
 
-    /// A card that takes `delay` per write.
     #[derive(Clone)]
     struct SlowCard {
         written: Arc<Mutex<Vec<u8>>>,

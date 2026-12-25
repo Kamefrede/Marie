@@ -1,7 +1,4 @@
 //! The `scene` step: a scene change through `res`, optionally behind a streaming BGM.
-//!
-//! An I/O thread reads, decode workers decode each tile file straight into its texture memory, and the measuring
-//! thread waits on both.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -12,7 +9,6 @@ use format::dzi::{self, Dzi};
 use format::libp::Entry;
 use res::{Chunk, Queue, Source, Storage, Vfs};
 
-/// Archive files in mount order with their keys, by the set name a plan line gives.
 #[must_use]
 pub fn archive_set(name: &str) -> Option<&'static [(&'static str, RotateKey)]> {
     const AMANTES_R18: [(&str, RotateKey); 4] = [
@@ -29,28 +25,19 @@ pub fn archive_set(name: &str) -> Option<&'static [(&'static str, RotateKey)]> {
     }
 }
 
-/// A picture tile's grid pitch in pixels; no tile file decodes larger.
 pub const TILE: u32 = 256;
-/// The texture memory one tile file may fill.
 pub const TILE_BYTES: usize = (TILE * TILE * 4) as usize;
 
 const DZI_TAG: u32 = 0;
 const BGM_TAG: u32 = u32::MAX;
 const FIRST_TILE_TAG: u32 = 1;
-/// The BGM's first chunk is due this long after it is queued, and each next chunk this much later: a ring a few
-/// seconds deep, so every picture read comes first.
+/// The BGM's chunks fall due this long after it is queued and this far apart, so every picture read comes first.
 const BGM_SLACK_US: u64 = 1_000_000;
 const BGM_STEP_US: u64 = 1_000_000;
 
-/// Where a scene's tile files come from: the archives, or files prepared at install.
 pub trait TileStore: Source {
-    /// The archive entry at `path`.
     fn lookup(&self, path: &str) -> Option<Entry>;
 
-    /// The entries of the tile files with these stems (archive paths without extension), in order.
-    ///
-    /// # Errors
-    /// When a tile file is missing.
     fn entries(&self, stems: &[String]) -> Result<Vec<Entry>, String>;
 }
 
@@ -72,7 +59,6 @@ impl<S: Storage> TileStore for Vfs<S> {
     }
 }
 
-/// The threads of a scene change other than the measuring one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
     Io,
@@ -87,17 +73,14 @@ pub struct Scene<'a> {
     pub decoders: usize,
 }
 
-/// How the platform runs a scene's threads.
-///
-/// `place` moves the calling thread to its role's core and priority and returns what the kernel then reports,
-/// `decoder` makes one worker's decoder, `now` is the clock in microseconds.
+/// `place` moves the calling thread to its role's core and priority and returns what the kernel then reports. `now` is
+/// the clock in microseconds.
 pub struct Platform<'a, P, M, N> {
     pub place: &'a P,
     pub decoder: &'a M,
     pub now: &'a N,
 }
 
-/// How a decoder left a tile's texels: RGBA, or blocks the GPU samples as they are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Texels {
     Rgba8,
@@ -105,7 +88,6 @@ pub enum Texels {
     Bc3,
 }
 
-/// A decoded tile file: where its texels start in the scene's texture memory, its size and layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Decoded {
     pub offset: usize,
@@ -114,7 +96,6 @@ pub struct Decoded {
     pub texels: Texels,
 }
 
-/// What a scene step measured. Times are microseconds; `*_at` are clock readings.
 #[derive(Debug, Default)]
 pub struct Report {
     pub dzi_us: u64,
@@ -123,30 +104,22 @@ pub struct Report {
     pub files: usize,
     pub bytes: u64,
     pub tiles_queued_at: u64,
-    /// Per tile file in request order: queued to its last chunk read.
     pub read_us: Vec<u64>,
-    /// Per tile file in request order: its decode alone.
     pub decode_us: Vec<u64>,
     pub all_read_us: u64,
     pub all_decoded_us: u64,
     pub bgm_chunks: u32,
-    /// BGM chunks served after the tiles were queued and before the last tile file was read.
     pub bgm_chunks_during_tiles: u32,
-    /// When each BGM chunk was served.
     bgm_ready_at: Vec<u64>,
-    /// Per role, the affinity mask and priority the kernel reported after placing it.
     pub placed: Vec<(Role, i32, i32)>,
     pub decoded: Vec<Decoded>,
-    /// Row-major per grid cell, the index into `decoded` of the file it shows.
     pub cells: Vec<Option<usize>>,
     pub cols: u32,
-    /// The level's size in texels.
     pub width: u32,
     pub height: u32,
 }
 
 impl Report {
-    /// The fields as JSON object members, without braces.
     #[must_use]
     pub fn json_fields(&self) -> String {
         let mut out = format!(
@@ -194,7 +167,6 @@ enum Message<'m> {
 struct Done<'m> {
     file: usize,
     result: Result<(u32, u32, Texels), String>,
-    /// The tile's slot of the scene's memory, handed back to the measuring thread.
     texels: &'m [u8],
     us: u64,
     at: u64,
@@ -206,13 +178,6 @@ struct Job<'m> {
     texels: &'m mut [u8],
 }
 
-/// Runs one scene change and measures it.
-///
-/// The BGM goes first when given (waiting for its first chunk), then the DZI, then every tile file of the level as
-/// one urgent batch. Each file decodes into its own `TILE_BYTES` slot of `memory`.
-///
-/// # Errors
-/// When a path is missing, the DZI is malformed, a read or decode fails, or `memory` has too few slots.
 pub fn run<T, P, M, D, N>(
     store: &T,
     scene: &Scene,
@@ -229,11 +194,8 @@ where
     run_observed(store, scene, platform, memory, |_, _, _| Ok(()))
 }
 
-/// [`run`], calling `decoded` on the measuring thread with the report so far, the file's index and its texels as each
-/// tile file's decode is booked, so a caller can use a tile before the rest are in.
-///
-/// # Errors
-/// As [`run`], or `decoded`'s error, which stops the scene.
+/// [`run`], calling `decoded` on the measuring thread as each tile file's decode is booked, with the report so far,
+/// the file's index and its texels. An error of `decoded` stops the scene.
 pub fn run_observed<'m, T, P, M, D, N, O>(
     store: &T,
     scene: &Scene,
@@ -327,16 +289,13 @@ fn decode_worker<'m, P, M, D, N>(
     }
 }
 
-/// The measuring thread's side of a scene change.
 struct Measure<'r, 'm> {
     receiver: &'r mpsc::Receiver<Message<'m>>,
     report: Report,
-    /// Decodes finished but not yet booked.
     decoded: Vec<Done<'m>>,
 }
 
 impl<'m> Measure<'_, 'm> {
-    /// Waits for the next message. Returns a chunk of a picture file or the BGM's first; books everything else.
     fn receive(&mut self) -> Result<Option<Chunk>, String> {
         let message = self
             .receiver
@@ -364,7 +323,6 @@ impl<'m> Measure<'_, 'm> {
         }
     }
 
-    /// Starts the BGM when given, reads the DZI and looks up the level's tile files.
     fn picture(
         &mut self,
         store: &impl TileStore,
@@ -430,7 +388,6 @@ impl<'m> Measure<'_, 'm> {
         Ok(entries)
     }
 
-    /// Queues every tile file as one batch, hands each to a decode worker once read, and waits for every decode.
     fn tiles(
         &mut self,
         queue: &Queue,
@@ -506,7 +463,6 @@ impl<'m> Measure<'_, 'm> {
         Ok(())
     }
 
-    /// Books the finished decodes into the report; returns how many.
     fn book_decodes(
         &mut self,
         queued: u64,
@@ -540,7 +496,6 @@ pub const fn percentile(sorted: &[u64], percent: usize) -> u64 {
     sorted[(sorted.len() - 1) * percent / 100]
 }
 
-/// Milliseconds with microsecond precision, as a JSON number.
 #[must_use]
 pub fn ms(us: u64) -> String {
     format!("{}.{:03}", us / 1000, us % 1000)

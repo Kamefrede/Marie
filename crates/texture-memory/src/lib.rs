@@ -1,16 +1,14 @@
 //! Which of the Vita's memories a texture's block comes from, and what happens when none has room.
 //!
-//! Main memory comes first, up to a budget; then video memory (CDRAM), which the GPU reads as well. Each keeps a floor
-//! free for films, the thumbnail and the system. With neither, a load asks for room and waits: the frame thread evicts
-//! the pictures longest undrawn, and the load tries again as their blocks go.
+//! Main memory comes first, up to a budget, then video memory (CDRAM), which the GPU reads as well. With neither, a
+//! load waits for the frame thread to evict pictures.
 //!
-//! The uncached main-memory blocks share 256 MiB of addresses, films' frames among them, and a block starts on a
-//! multiple of the largest power of two in its size, up to 1 MiB. So the kernel can refuse one with physical memory
-//! free (0x80024804, no address range): the reason the policy tries CDRAM on a refusal, not only past the budget.
+//! The uncached main-memory blocks share 256 MiB of addresses, and a block starts on a multiple of the largest power
+//! of two in its size, up to 1 MiB. So the kernel can refuse one with physical memory free, and a refusal tries CDRAM
+//! too.
 //!
-//! A new block costs some 16 ms a MiB (the kernel's allocation and GXM's map; session 4) and a freed one 0.5 to 0.7. So
-//! a block a texture gives up is kept, still mapped, for the next texture of its size. Kept blocks count against the
-//! budget and the floors like the textures' own, and go back to the kernel before a load is refused room.
+//! A new block costs some 16 ms a MiB, so a block a texture gives up is kept, still mapped, for the next texture of
+//! its size.
 
 mod film_pool;
 mod heap_lock;
@@ -25,14 +23,11 @@ pub use id_table::IdTable;
 
 /// Main memory a texture never takes: films' heaps, thread stacks and the system's libraries need it.
 pub const MAIN_FLOOR: usize = 32 << 20;
-/// CDRAM a texture never takes: the thumbnail's surfaces and the system's. Films have their own pool ([`FilmPool`]).
+/// CDRAM a texture never takes: the thumbnail's surfaces and the system need it.
 pub const CDRAM_FLOOR: usize = 12 << 20;
-/// The kept blocks' bytes that stay kept: three pages' filtered copies (3 to 15 MB a page, session 4). More goes back to
-/// the kernel, [`RETURNED_A_FRAME`] a frame.
 pub const KEPT: usize = 32 << 20;
-/// What kept blocks leave free of either pool: more than a texture must of CDRAM.
 pub const KEPT_FLOOR: usize = 32 << 20;
-/// Some 2 to 3 ms of the frame that returns them.
+/// Takes some 2 to 3 ms of the frame.
 pub const RETURNED_A_FRAME: usize = 4 << 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,7 +37,7 @@ pub enum Pool {
 }
 
 impl Pool {
-    /// The bytes the kernel takes for a block of `bytes`: whole 4 KiB pages of main memory, whole 256 KiB of CDRAM.
+    /// The kernel takes whole 4 KiB pages of main memory and whole 256 KiB of CDRAM.
     #[must_use]
     pub const fn block_bytes(self, bytes: usize) -> usize {
         bytes.next_multiple_of(match self {
@@ -59,30 +54,22 @@ impl Pool {
     }
 }
 
-/// The system calls the policy rests on.
 pub trait Kernel {
     type Block;
     type Error;
 
-    /// The free bytes of `pool`.
     fn free(&self, pool: Pool) -> usize;
 
-    /// A block of `bytes`, a size [`Pool::block_bytes`] returned.
-    ///
-    /// # Errors
-    /// The kernel's refusal.
     fn allocate(&self, pool: Pool, bytes: usize) -> Result<Self::Block, Self::Error>;
 
-    /// Gives `block` back to the system.
     fn release(&self, block: Self::Block);
 }
 
-/// Why no block was made: the kernel's last refusal, or `None` when the budget and the floors left nothing to ask for.
+/// The kernel's last refusal, or `None` when the budget and the floors left nothing to ask for.
 #[derive(Debug, PartialEq, Eq)]
 pub struct NoRoom<E>(pub Option<E>);
 
-/// What the textures hold, in the kernel's bytes, and the run's peaks and refusals. A kept block is no texture's: it is
-/// in `main_kept` or `cdram_kept`, and in none of the other counts.
+/// In the kernel's bytes. A kept block is only in `main_kept` or `cdram_kept`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Stats {
     pub main: usize,
@@ -91,17 +78,12 @@ pub struct Stats {
     pub main_peak: usize,
     pub cdram_peak: usize,
     pub blocks_peak: usize,
-    /// Main-memory blocks the kernel refused within the budget and the floor.
     pub main_refused: usize,
-    /// Times a load waited for evictions.
     pub waits: usize,
-    /// Textures that got no memory at all.
     pub failed: usize,
     pub main_kept: usize,
     pub cdram_kept: usize,
-    /// Textures that took a kept block, with no kernel call.
     pub reused: usize,
-    /// Kept blocks given back to the kernel.
     pub returned: usize,
 }
 
@@ -111,11 +93,8 @@ struct Kept<B> {
     block: B,
 }
 
-/// Whether a block can be asked of the kernel.
 enum Room {
-    /// Its bytes are counted.
     Reserved,
-    /// It fits once this many kept bytes go back.
     Behind(usize),
     None,
 }
@@ -125,22 +104,18 @@ struct Account<B> {
     stats: Stats,
     /// The bytes of the blocks the kernel is making now, by pool: its free count may not show them yet.
     making: [usize; 2],
-    /// The bytes waiting loads asked the frame thread to evict, until [`TextureMemory::take_wanted`].
     wanted: usize,
     /// Counts the blocks given back and those made, so a waiting load tries again only after one.
     given: u64,
-    /// No thread or GPU uses these.
     kept: Vec<Kept<B>>,
 }
 
-/// The account of every texture block, shared by the threads that make and free them.
 pub struct TextureMemory<B> {
     account: Mutex<Account<B>>,
     freed: Condvar,
 }
 
 impl<B> TextureMemory<B> {
-    /// `budget`: the most main memory textures take, never passed.
     #[must_use]
     pub const fn new(budget: usize) -> Self {
         Self {
@@ -178,11 +153,7 @@ impl<B> TextureMemory<B> {
         self.lock().stats
     }
 
-    /// A block of at least `bytes` and its pool, without waiting. A refusal asks the frame thread for room, so the
-    /// caller's next try can succeed.
-    ///
-    /// # Errors
-    /// [`NoRoom`] when neither pool gives a block.
+    /// Never waits. A refusal asks the frame thread for room, so the caller's next try can succeed.
     pub fn take<K: Kernel<Block = B>>(
         &self,
         kernel: &K,
@@ -195,10 +166,7 @@ impl<B> TextureMemory<B> {
         })
     }
 
-    /// As [`TextureMemory::take`], for a copy the picture can do without: a refusal evicts nothing and is no failure.
-    ///
-    /// # Errors
-    /// [`NoRoom`] when neither pool gives a block.
+    /// For a copy the picture can do without: a refusal evicts nothing and is no failure.
     pub fn take_spare<K: Kernel<Block = B>>(
         &self,
         kernel: &K,
@@ -207,11 +175,7 @@ impl<B> TextureMemory<B> {
         self.make(kernel, bytes)
     }
 
-    /// As [`TextureMemory::take`], waiting up to `patience` for the frame thread to evict pictures. Never call it on
-    /// the frame thread.
-    ///
-    /// # Errors
-    /// [`NoRoom`] when no block could be made in that time.
+    /// Waits up to `patience` for the frame thread to evict pictures. Never call it on the frame thread.
     pub fn take_waiting<K: Kernel<Block = B>>(
         &self,
         kernel: &K,
@@ -235,12 +199,11 @@ impl<B> TextureMemory<B> {
         }
     }
 
-    /// Asks the frame thread for `bytes` and waits up to `left` until a block came or went since `given`: whether one did.
     fn wait_for_room(&self, bytes: usize, given: u64, first: bool, left: Duration) -> bool {
         let mut account = self.lock();
         account.stats.waits += usize::from(first);
-        // A block that came back since the refusal, or is on its way to the kernel, is tried first: asking all the same
-        // would evict one picture too many.
+        // A block that came back since the refusal, or is on its way to the kernel, is tried first: asking all the
+        // same would evict one picture too many.
         if account.given == given && !account.returning() {
             account.wanted = account.wanted.max(Pool::Main.block_bytes(bytes));
         }
@@ -254,12 +217,11 @@ impl<B> TextureMemory<B> {
         moved
     }
 
-    /// The bytes loads want evicted since the last call.
     pub fn take_wanted(&self) -> usize {
         std::mem::take(&mut self.lock().wanted)
     }
 
-    /// Keeps the block of `bytes`, as the kernel counted them, that a texture gave up. The GPU no longer reads it.
+    /// `bytes` is as the kernel counted them. The GPU must no longer read the block.
     pub fn give(&self, pool: Pool, bytes: usize, block: B) {
         let mut account = self.lock();
         *account.held(pool) -= bytes;
@@ -271,9 +233,8 @@ impl<B> TextureMemory<B> {
         self.freed.notify_all();
     }
 
-    /// Returns to the kernel what a pool lacks to [`KEPT_FLOOR`], then what is kept past [`KEPT`]: [`RETURNED_A_FRAME`] in
-    /// all. A texture or another part's block that cannot wait gives back what it needs itself. For the frame thread,
-    /// once a frame.
+    /// For the frame thread, once a frame. Returns to the kernel what a pool lacks to [`KEPT_FLOOR`], then what is
+    /// kept past [`KEPT`], [`RETURNED_A_FRAME`] in all.
     pub fn tidy<K: Kernel<Block = B>>(&self, kernel: &K) {
         let mut left = RETURNED_A_FRAME;
         for pool in [Pool::Main, Pool::Cdram] {
@@ -286,13 +247,11 @@ impl<B> TextureMemory<B> {
         self.release(kernel, spare);
     }
 
-    /// Returns every kept block to the kernel.
     pub fn give_back_all<K: Kernel<Block = B>>(&self, kernel: &K) {
         let kept = std::mem::take(&mut self.lock().kept);
         self.release(kernel, kept);
     }
 
-    /// Returns kept blocks of `pool` until `bytes` went back: the bytes that did.
     fn give_back<K: Kernel<Block = B>>(&self, kernel: &K, pool: Pool, bytes: usize) -> usize {
         let blocks = self.lock().take_kept(pool, bytes);
         let returned = blocks.iter().map(|kept| kept.bytes).sum();
@@ -315,8 +274,8 @@ impl<B> TextureMemory<B> {
         self.freed.notify_all();
     }
 
-    /// A kept block, or a new one, made with the account unlocked: the kernel takes about 17 ms a MiB (session 4: 12 MB
-    /// held the frame thread, which asks the account each frame, for 11 vblanks).
+    /// The account is unlocked while the kernel makes a block: that takes about 16 ms a MiB, and the frame thread asks
+    /// the account each frame.
     fn make<K: Kernel<Block = B>>(
         &self,
         kernel: &K,
@@ -337,7 +296,7 @@ impl<B> TextureMemory<B> {
         Err(NoRoom(refusal))
     }
 
-    /// A new block of `pool`. Kept ones go back first where they take its room, or its addresses.
+    /// Kept blocks go back first where they take the new one's room, or its addresses.
     fn make_in<K: Kernel<Block = B>>(
         &self,
         kernel: &K,
@@ -383,7 +342,6 @@ impl<B> TextureMemory<B> {
 }
 
 impl<B> Account<B> {
-    /// Counts a block of `bytes` in `pool` as made, when the budget, the floor and the blocks being made leave it room.
     fn reserve<K: Kernel>(&mut self, kernel: &K, pool: Pool, bytes: usize) -> Room {
         let kept = *self.kept_bytes(pool);
         if pool == Pool::Main && self.stats.main + bytes > self.budget {
@@ -406,14 +364,13 @@ impl<B> Account<B> {
         Room::Reserved
     }
 
-    /// Whether a kept block is on its way to the kernel: counted still, and in no thread's reach.
+    /// A block on its way to the kernel is counted still, and in no thread's reach.
     fn returning(&self) -> bool {
         let kept: usize = self.kept.iter().map(|kept| kept.bytes).sum();
         self.stats.main_kept + self.stats.cdram_kept > kept
     }
 
-    /// The kept block of the size the kernel would make for `bytes`, now a texture's: no larger one, so what a picture
-    /// takes stays what the pictures' own budget counts.
+    /// Never a larger block, so what a picture takes stays what the pictures' own budget counts.
     fn reuse(&mut self, bytes: usize) -> Option<(B, Pool)> {
         let at = [Pool::Main, Pool::Cdram].into_iter().find_map(|pool| {
             let bytes = pool.block_bytes(bytes);
@@ -437,8 +394,8 @@ impl<B> Account<B> {
         stats.blocks_peak = stats.blocks_peak.max(stats.blocks);
     }
 
-    /// Kept blocks of `pool` that hold `bytes` together, or all of them: the smallest one that is enough, else the
-    /// largest first, so the many small blocks the frame thread's bakes take stay longest.
+    /// The smallest block that is enough, else the largest first, so the many small blocks the frame thread's bakes
+    /// take stay longest.
     fn take_kept(&mut self, pool: Pool, bytes: usize) -> Vec<Kept<B>> {
         let mut taken = Vec::new();
         let mut left = bytes;
@@ -460,8 +417,7 @@ impl<B> Account<B> {
         taken
     }
 
-    /// The kept blocks this frame returns: the largest first, until `bytes` are reached. A picture's block seldom
-    /// fits another; the bakes' small ones do.
+    /// The largest first: a picture's block seldom fits another, and the bakes' small ones do.
     fn take_spare_kept(&mut self, bytes: usize) -> Vec<Kept<B>> {
         let mut taken: Vec<Kept<B>> = Vec::new();
         let mut kept_bytes = self.stats.main_kept + self.stats.cdram_kept;

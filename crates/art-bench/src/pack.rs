@@ -1,8 +1,4 @@
-//! The `pack` step: a picture change from picture packs, one request per pack, optionally behind a streaming BGM.
-//!
-//! The I/O thread reads each pack in one pass; the measuring thread LZ4-inflates every tile into texture memory as
-//! soon as its block has arrived, so the change is ready when the last pack's last tile is. [`Inflate`] picks how:
-//! the product's way or one of the variants that separate where the inflate time goes.
+//! The `pack` step: a picture change from picture packs, optionally behind a streaming BGM.
 
 use std::fmt::Write as _;
 use std::sync::mpsc;
@@ -15,34 +11,21 @@ use res::{Chunk, Queue, Source};
 use crate::scene::{Role, ms};
 
 const BGM_TAG: u32 = u32::MAX;
-/// As in the `scene` step: the BGM's chunks fall due a second apart, from a second after it is queued.
 const BGM_SLACK_US: u64 = 1_000_000;
 const BGM_STEP_US: u64 = 1_000_000;
 
-/// Where the tiles inflate and on how many threads.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Inflate {
     #[default]
-    /// As the product: each tile into one tile-sized cached buffer as its block arrives, then copied into texture
-    /// memory, on the measuring thread.
     Tile,
-    /// The old product path: each tile straight into texture memory as its block arrives, on the measuring thread.
     Direct,
-    /// Each tile into a cached buffer as its block arrives, then copied into texture memory, both timed.
     Staged,
-    /// As `Staged`, but the copy is left out of `inflate_us` and `ready_us`: the decode alone.
     Cached,
-    /// The pack read whole first, then its tiles inflated straight into texture memory by `n` placed workers.
     DirectWorkers(usize),
-    /// As `DirectWorkers`, each worker inflating a tile into its own cached buffer, then copying it.
     StagedWorkers(usize),
 }
 
 impl Inflate {
-    /// The plan's name for a variant: `tile`, `direct`, `staged`, `cached`, `direct-N` or `staged-N`.
-    ///
-    /// # Errors
-    /// When `name` is none of them.
     pub fn parse(name: &str) -> Result<Self, String> {
         let workers = |count: &str| {
             count
@@ -63,26 +46,20 @@ impl Inflate {
     }
 }
 
-/// What a pack step measured. Times are microseconds from the packs being queued.
 #[derive(Default)]
 pub struct Report {
     pub inflate: Inflate,
     pub bytes: u64,
     pub tiles: usize,
-    /// Per pack: its last chunk read.
     pub read_us: Vec<u64>,
-    /// Per pack: its last tile in texture memory.
     pub ready_us: Vec<u64>,
-    /// LZ4 inflating, summed over every chunk.
     pub inflate_us: u64,
     pub bgm_chunks_during_packs: u32,
     pub placed: Vec<(Role, i32, i32)>,
-    /// Per pack, its header and where each tile sits in texture memory, from the pack's start there.
     pub loads: Vec<(Pack, Vec<Placed>)>,
 }
 
 impl Report {
-    /// The fields as JSON object members, without braces.
     #[must_use]
     pub fn json_fields(&self) -> String {
         let mut out = format!(
@@ -120,11 +97,6 @@ enum Message {
     Placed(Result<(i32, i32), String>),
 }
 
-/// Reads `packs` (entries `source` serves, tagged by index) as one urgent batch, after queueing `bgm` when given, and
-/// inflates them into `memory` one after another, as `inflate` says.
-///
-/// # Errors
-/// When a read fails, a pack is malformed or `memory` is too small.
 #[allow(
     clippy::too_many_arguments,
     reason = "a bench step's inputs, passed straight through"
@@ -160,16 +132,13 @@ where
     })
 }
 
-/// One pack being read under a variant.
 enum Load {
-    /// Inflating as blocks arrive, into texture memory or, when `staging` is given, into it first.
     Streaming {
         load: PackLoad,
         in_place: bool,
         staging: Option<Vec<u8>>,
         copied: usize,
     },
-    /// Gathering the whole file for the workers.
     Whole(Vec<u8>),
 }
 
@@ -329,7 +298,6 @@ where
     }
     Ok(report)
 }
-/// Records pack `pack` done: `(read, ready)` are when its last chunk was read and its last tile placed.
 fn finish(
     report: &mut Report,
     pack: usize,
@@ -343,7 +311,6 @@ fn finish(
     report.loads.push((header, placed));
 }
 
-/// A pack's load under `inflate`, sized from its `first` chunk when a staging buffer needs the header.
 fn new_load(inflate: Inflate, size: usize, first: &[u8]) -> Load {
     let streaming = |staging, in_place| Load::Streaming {
         load: PackLoad::new(size),
@@ -373,19 +340,15 @@ fn textures_len(header: &Pack) -> usize {
         .sum()
 }
 
-/// Where the last placed tile ends, from the pack's start in texture memory.
 fn placed_end(placed: &[Placed]) -> usize {
     placed
         .last()
         .map_or(0, |last| last.offset + last.tile.texture_len())
 }
 
-/// As `res::pack`: GXM wants 16-byte aligned texels.
+/// GXM wants 16-byte aligned texels.
 const TEXTURE_ALIGN: usize = 16;
 
-/// Inflates every tile of the whole pack `file` into `memory`, laid out as `PackLoad` lays it out, tile `n` on worker
-/// `n % workers`. Each worker is a thread placed as decoder `w`; `staged` workers inflate into their own cached buffer
-/// and copy each tile.
 fn inflate_on_workers<P>(
     file: &[u8],
     header: &Pack,
@@ -491,7 +454,6 @@ mod tests {
         }
     }
 
-    /// A one-tile pack whose 4x4 BC1 texture, both levels, is `byte` repeated.
     fn one_tile_pack(byte: u8) -> Vec<u8> {
         let block = lz4_flex::block::compress(&[byte; 16]);
         let pack = Pack {

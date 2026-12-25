@@ -1,12 +1,9 @@
-//! What the mixer does when the sound output fails: it goes on mixing, so voices and tracks keep their pace, and opens
-//! the port again after a few errors in a row, then once a second.
+//! When the sound output fails the mixer goes on mixing, so voices and tracks keep their pace, and the port is opened
+//! again.
 
-/// Errors in a row before the port is opened again.
 const REOPEN_AFTER: u32 = 3;
-/// Failed grains between two tries to open it from there: about a second of 512-frame grains at 44.1 kHz.
 const REOPEN_EVERY: u32 = 86;
 
-/// The output's errors in a row.
 #[derive(Debug, Default)]
 pub struct Outage {
     failed: u32,
@@ -14,19 +11,16 @@ pub struct Outage {
 }
 
 impl Outage {
-    /// A grain the port did not take; whether to open the port again before the next.
     pub const fn failed(&mut self) -> bool {
         let past = self.failed + 1;
         self.failed = past;
         past >= REOPEN_AFTER && (past - REOPEN_AFTER).is_multiple_of(REOPEN_EVERY)
     }
 
-    /// The port took a grain.
     pub const fn passed(&mut self) {
         self.failed = 0;
     }
 
-    /// Whether to tell of this error: the run's first alone, one line for the player's log.
     pub const fn tells(&mut self) -> bool {
         !std::mem::replace(&mut self.told, true)
     }

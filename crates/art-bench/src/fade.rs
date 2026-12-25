@@ -1,9 +1,4 @@
-//! Generated scenes that time the GPU cost of a character crossfade and of a filtered picture (rows 17 and 82).
-//!
-//! The pictures are generated at the size they show on the display, so each texel is sampled about once, as a
-//! scene drawn from a DZI level near the display's scale is: a 960x720 background (the 1600x1200 picture area at 0.6,
-//! centred on the 540 px area as `replay` places it) and 480x720 characters, opaque inside an ellipse and transparent
-//! around it, in 256-texel tiles. Real pictures differ in content, not in the pixels each pass covers.
+//! Generated scenes that time the GPU cost of a character crossfade and of a filtered picture.
 
 use std::fmt::Display;
 
@@ -14,10 +9,8 @@ const PITCH: u32 = 256;
 const BACKGROUND: [u32; 2] = [960, 720];
 const CHARACTER: [u32; 2] = [480, 720];
 const TOP: f32 = 2.0 - (720.0 - 540.0) / 2.0;
-/// Left edges of the first, second and third character: the PC's l, c and r places, overlapping as theirs do.
 const PLACES: [f32; 3] = [240.0, 0.0, 480.0];
 
-/// What a `picture` step draws its background through.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Variant {
     Plain,
@@ -26,8 +19,6 @@ pub enum Variant {
 }
 
 impl Variant {
-    /// # Errors
-    /// When `name` is not `plain`, `inv` or `col`.
     pub fn parse(name: &str) -> Result<Self, String> {
         match name {
             "plain" => Ok(Self::Plain),
@@ -41,7 +32,6 @@ impl Variant {
         match self {
             Self::Plain => None,
             Self::Inv => Some(Filter::Inv { weight: 255 }),
-            // A sepia-like tint at half weight: hue, lightness and saturation bytes as the PC stores them.
             Self::Col => Some(Filter::Col {
                 weight: 128,
                 hls: [20, 128, 100],
@@ -50,13 +40,6 @@ impl Variant {
     }
 }
 
-/// A full scene: the background, then `characters` (1 to 3) characters.
-///
-/// Each character is halfway through a picture crossfade when `fading`, else drawn still. The frame's display pass is the same either way; a fade adds one capture
-/// pass per character.
-///
-/// # Errors
-/// A texture the renderer refuses, or a character count outside 1 to 3.
 pub fn characters<R: Renderer>(
     renderer: &mut R,
     characters: usize,
@@ -91,10 +74,6 @@ where
     Ok(scene)
 }
 
-/// The background alone, drawn through `variant`'s filter.
-///
-/// # Errors
-/// A texture the renderer refuses.
 pub fn background<R: Renderer>(renderer: &mut R, variant: Variant) -> Result<Scene, String>
 where
     R::Error: Display,
@@ -148,7 +127,6 @@ const fn still(content: Content, offset: [f32; 2]) -> Layer {
     }
 }
 
-/// Uploads a `size` picture in `PITCH` tiles, each texel's RGBA from `texel(x, y)` in picture pixels.
 fn tiles<R: Renderer>(
     renderer: &mut R,
     size: [u32; 2],

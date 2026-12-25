@@ -1,5 +1,5 @@
-//! The filtered copies an exact copy needs before it goes in under a load's black: the scene is drawn there, so a swap
-//! without them would bake them all in its own frame.
+//! The filtered copies an exact copy needs before it goes in under a load's black. A swap without them would bake them
+//! all in its own frame.
 
 use std::collections::HashMap;
 
@@ -7,13 +7,10 @@ use gfx::{Filter, TextureId};
 
 #[derive(Default)]
 pub struct SwapBakes {
-    /// By key, what is still to bake.
     waiting: HashMap<String, Vec<(TextureId, Filter)>>,
 }
 
 impl SwapBakes {
-    /// Whether every one of the renderer's `copies` of `key`'s `shown` textures has its like on `exact`, which replaces
-    /// them slot for slot. What misses is handed out by [`SwapBakes::next_bake`], once.
     pub fn done(
         &mut self,
         key: &str,
@@ -38,12 +35,10 @@ impl SwapBakes {
         self.waiting.values_mut().find_map(Vec::pop)
     }
 
-    /// Lets `key`'s go: it went in, or its picture or its copy is gone.
     pub fn forget(&mut self, key: &str) {
         self.waiting.remove(key);
     }
 
-    /// Lets all go: the black has begun to lift.
     pub fn clear(&mut self) {
         self.waiting.clear();
     }
@@ -55,8 +50,6 @@ mod tests {
 
     const SEPIA: Filter = Filter::Inv { weight: 255 };
 
-    /// Run 09-long-skip on the Vita: four exact copies went in under a load's black, and each one's frame baked its 8 or
-    /// 9 filtered copies, 58 to 65 ms.
     #[test]
     fn a_filtered_pictures_exact_copy_waits_for_its_filtered_copies() {
         let ids = |from: u32| (from..from + 3).map(TextureId).collect::<Vec<_>>();

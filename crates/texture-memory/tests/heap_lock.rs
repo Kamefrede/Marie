@@ -1,5 +1,3 @@
-//! The heap's lock on a core that runs its highest thread alone, as the Vita's do.
-
 use std::cell::Cell;
 
 use texture_memory::{HOLDER_PRIORITY, HeapLock, Threads};
@@ -9,12 +7,9 @@ const EXACT: i32 = 2;
 const FRAME_PRIORITY: i32 = 96;
 const DECODE_PRIORITY: i32 = 160;
 const EXACT_PRIORITY: i32 = 190;
-/// What an allocation holds the lock for.
 const HELD_US: u64 = 5;
-/// The decode worker's stretch without an allocation, as frame 3116 waited.
 const DECODE_US: u64 = 651_000;
 
-/// Core 2, with the exact worker on it, and the lock. The decode worker's job comes the moment the lock is taken.
 struct Core {
     current: Cell<i32>,
     priority: Cell<i32>,
@@ -40,7 +35,6 @@ impl Core {
         }
     }
 
-    /// The current thread's `us` of work, after the decode worker's where that outranks it.
     fn run(&self, us: u64) {
         if self.priority.get() > DECODE_PRIORITY {
             self.now.set(self.now.get() + self.decode_left.take());
@@ -82,7 +76,6 @@ fn allocate(heap: &HeapLock, core: &Core) {
     heap.unlock(core);
 }
 
-/// The frame thread, on another core, waits at most for as long as the lock is held.
 #[test]
 fn the_decode_worker_never_runs_while_the_exact_worker_holds_the_heap() {
     let core = Core::new(EXACT, EXACT_PRIORITY);

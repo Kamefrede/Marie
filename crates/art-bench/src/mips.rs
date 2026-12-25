@@ -1,13 +1,7 @@
-//! The `mips` step's test picture, for the GPU cost of the PC's picture softening under each design (row 74) and
-//! of each tile format (row 100).
+//! The `mips` step's test picture, for the GPU cost of softening a minified picture and of each tile format.
 //!
-//! A generated 1600x1200 picture, cut as the re-cut packs would be: 256-texel swizzled tiles of 252 content texels
-//! and a 2-texel border, each tile followed by its 128-texel box level, in BC1, BC3 or RGBA8. Drawn at 960/1600,
-//! LOD log2(1600 / 960), the Vita's minification of a full-width picture.
-//!
-//! Colours are constant over 8x8 texel cells of a tile, each exactly a 565 colour, so every format holds both
-//! levels without loss and the box level is the level-0 cell's colour: the frame depends on the filtering alone,
-//! and is the same in every format.
+//! Colours are constant over 8x8 texel cells of a tile, each exactly a 565 colour, so every format holds both levels
+//! without loss and gives the same frame.
 
 pub const WIDTH: u32 = 1600;
 pub const HEIGHT: u32 = 1200;
@@ -20,23 +14,16 @@ const ROWS: u32 = HEIGHT.div_ceil(CONTENT);
 pub const TILES: usize = (COLUMNS * ROWS) as usize;
 const SCALE: f32 = 960.0 / 1600.0;
 
-/// How the picture is filtered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Variant {
-    /// Today: level 0 only, bilinear.
     Bilinear,
-    /// Design B: the stored box level, trilinear in the sampler.
     Trilinear,
-    /// Design C: level 0 only, level 1 made in the shader from four bilinear taps.
     Taps,
-    /// Design B's sampler state over a red level 0 and a green level 1: the frame's green is the weight the
-    /// hardware gives level 1.
+    /// Trilinear over a red level 0 and a green level 1: the frame's green is the weight the hardware gives level 1.
     Levels,
 }
 
 impl Variant {
-    /// # Errors
-    /// For a name other than `bilinear`, `trilinear`, `taps` or `levels`.
     pub fn parse(name: &str) -> Result<Self, String> {
         match name {
             "bilinear" => Ok(Self::Bilinear),
@@ -47,7 +34,6 @@ impl Variant {
         }
     }
 
-    /// The mip levels the sampler reads.
     #[must_use]
     pub const fn levels(self) -> u32 {
         match self {
@@ -57,20 +43,14 @@ impl Variant {
     }
 }
 
-/// How a tile's texels are stored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
-    /// 4x4 blocks of 8 bytes: opaque tiles today.
     Bc1,
-    /// 4x4 blocks of 16 bytes: translucent tiles today.
     Bc3,
-    /// Four bytes a texel: the PC's exact texels.
     Rgba8,
 }
 
 impl Format {
-    /// # Errors
-    /// For a name other than `bc1`, `bc3` or `rgba8`.
     pub fn parse(name: &str) -> Result<Self, String> {
         match name {
             "bc1" => Ok(Self::Bc1),
@@ -80,7 +60,6 @@ impl Format {
         }
     }
 
-    /// The bytes of a `side` x `side` level.
     const fn level_bytes(self, side: usize) -> usize {
         match self {
             Self::Bc1 => (side / 4) * (side / 4) * 8,
@@ -89,24 +68,18 @@ impl Format {
         }
     }
 
-    /// One tile's texture: level 0, then level 1 right after it, where GXM looks for it.
     #[must_use]
     pub const fn tile_bytes(self) -> usize {
         self.level_bytes(TILE as usize) + self.level_bytes(TILE as usize / 2)
     }
 }
 
-/// A tile's texture memory offset and its quad, (x, y, u, v) in normalised device coordinates, as `Renderer::quad`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tile {
     pub offset: usize,
     pub vertices: [[f32; 4]; 4],
 }
 
-/// Fills `memory`, `TILES * format.tile_bytes()` long, with every tile's swizzled levels and returns the tiles.
-///
-/// # Errors
-/// When `memory` is too short.
 pub fn build(variant: Variant, format: Format, memory: &mut [u8]) -> Result<Vec<Tile>, String> {
     let tile_bytes = format.tile_bytes();
     if memory.len() < TILES * tile_bytes {
@@ -140,13 +113,8 @@ pub fn build(variant: Variant, format: Format, memory: &mut [u8]) -> Result<Vec<
     Ok(tiles)
 }
 
-/// Reads a real frame's picture quads, one a line.
-///
-/// A line is `x0 y0 x1 y1 u0 v0 u1 v1`: the top-left and bottom-right corners in normalised device coordinates and
-/// the texture coordinates they sample in a tile. Blank lines and lines starting with `#` are skipped.
-///
-/// # Errors
-/// For a line without eight numbers.
+/// A line is `x0 y0 x1 y1 u0 v0 u1 v1`: the top-left and bottom-right corners in normalised device coordinates and the
+/// texture coordinates they sample. Blank lines and lines starting with `#` are skipped.
 pub fn parse_quads(text: &str) -> Result<Vec<[[f32; 4]; 4]>, String> {
     text.lines()
         .map(str::trim)
@@ -170,7 +138,6 @@ pub fn parse_quads(text: &str) -> Result<Vec<[[f32; 4]; 4]>, String> {
         .collect()
 }
 
-/// A 565 colour that differs sharply from its neighbours', so filtering shows.
 fn cell_colour(tile: usize, x: usize, y: usize) -> u16 {
     let red = (x * 7 + y * 3 + tile) % 32;
     let green = (x * 5 + y * 11) % 64;
@@ -178,8 +145,7 @@ fn cell_colour(tile: usize, x: usize, y: usize) -> u16 {
     u16::try_from(red << 11 | green << 5 | blue).unwrap_or(0)
 }
 
-/// Writes a `side` x `side` level in `format`, texel (x, y) of colour `colour(x, y)`, in GXM's swizzled order. A block
-/// takes its top-left texel's colour: colours are constant over cells of at least 4x4 texels.
+/// A block takes its top-left texel's colour: colours are constant over cells of at least 4x4 texels.
 fn fill(format: Format, level: &mut [u8], side: usize, colour: impl Fn(usize, usize) -> u16) {
     let units = match format {
         Format::Bc1 | Format::Bc3 => side / 4,
@@ -203,13 +169,12 @@ fn fill(format: Format, level: &mut [u8], side: usize, colour: impl Fn(usize, us
     }
 }
 
-/// Both endpoints the colour and every index 0: the block is that colour exactly.
 const fn bc1_block(colour: u16) -> [u8; 8] {
     let [low, high] = colour.to_le_bytes();
     [low, high, low, high, 0, 0, 0, 0]
 }
 
-/// A 565 colour widened as the GPU widens BC1 endpoints (bits repeated), opaque, in GXM's A8B8G8R8 byte order.
+/// Widened as the GPU widens BC1 endpoints (bits repeated), in GXM's A8B8G8R8 byte order.
 fn rgba8(colour: u16) -> [u8; 4] {
     let widen = |value: u16, bits: u32| {
         let wide = value << (8 - bits) | value >> (2 * bits - 8);
@@ -223,15 +188,13 @@ fn rgba8(colour: u16) -> [u8; 4] {
     ]
 }
 
-/// Where block (`x`, `y`) sits in a square power-of-two swizzled grid: Morton order, y in the lowest bit, as
-/// `codec::tiles::swizzle_blocks` lays out pack tiles.
+/// Morton order, y in the lowest bit.
 pub(crate) fn morton(x: usize, y: usize) -> usize {
     (0..16).fold(0, |index, bit| {
         index | ((y >> bit) & 1) << (2 * bit) | ((x >> bit) & 1) << (2 * bit + 1)
     })
 }
 
-/// The tile's content texels drawn where they fall in the picture, scaled to 960/1600 from the frame's top-left.
 fn quad(column: u32, row: u32) -> [[f32; 4]; 4] {
     let left = column * CONTENT;
     let top = row * CONTENT;
@@ -321,7 +284,6 @@ mod tests {
         assert_eq!(morton(3, 3), 15);
     }
 
-    /// The plan's heaviest frame, copied to the Vita from the repo: chapter 1's frame 20,214, 64 picture tile quads.
     #[test]
     fn the_sessions_frame_reads_as_64_quads() {
         let quads = parse_quads(include_str!("../data/frame-20214.txt")).unwrap();

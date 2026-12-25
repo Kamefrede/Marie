@@ -1,5 +1,3 @@
-//! The policy against a kernel that refuses: main memory, then CDRAM, then the evictions the frame thread makes.
-
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Mutex, mpsc};
 use std::time::Duration;
@@ -11,7 +9,7 @@ const PATIENT: Duration = Duration::from_secs(20);
 
 type Held = (Pool, usize);
 
-/// Pools of free bytes; `no_range` refuses main memory whatever is free, as the Vita does without an address range.
+/// `no_range` refuses main memory whatever is free, as the Vita does without an address range.
 struct Fake {
     main: AtomicUsize,
     cdram: AtomicUsize,
@@ -65,7 +63,6 @@ impl Kernel for Fake {
 fn a_texture_past_the_budget_or_without_an_address_range_takes_cdram() {
     let memory = TextureMemory::new(4 * MIB);
     let kernel = Fake::new(200 * MIB, 112 * MIB);
-    // One byte takes a page: the account holds what the kernel takes.
     assert_eq!(
         memory.take(&kernel, 1),
         Ok(((Pool::Main, 4096), Pool::Main))
@@ -143,7 +140,6 @@ fn a_load_nothing_makes_room_for_fails_and_succeeds_when_asked_again() {
     assert!(memory.take_waiting(&kernel, MIB, PATIENT).is_ok());
 }
 
-/// A kernel that takes until the test lets it go, as the Vita's does for a background's 12 MB.
 struct Slow {
     asked: mpsc::Sender<()>,
     done: Mutex<mpsc::Receiver<()>>,
@@ -168,7 +164,6 @@ impl Kernel for Slow {
     fn release(&self, (): ()) {}
 }
 
-/// While the kernel makes a worker's block, the frame thread's calls return and the block's bytes are not given twice.
 #[test]
 fn a_block_being_made_holds_no_other_thread() {
     let (asked, was_asked) = mpsc::channel();

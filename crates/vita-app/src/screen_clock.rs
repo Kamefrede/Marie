@@ -1,31 +1,23 @@
-//! The story's clock on the Vita: a story frame is two of the display's vblanks, so the story runs at the screen's
-//! 29.97 frames a second and no frame is ever stepped only because the two clocks drifted apart.
+//! A story frame is two of the display's vblanks, so the story runs at the screen's 29.97 frames a second.
 
-/// The vblanks a story frame lasts.
 const FRAME_VBLANKS: i32 = 2;
 /// A vblank's time at 60,000 / 1,001 Hz.
 const VBLANK_US: u64 = 16_683;
 
-/// What the frame loop does with a frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pace {
-    /// The frame is early: wait for this vblank count, then step and draw it.
     Wait(i32),
-    /// The screen is past the frame: step it without drawing, to catch up.
     Skip,
     Draw,
 }
 
 pub struct ScreenClock {
     next: u64,
-    /// The vblank count `next` is due at.
     due: i32,
-    /// The count the last frame's work started at.
     woke: i32,
 }
 
 impl ScreenClock {
-    /// A clock at `frame`'s time at vblank count `vblank`: a save's frame starts it there.
     pub const fn start(frame: u64, vblank: i32) -> Self {
         Self {
             next: frame,
@@ -34,11 +26,8 @@ impl ScreenClock {
         }
     }
 
-    /// What to do with `frame` at `vblank`, after the last frame's measured work took `worked_us`.
-    ///
-    /// A frame the engine jumped to restarts the clock at it. So does a suspend: the count may stand still through one, run on,
-    /// or start over, so a count that fell back, or that ran more than [`engine::SUSPEND`] past what `worked_us` explains,
-    /// is one, whether or not the resume was heard yet.
+    /// A frame the engine jumped to restarts the clock. So does a suspend, through which the count may stand still,
+    /// run on or start over.
     pub fn pace(&mut self, frame: u64, vblank: i32, worked_us: u64) -> Pace {
         let passed = u64::try_from(vblank.wrapping_sub(self.woke));
         let slept = passed.map_or(true, |vblanks| {
@@ -61,8 +50,6 @@ impl ScreenClock {
         }
     }
 
-    /// The device came back from a suspend: the next frame restarts the clock, so the story goes on from the frame it
-    /// slept on.
     pub const fn resumed(&mut self) {
         self.next = u64::MAX;
     }
@@ -72,19 +59,15 @@ impl ScreenClock {
 mod tests {
     use super::{Pace, ScreenClock};
 
-    /// Process time in thirds of a us, in which a vblank at 60,000 / 1,001 Hz is whole.
     const US: u64 = 3;
     const VBLANK: u64 = 50_050;
 
-    /// A frame loop as vita-app's, on a screen whose flips stand two vblanks or more, one flip waiting at most.
     struct Loop {
         clock: ScreenClock,
         now: u64,
-        /// What the count reads past the vblanks of `now`.
         offset: i32,
         frame: u64,
         worked_us: u64,
-        /// The vblank each drawn frame became visible at.
         flips: Vec<(u64, u64)>,
     }
 
@@ -132,7 +115,6 @@ mod tests {
 
     #[test]
     fn ten_minutes_show_every_frame_once_for_two_vblanks() {
-        // A count that wraps on the way, and draws from quick to nearly a frame long.
         for (offset, draw_us) in [(0, 5_000), (i32::MAX - 100, 16_000), (7, 30_000)] {
             let mut run = Loop::new(offset);
             for _ in 0..18_000 {

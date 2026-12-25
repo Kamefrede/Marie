@@ -1,9 +1,8 @@
-//! The run's sound on the Vita: the frame thread sends the engine's audio commands to an audio decode thread, which
-//! streams every file through `res` in chunks and decodes it a packet at a time into the mixer's fixed rings. A mixer
-//! thread pulls 512-frame grains into `sceAudioOut`. The two share no lock (architecture §3.1).
-//! With a grain log, each grain also goes to it as a record: the engine frame whose commands were sent last (u32 LE),
-//! the grain's frame count (u32 LE), then its stereo samples (i16 LE). The desktop's `audio.wav` is the same mix, one
-//! frame's 1,470 frames per engine frame, so the two compare sample for sample.
+//! The run's sound on the Vita. A decode thread streams each file into the mixer's rings, and a mixer thread pulls
+//! 512-frame grains into `sceAudioOut`. The two share no lock.
+//!
+//! Each record of the grain log is the engine frame whose commands were sent last (u32 LE), the grain's frame count
+//! (u32 LE), then its stereo samples (i16 LE).
 
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -20,45 +19,33 @@ use res::{Source as _, Vfs};
 
 use crate::outage::Outage;
 
-/// The BGM-type port's rate. All SE files and all but 17 BGM and voice files are 44.1 kHz; the rest are resampled.
 const RATE: u32 = 44_100;
-/// Lessons, Sound: 2 x 128-frame grains ran dry under load; 512-frame grains at a higher priority gave 23 ms slack.
+/// Smaller grains run dry under load.
 const GRAIN: usize = 512;
 const GRAIN_TIME: Duration = Duration::from_micros(GRAIN as u64 * 1_000_000 / RATE as u64);
-/// Architecture §3.1: the mixer on core 2 at the highest priority of ours, audio decode on core 1 above I/O.
 const CORE_1: i32 = 0x20000;
 const CORE_2: i32 = 0x40000;
 const MIXER_PRIORITY: i32 = 64;
 const DECODE_PRIORITY: i32 = 120;
-/// Every file is read in chunks of this size, a new one whenever its decoder runs out of whole pages.
 const CHUNK: u64 = 16 * 1024;
 
 pub struct Sound {
     commands: mpsc::Sender<Audio>,
-    /// The engine frame whose commands were sent last, for the grain log.
     frame: Arc<AtomicU32>,
     meter: Meter,
-    /// Voices sent to the decoder and not yet started on their channel.
     voices_to_open: Arc<AtomicU32>,
-    /// Tracks sent to the decoder and not yet started on the music channel.
     tracks_to_open: Arc<AtomicU32>,
-    /// The length in ms of the voice last started, 0 until it is read.
     voice_ms: Arc<AtomicU32>,
-    /// What the player's log is to say: the sound threads write no file.
     problems: mpsc::Receiver<Problem>,
-    /// Per mixer lane, the starved frames already written to the underrun log.
     logged: [u64; audio::CHANNELS.len()],
 }
 
-/// A line for the player's log.
 pub struct Problem {
-    /// The file it is about, or what else: the log keeps one line a run about each.
     pub about: String,
     pub line: String,
 }
 
 impl Sound {
-    /// Starts the decode and mixer threads on `vfs`, the run's archives.
     pub fn start(
         vfs: Arc<Vfs<Archives>>,
         mut grains: Option<impl Write + Send + 'static>,
@@ -177,12 +164,10 @@ impl Sound {
         }
     }
 
-    /// Whether the voice channel sounds, a voice still to open counted as sounding.
     pub fn voice(&self) -> bool {
         self.voices_to_open.load(Ordering::Acquire) > 0 || self.meter.sounds(Channel::Voice)
     }
 
-    /// How far the voice last started has played: none until it has opened and its length is read.
     pub fn voice_clock(&self) -> Option<engine::VoiceClock> {
         let opened = self.voices_to_open.load(Ordering::Acquire) == 0;
         let length_ms = self.voice_ms.load(Ordering::Acquire);
@@ -193,24 +178,18 @@ impl Sound {
         })
     }
 
-    /// Whether the music channel sounds, a track still to open counted as sounding.
     pub fn music(&self) -> bool {
         self.tracks_to_open.load(Ordering::Acquire) > 0 || self.meter.sounds(Channel::Bgm)
     }
 
-    /// The problems met since the last call: a sound's each time, the output's first alone.
     pub fn problems(&self) -> impl Iterator<Item = Problem> + '_ {
         self.problems.try_iter()
     }
 
-    /// Output frames where an open channel had no samples ready.
     pub fn underruns(&self) -> u64 {
         self.meter.underruns()
     }
 
-    /// Writes one `underruns.csv` row per channel that starved since the last call: the frame, the channel, the
-    /// starved output frames, the ring's fill now, and the frame's step and submit times. Rows are flushed as they
-    /// come, so a run killed by its time limit keeps them.
     pub fn log_underruns(
         &mut self,
         out: &mut impl Write,
@@ -244,14 +223,12 @@ fn log_grain(out: &mut impl Write, frame: u32, grain: &[i16]) -> io::Result<()> 
         .flat_map(|sample| sample.to_le_bytes())
         .collect();
     out.write_all(&bytes)?;
-    // The mixer thread never ends, so its log is never dropped: a grain left in the buffer would miss the spool's finish.
+    // The mixer thread never ends, so its log is never dropped: a grain left in the buffer would miss the spool's
+    // finish.
     out.flush()
 }
 
-/// A file being read in chunks and decoded into its channel's ring a packet at a time. A channel's
-/// stream outlives its file: the next file on the channel restarts it.
 struct Stream {
-    /// The file's path.
     path: String,
     source: Source,
     track: Streamed,
@@ -259,11 +236,8 @@ struct Stream {
     playing: bool,
 }
 
-/// Where a stream's file lies.
 enum Source {
-    /// In the mounted archives.
     Archive(Entry),
-    /// Read whole from the install: Config's preview sound, `tools vita-install`'s copy of its `WebM`'s track.
     Memory(Arc<[u8]>),
 }
 
@@ -276,46 +250,33 @@ impl Source {
     }
 }
 
-/// How far a file's start has come.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Fill {
-    /// No packet queued yet.
     Empty,
-    /// Started on its channel, held until [`audio::feed_step`] frames are queued.
     Held,
-    /// The mixer plays it, or the file ended.
     Open,
 }
 
 struct Decoder {
     vfs: Arc<Vfs<Archives>>,
-    /// Config's preview sound once read.
     preview: Option<Arc<[u8]>>,
     feeder: Feeder,
-    /// At most one per channel: a new file on a channel replaces the one playing there. The two music streams
-    /// trade channels when a track is set aside, so its fade decodes on.
     streams: Vec<Stream>,
-    /// Grains the mixer has output, so the log can say which grain a file opened at.
     grains_out: Arc<AtomicU32>,
-    /// Voices received and not yet started, shared with [`Sound::voice`].
     voices_to_open: Arc<AtomicU32>,
-    /// Tracks received and not yet started, shared with [`Sound::music`].
     tracks_to_open: Arc<AtomicU32>,
-    /// The length of the voice last started, shared with [`Sound::voice_clock`].
     voice_ms: Arc<AtomicU32>,
     tell: mpsc::Sender<Problem>,
 }
 
-/// Whether `command` starts a music file.
 const fn is_track(command: &Audio) -> bool {
     matches!(command, Audio::Music { src: Some(_), .. })
 }
 
 impl Decoder {
-    /// Takes every command that has come before it decodes a step of one file ([`audio::next_feed`]), so a stop or a new
-    /// file waits for no other file's fill.
+    /// Takes every command that has come before it decodes a step of one file, so a stop or a new file waits for no
+    /// other file's fill.
     fn run(&mut self, commands: &mpsc::Receiver<Audio>) {
-        // Taken and not yet started on their channels.
         let mut voices = 0;
         let mut tracks = 0;
         let mut idle = false;
@@ -356,14 +317,12 @@ impl Decoder {
         }
     }
 
-    /// Whether `channel`'s file has not begun to play yet.
     fn opening(&self, channel: Channel) -> bool {
         self.streams.iter().any(|stream| {
             stream.track.channel == channel && stream.playing && stream.fill != Fill::Open
         })
     }
 
-    /// Decodes a step of the file that needs it most. False when none does.
     fn feed_next(&mut self) -> bool {
         let mut playing: Vec<&mut Stream> = self
             .streams
@@ -429,7 +388,6 @@ impl Decoder {
             Audio::System(sound) => {
                 return self.one_shot(sound as usize);
             }
-            // A new effect plays at full volume after a <sestop> faded the channel to 0.
             Audio::Picture { path } => (Channel::Se, Some(path), Some(1.0), 0),
             Audio::Se {
                 src,
@@ -469,7 +427,7 @@ impl Decoder {
                     audio::fade_frames(fade, RATE)
                 },
             ),
-            // The test's clip comes after the screen sounds' (`audio::system_se::load`).
+            // The test's clip comes after the screen sounds'.
             Audio::SeTest => {
                 return self.one_shot(SystemSe::ALL.len());
             }
@@ -490,7 +448,6 @@ impl Decoder {
         Ok(())
     }
 
-    /// Sets aside what `channel` plays when `path` starts over it, and hands a voice's own volumes to the mixer.
     fn make_way(
         &mut self,
         channel: Channel,
@@ -519,7 +476,6 @@ impl Decoder {
             .map_err(|error| error.to_string())
     }
 
-    /// Plays Config's preview `path` once from its start.
     fn play_preview(&mut self, path: &str) -> Result<(), String> {
         self.feeder.fade(Channel::Preview, 1.0, 0);
         let bytes = self.preview(path)?;
@@ -527,8 +483,7 @@ impl Decoder {
         Ok(())
     }
 
-    /// The playing voice's length in ms, 0 when its file does not tell: read from the file's ends once the voice is
-    /// queued, so it delays no voice.
+    /// In ms, 0 when the file does not tell. Read once the voice is queued, so it delays no voice.
     fn measure_voice(&self) -> Result<u32, String> {
         let playing = self
             .streams
@@ -550,7 +505,6 @@ impl Decoder {
         u32::try_from(ms).map_err(|error| error.to_string())
     }
 
-    /// Config's preview `path` (a `WebM` below `data/`): its sound beside it in `packs.dat`, read whole once.
     fn preview(&mut self, path: &str) -> Result<Arc<[u8]>, String> {
         if let Some(bytes) = &self.preview {
             return Ok(Arc::clone(bytes));
@@ -570,8 +524,7 @@ impl Decoder {
         Ok(bytes)
     }
 
-    /// Starts file `path` on `channel`, streamed from its first sample. The script names an effect no archive holds
-    /// (`<se src='400'>`, `r_3v2_h01`): the PC finds none either and plays nothing.
+    /// The script names an effect no archive holds: the PC plays nothing for it either.
     fn open(&mut self, channel: Channel, path: &str, looping: bool) {
         match self.vfs.lookup(path) {
             Some(entry) => self.start_stream(channel, path, Source::Archive(entry), looping),
@@ -579,7 +532,6 @@ impl Decoder {
         }
     }
 
-    /// Starts `source` on `channel`, streamed from its first sample.
     fn start_stream(&mut self, channel: Channel, path: &str, source: Source, looping: bool) {
         self.feeder.stop(channel);
         match self
@@ -604,8 +556,6 @@ impl Decoder {
         }
     }
 
-    /// Readies the `<se>` channel for a new effect: when `cut_ms` is set, the playing effect moves to
-    /// [`Channel::FadingSe`] to fade out under the new one, its stream decoding on until the fade ends.
     fn make_way_for_effect(&mut self, cut_ms: u32) {
         let set_aside = cut_ms > 0
             && self
@@ -616,8 +566,6 @@ impl Decoder {
         }
     }
 
-    /// Follows the mixer's swap of `current` with its fading lane: the streams trade channels, so the set-aside
-    /// file decodes on under the fade.
     fn swap_streams(&mut self, current: Channel) {
         let fading = match current {
             Channel::Bgm => Channel::FadingBgm,
@@ -633,8 +581,7 @@ impl Decoder {
         }
     }
 
-    /// Fades the music out over `frames`, decoding only what the fade still plays. A track with nothing queued yet
-    /// stops at once.
+    /// A track with nothing queued yet stops at once.
     fn fade_stop(&mut self, channel: Channel, frames: u32) {
         let Some(stream) = self
             .streams
@@ -657,9 +604,8 @@ impl Decoder {
     }
 }
 
-/// Feeds `stream` until `target` frames are queued, the ring has no room for a packet, or the file ends; false once
-/// it ended. The channel starts with its first fill and plays once `target` frames are queued, so a file's start is
-/// no underrun.
+/// False once the file ended. The channel plays only once `target` frames are queued, so a file's start is no
+/// underrun.
 fn feed(
     vfs: &Vfs<Archives>,
     feeder: &mut Feeder,

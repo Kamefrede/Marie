@@ -1,6 +1,3 @@
-//! The `grain` step's lanes on the desktop: every lane stays fed across the file's loop, so the step times steady
-//! grains and not underruns.
-
 use art_bench::grain::{Grains, Load};
 
 const TONE: &[u8] = include_bytes!("../../codec/tests/fixtures/tone.ogg");

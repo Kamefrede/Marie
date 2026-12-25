@@ -19,7 +19,6 @@ platform-vita = { path = "../platform-vita", features = ["film-bench", "shacccg"
 
 [features]
 default = ["safe-decode"]
-# lz4_flex's safe decoder, as the product builds it; without it, the unsafe one (`--no-default-features`).
 safe-decode = ["res/safe-decode", "lz4_flex/safe-decode"]
 
 [lints]

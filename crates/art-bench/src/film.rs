@@ -1,37 +1,25 @@
 //! The `film` step's variants: what may set the pace of `SceAvPlayer`'s clock.
 
-/// The columns of `film-STEP-VARIANT.csv`.
-///
-/// Microseconds since the resume, the packet due and the packet shown, the
-/// timestamp of the frame taken last (empty for none), the player's own time, the sound's frames taken from the player and
-/// its samples given to a port, the takes, and what was asked of the player.
 pub const HEADER: &str =
     "clock_us,count,shown,video_ms,player_ms,audio_frames,audio_samples,takes,act\n";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Out {
-    /// The product's MAIN port.
     Main,
-    /// A second BGM port, the sound thrown away as fast as it comes when the system refuses it.
     SecondBgm,
-    /// No port, the sound taken at its own pace.
     Unplayed,
 }
 
 #[derive(Debug, PartialEq)]
 pub struct Variant {
-    /// The mixer's BGM port is held and fed.
     pub is_mixer_on: bool,
     pub out: Out,
     pub gain: f32,
-    /// The player is paused while its frames lead the clock ([`Hold`]).
     pub holds: bool,
     pub takes_every_vblank: bool,
 }
 
 impl Variant {
-    /// # Errors
-    /// When no variant has this name.
     pub fn parse(name: &str) -> Result<Self, String> {
         let main = Self {
             is_mixer_on: true,
@@ -69,19 +57,15 @@ impl Variant {
     }
 }
 
-/// Two pictures: the lead that pauses the player.
 const FAR_US: u64 = 66_667;
-/// One picture: the lead at which it goes on.
 const NEAR_US: u64 = 33_333;
 
-/// Pauses the player while the frame it gave last leads the clock.
 #[derive(Default)]
 pub struct Hold {
     is_paused: bool,
 }
 
 impl Hold {
-    /// Whether to pause (true) or resume (false) the player whose last frame is for `video_us`, `None` to leave it.
     pub fn frame(&mut self, video_us: u64, clock_us: u64) -> Option<bool> {
         let lead = video_us.saturating_sub(clock_us);
         let pauses = lead > if self.is_paused { NEAR_US } else { FAR_US };

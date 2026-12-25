@@ -1,48 +1,6 @@
-//! Marie on the Vita: the engine runs the 18+ script from first boot, as the desktop's headless `marie` does,
-//! and draws each frame with GXM. Key waits wait for the reader (play mode) unless `inputs.txt` scripts the run, which
-//! advances every key wait on the next frame as `marie` does, or `play.txt` is present too. Frame N runs at the display's
-//! vblank 2 N ([`screen_clock`]): an early frame waits, and frames the screen has passed are stepped without drawing.
-//!
-//! A player's run reads `ux0:data/marie/dies-irae/`, runs until the player leaves it, and reads and writes nothing else but
-//! saves.
-//! A benchmark run is one whose `ux0:data/marie-bench/` holds a file `bench`: it reads that folder instead, with the
-//! control files below, ends after 3,000 frames unless `frames.txt` says otherwise, and writes its logs to `out/`.
-//!
-//! The folder is the converter's output, copied whole: `game.dat`, `packs.dat` and `manifest.sha256`.
-//! Before the engine starts, it is checked: each archive's size and last bytes against the manifest's. A missing file
-//! shows the system's message box, naming it and saying to rerun the converter; one that is short, or whose end the
-//! copy never wrote, says the converted files are incomplete, its name //! going to the error log. The run ends when the player closes the box.
-//!
-//! Errors a player would report (a panic, the error that ended the run, a save or the system file not read or written, no sound, no pad) go to
-//! `ux0:data/marie/dies-irae/log.txt`, one line each with the app's version; a clean run writes nothing there. Past 64 KiB the
-//! file keeps its first 16 KiB and its newest lines ([`error_log`]). A fatal error after boot shows a message box pointing at that file; a panic only
-//! writes its line.
-//!
-//! It reads `game.dat` (exec.dat, the SVGs, DZIs, PNG pictures, the masks and the sound) and `packs.dat`, the picture
-//! packs and movies the converter made. It writes into `out/`: the trace (`trace.jsonl`), the frame each
-//! picture change ends on (`change-N.ppm`, with `compare.txt`), the frame times (`frames.csv`) and `done.txt` last. `frames.txt`, when
-//! present, holds the frame limit. Sound plays from `game.dat`; `frames.csv` counts the mixer's underrun frames so far, and `underruns.csv` gives each
-//! frame and channel that starved; `movies.csv` gives, per frame and playing movie, the packet count its clock asks for,
-//! the frames taken, the taken frame's timestamp, the timestamp of the sound last handed to its port, the takes and the
-//! microseconds a second take waited for the GPU. `grains.txt`, when present, has the mixer write every grain it outputs, with the
-//! engine frame it was mixed in, to `out/grains.bin` (`sound`), to compare with the desktop's `audio.wav`.
-//! `global.dat`, when present, is a PC global save: its records fill the script's global variables before `main`, as
-//! on the PC, so with `g_pro` set the title waits for a press instead of playing the prologue. The pad and the front panel answer the title, key waits and choices;
-//! `inputs.txt`, when present, adds scripted input as `marie --inputs` reads it, so runs stay unattended, plus the R
-//! button's hold: `<frame> r down` presses and holds it as the pad's does, `<frame> r up` lets it go. Its frames and
-//! `frames.txt`'s are the run's, which a load does not set back. `shots.txt`,
-//! when present, lists frames to write as `shot-<frame>.ppm`, as `marie --shots` does, or holds `waits`: each key wait's
-//! or choice's first frame, the Nth as `wait-<N>.ppm`. `skips.txt`, when present, holds N:
-//! every Nth frame goes undrawn, as when the clock has passed it, unless a capture, a shot or `compare.txt` needs it.
-//! `budget.txt`, when present, holds the picture budget in bytes in place of `PICTURE_BUDGET`.
-//! `vita-films.txt`, when present, gives films' decoder the memory it takes on the Vita, for runs in `Vita3K`.
-//! `dump-copies.txt`, when present, writes the first baked copy of each filter and its picture as `copy-<picture>.bin`.
-//! `load.dat`, when present, is a save (`marie --save-at` writes one) the run starts from instead of first boot.
-//! `label.txt`, when present, holds the label the first boot's scenario plays instead, as `marie --label`.
-//! `stop.txt`, put there during the run, ends it within 100 frames as the frame limit does.
-//! `save.txt`, when present, holds a frame: the run writes `out/save.dat` at the first key wait or open choice at or
-//! after it. `compare.txt`, when present, turns on the benchmark's change frames: each picture change reads the frame
-//! back and writes `change-N.ppm`; a normal run skips both.
+//! Marie on the Vita. A player's run reads `ux0:data/marie/dies-irae/` and writes only saves and `log.txt` there. When
+//! `ux0:data/marie-bench/bench` exists, the run is a benchmark: it reads that folder instead, with its control files,
+//! and writes its logs to `out/`.
 
 #[cfg(any(target_os = "vita", test))]
 mod error_log;
@@ -111,82 +69,64 @@ mod vita {
     use crate::screen_clock::{Pace, ScreenClock};
     use crate::spool::{Spool, Spooled};
 
-    /// The player's folder for this game: the converter's output.
     const PLAYER_DIR: &str = "ux0:data/marie/dies-irae";
-    /// The benchmark's folder, used in place of [`PLAYER_DIR`] when it holds [`BENCH_MARKER`].
     const BENCH_DIR: &str = "ux0:data/marie-bench";
     const BENCH_MARKER: &str = "ux0:data/marie-bench/bench";
     const OUT: &str = "ux0:data/marie-bench/out";
     const SAVES: &str = "ux0:data/marie/dies-irae/saves";
     const DEFAULT_FRAMES: u64 = 3000;
     static BENCH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    /// The errors a player can send: one line each, written only when something went wrong.
     const ERROR_LOG: &str = "ux0:data/marie/dies-irae/log.txt";
     const VERSION: &str = env!("CARGO_PKG_VERSION");
     const FATAL: &str =
         "The game stopped on an error.\nIts details are in ux0:data/marie/dies-irae/log.txt.";
     const LEVEL: usize = 0;
-    /// Architecture §3.1: the frame thread on core 0 above every worker, the I/O thread on core 1.
     const CORE_0: i32 = 0x10000;
     const CORE_1: i32 = 0x20000;
     const CORE_2: i32 = 0x40000;
     const FRAME_PRIORITY: i32 = 96;
     const IO_PRIORITY: i32 = 140;
     const WORKER_PRIORITY: i32 = 160;
-    /// The saves, `log.txt` and `stop.txt`: below the sound and the loads, which a late frame would show.
+    /// Below the sound and the loads, which a late frame would show.
     const FILES_PRIORITY: i32 = 170;
     const SPOOL_PRIORITY: i32 = 180;
-    /// Below every other thread, the mixer and the BC decode worker included: an exact copy only ever waits.
+    /// Below every other thread: an exact copy only ever waits.
     const EXACT_PRIORITY: i32 = 190;
-    /// The cores an exact copy is decoded on, a thread each: one alone takes a background 715 ms (exact-7), past a load's
-    /// black.
+    /// One core alone takes longer over a background than a load's black lasts.
     const EXACT_CORES: [i32; 3] = [CORE_2, CORE_1, CORE_0];
-    /// The DZI grid's cell pitch in texels.
     const DZI_PITCH: u32 = 256;
     const CHUNK: u32 = 256 * 1024;
-    /// The chunks the I/O thread reads ahead of the decode worker, which may be waiting for texture memory.
     const CHUNKS_AHEAD: usize = 2;
-    /// Hardware showed a movie's first frame 486-613 ms after the open (art-bench session 3).
+    /// Hardware shows a movie's first frame about 0.5 s after the open.
     const FIRST_FRAME_US: u64 = 2_000_000;
-    /// Bytes of a movie read first for its box headers. A faststart MP4 puts `moov` first; a longer one is read on to
-    /// its end (`mv_11`'s `moov` ends at 2,311, `mv_01e`'s at 278,420).
     const MOVIE_HEAD: usize = 64 * 1024;
-    /// The first read of a short movie's frames file: its header, up to 508 frames' times.
     const FRAMES_HEAD: usize = 4096;
 
     #[global_allocator]
     static ALLOC: platform_vita::LoggingAlloc = platform_vita::LoggingAlloc;
 
-    /// The linear sound gain a movie opens at, as Config's movie and master sliders set it ([`audio::Volumes::movie_gain`]),
-    /// as `f32` bits. The frame thread writes it, the I/O thread reads it as it opens a movie.
     static MOVIE_GAIN: AtomicU32 = AtomicU32::new(audio::Volumes::PC.movie_gain().to_bits());
 
-    /// Whether this is a benchmark run: [`BENCH_MARKER`] is there. A player's run reads no control file, writes no
-    /// log to `out/` and has no frame limit.
     fn bench() -> bool {
         *BENCH.get_or_init(|| fs::exists(BENCH_MARKER).unwrap_or(false))
     }
 
-    /// The folder holding the converter's output: `game.dat` and `data/`.
     fn dir() -> &'static str {
         if bench() { BENCH_DIR } else { PLAYER_DIR }
     }
 
-    /// The path of the benchmark control file `name`; a player's run has none.
     fn control(name: &str) -> Option<String> {
         bench().then(|| format!("{BENCH_DIR}/{name}"))
     }
 
-    /// The lines [`report`] wrote in the last minute.
     static REPORTED: Mutex<Option<Repeats>> = Mutex::new(None);
 
     enum ToLog {
         Line(String),
-        /// Answered once every line before it is on the card.
         Finish(mpsc::Sender<()>),
     }
 
-    /// The thread that writes [`ERROR_LOG`]: a line takes the card tens of ms, and most come from the frame thread.
+    /// The thread that writes [`ERROR_LOG`]: a line takes the card tens of ms.
     static LOG_THREAD: std::sync::OnceLock<mpsc::Sender<ToLog>> = std::sync::OnceLock::new();
 
     fn start_log_thread() {
@@ -203,7 +143,6 @@ mod vita {
         drop(LOG_THREAD.set(sender));
     }
 
-    /// Waits, a second at most, until the lines reported so far are in [`ERROR_LOG`].
     fn finish_log() {
         let (done, finished) = mpsc::channel();
         if let Some(thread) = LOG_THREAD.get()
@@ -226,7 +165,6 @@ mod vita {
         }
     }
 
-    /// Logs `line` and adds it to [`ERROR_LOG`], unless the same line went there in the last minute.
     pub fn report(line: &str) {
         let due = REPORTED
             .lock()
@@ -245,24 +183,22 @@ mod vita {
         }
     }
 
-    /// Reports the reads and writes of saves and the system file that failed since the last call.
     fn report_store_errors(engine: &mut Engine<'_>) {
         for error in engine.run.store_errors.drain(..) {
             report(&error);
         }
     }
 
-    /// What [`report_once`] has written a line about.
     static REPORTED_ONCE: Mutex<std::collections::BTreeSet<String>> =
         Mutex::new(std::collections::BTreeSet::new());
 
-    /// Reports that `key` failed to load, once per key a run: the engine asks again each frame it is drawn.
+    /// Once per key a run: the engine asks again each frame the picture is drawn.
     fn report_load(key: &str, error: &str) {
         report_once(key, &format!("load {key}: {error}"));
     }
 
-    /// [`report_load`], silent on a mask or a character no archive holds: the script misnames a few of each, and the PC, too,
-    /// changes plainly or draws nobody there.
+    /// [`report_load`], silent on a mask or a character no archive holds: the script misnames a few of each, and the
+    /// PC draws nothing for them either.
     fn report_picture(vfs: &Vfs<Archives>, key: &str, error: &str) {
         let lacks = |path: &str| vfs.lookup(path).is_none();
         let absent = key.strip_prefix("mask:").map_or_else(
@@ -274,7 +210,6 @@ mod vita {
         }
     }
 
-    /// Reports `line` unless the run has a line about `about` already.
     fn report_once(about: &str, line: &str) {
         let first = REPORTED_ONCE
             .lock()
@@ -287,7 +222,7 @@ mod vita {
 
     pub fn main() {
         // Draws nothing: the frame thread may hold the renderer mid-frame. Ends the process itself: the abort that
-        // follows a panic is a trap, a system error screen for the player.
+        // follows a panic shows the player a system error screen.
         std::panic::set_hook(Box::new(|info| {
             let line = format!("panic {info}");
             log(&format!("marie: {line}"));
@@ -332,57 +267,41 @@ mod vita {
         exit_process();
     }
 
-    /// A decode the worker finished, waiting for the frame thread to make textures of it.
     enum Decoded {
-        /// A pack inflated into texture memory: its tiles' layouts, the grid, and the picture's place.
         Picture {
             memory: TextureMemory,
             layouts: Vec<(usize, u32, u32, TexelFormat)>,
             grid: Vec<u16>,
             cols: u32,
-            /// The picture's width and height, which its edge tiles are clipped to.
             picture: [u32; 2],
             scale: [f32; 2],
             offset: [f32; 2],
-            /// What the picture's `4:3` line changes of that place.
             standard: Option<scene::Reframe>,
-            /// The DZI and blur an exact copy decodes from, for a picture whose pack is BC.
             source: Option<(String, Option<f32>)>,
         },
-        /// A picture SVG's fill colour over its rect in the SVG's user units, which `scale` and `offset` place.
         Fill {
             colour: [u8; 4],
             rect: [f32; 4],
             scale: [f32; 2],
             offset: [f32; 2],
         },
-        /// A screen's SVG text.
         Text(String),
         Dialog(&'static Parsed),
-        /// A story picture's SVG when it is a story SVG, else `None`.
         Story(Option<Arc<StoryPicture>>),
-        /// A movie, its visible size, its length and its video packet times in microseconds.
         Movie(Movie, (u32, u32), u64, Vec<u64>),
-        /// A movie not opened, as another one is.
         PlayerTaken,
-        /// A movie the player would not open, and why.
         NotOpened(String),
-        /// A picture no texture memory was found for, and why: it is asked for again.
         NoMemory(String),
-        /// A picture the engine handed over, its two levels in texture memory, with level 0's size.
         Upload(TextureMemory, [u32; 2]),
-        /// A short movie's frames file (`format::frames`) read whole into texture memory.
         Frames {
             memory: TextureMemory,
             frames: format::frames::Frames,
         },
-        /// A `size` mask decoded into texture memory and padded by [`scene::pad_mask`], one texel wider and taller.
+        /// Padded by [`scene::pad_mask`], one texel wider and taller.
         Mask {
             memory: TextureMemory,
             size: [u32; 2],
         },
-        /// A whole PNG picture decoded into texture memory, rows as [`gfx::Renderer::upload`] lays them out, and its
-        /// place.
         Rgba {
             memory: TextureMemory,
             width: u32,
@@ -391,7 +310,6 @@ mod vita {
         },
     }
 
-    /// A pack inflated into texture memory, the tile layouts, the level's grid and columns.
     type Inflated = (
         TextureMemory,
         Vec<(usize, u32, u32, TexelFormat)>,
@@ -399,10 +317,8 @@ mod vita {
         u32,
     );
 
-    /// A picture's exact copy decoded into texture memory, and its tiles' layouts, slot for slot its BC pack's.
     type Exact = (TextureMemory, Vec<(usize, u32, u32, TexelFormat)>);
 
-    /// Why a picture got no exact copy: no memory for it now, or an error every try would meet.
     enum NoCopy {
         Memory(String),
         Failed(String),
@@ -420,27 +336,21 @@ mod vita {
         }
     }
 
-    /// When a key first wanted its exact copy, and the frame and cause (the worker or a BC load) that last held it.
     struct ExactWait {
         since: u64,
         held: Option<(u64, &'static str)>,
     }
 
-    /// An exact copy to decode: the picture's key, its DZI and blur.
     struct ExactJob {
         key: String,
         dzi: String,
         blur: Option<f32>,
-        /// The texture bytes the copy takes, as its BC pack's tiles say.
         bytes: usize,
-        /// For each cell of the pack's grid, whether the pack holds a tile there.
         kept: Arc<Vec<bool>>,
     }
 
-    /// An exact copy the exact threads cut together, its source cells from `dzi`'s tile files.
     struct ExactCutting {
         dzi: String,
-        /// The DZI level's tile names, `None` a cell with no file.
         names: Vec<Option<String>>,
         cut: codec::tiles::ExactCut,
         memory: Mutex<TextureMemory>,
@@ -479,8 +389,6 @@ mod vita {
         Ok(())
     }
 
-    /// The exact worker's helper threads, one per core of [`EXACT_CORES`] after the worker's own. They live as long as
-    /// the worker.
     struct ExactHelpers {
         cuttings: Vec<mpsc::Sender<Arc<ExactCutting>>>,
         done: mpsc::Receiver<Result<(), String>>,
@@ -512,7 +420,6 @@ mod vita {
             Self { cuttings, done }
         }
 
-        /// Cuts `cutting` on the calling thread and every helper, and returns once all are done with it.
         fn cut(&self, vfs: &Vfs<Archives>, cutting: &Arc<ExactCutting>) -> Result<(), String> {
             let stopped = "an exact helper has stopped";
             for helper in &self.cuttings {
@@ -525,14 +432,11 @@ mod vita {
         }
     }
 
-    /// Where a BC picture's exact copy comes from, and the BC textures it replaces, slot for slot.
     struct ExactSource {
         dzi: String,
         blur: Option<f32>,
         textures: Vec<TextureId>,
-        /// The texture bytes the exact copy will take.
         bytes: usize,
-        /// For each cell of the pack's grid, whether the pack holds a tile there.
         kept: Arc<Vec<bool>>,
     }
 
@@ -565,19 +469,12 @@ mod vita {
         Picture(String),
         Mask(String),
         Chara(String),
-        /// A screen's SVG text.
         Svg(String),
-        /// A dialog's screen SVG, below `data/`, parsed.
         Dialog(String, Edit),
-        /// A screen's DZI, one unit wide.
         Screen(String),
-        /// A screen's movie: `tools vita-install`'s frames of it, at its own size, with no player.
         ScreenMovie(String),
-        /// A story SVG's image in the unit square.
         Story(String),
-        /// How story picture `src`, its query included, is drawn.
         StorySvg(String),
-        /// The texture of an RGBA picture of a size.
         Upload(Upload, [u32; 2], Vec<u8>),
     }
 
@@ -588,7 +485,6 @@ mod vita {
     }
 
     impl Job {
-        /// The allocation site of this job's decode.
         const fn site(&self) -> &'static CStr {
             match self {
                 Self::Picture(_) => c"decode picture",
@@ -603,7 +499,6 @@ mod vita {
             }
         }
 
-        /// The texture bytes this job is expected to take before its decode knows.
         const fn estimate(&self) -> usize {
             match self {
                 Self::Svg(_) | Self::Dialog(..) | Self::StorySvg(_) | Self::Upload(..) => 0,
@@ -631,30 +526,22 @@ mod vita {
         }
     }
 
-    /// A movie layer's player. Its clock waits paused on the frame it opens on until the layer's clock starts, so the
-    /// player's clock says which frame is decoded by when, and the layer's clock which packet is shown.
     struct Playing {
         key: String,
         movie: Movie,
         started: bool,
         length: u64,
         packets: Vec<u64>,
-        /// The shown packet's count over the loops played so far ([`scene::movie_packet`]).
         shown: u64,
-        /// The player's timestamp of packet 0, the first frame. The player stamps frames with
-        /// their composition time, which `tools vita-install`'s edit list puts 67 ms past the packet times.
+        /// The player's timestamp of packet 0. The player stamps frames with their composition time, which the
+        /// converter's edit list puts 67 ms past the packet times.
         first_ms: u64,
-        /// The packets the picture trailed by when a second take last came back with no new one, 0 for none
-        /// ([`scene::take_movie_frames`]).
         empty_gap: u64,
-        /// The packet the clock last named.
         due: u64,
         sync: FilmSync,
     }
 
     impl Playing {
-        /// Holds the player to the film's `clock` ([`FilmSync`]). Returns whether to pause it once the frame's pictures are
-        /// taken.
         fn keep_time(&mut self, clock: u64, once: bool, silent: bool) -> Result<bool, String> {
             let player_us = self.movie.time_ms().saturating_sub(self.first_ms) * 1000;
             let lead = film_sync::lead(player_us, clock, self.length, once);
@@ -675,25 +562,21 @@ mod vita {
         }
     }
 
-    /// A movie waiting for the frame it opens on ([`film_sync::opens_on`]).
     struct Opening {
         movie: Movie,
         size: (u32, u32),
         length: u64,
         packets: Vec<u64>,
-        /// The player's timestamp of the first frame, once it came.
         first_ms: Option<u64>,
-        /// The frame it opens on and its packet, while the player plays on for a frame ([`film_sync::just_reached`]).
         reached: Option<(VideoFrame, u64)>,
         opened_us: u64,
-        /// Process time of the last poll, and the time awake since the open: each poll adds at most a frame, so a
-        /// sleep or a stalled frame thread does not use up [`FIRST_FRAME_US`] while the decoder cannot run either.
+        /// The time awake since the open. Each poll adds at most a frame, so a sleep does not use up
+        /// [`FIRST_FRAME_US`].
         polled_us: u64,
         awake_us: u64,
     }
 
     impl Opening {
-        /// The frame to wait paused on, the first frame's timestamp and the packet it shows, once the player is there.
         fn opens(&mut self) -> Option<(VideoFrame, u64, u64)> {
             if let Some((video, shown)) = self.reached.take() {
                 return Some((video, self.first_ms?, shown));
@@ -711,66 +594,46 @@ mod vita {
         }
     }
 
-    /// The frame thread's side of loading: it queues jobs, and uploads what the worker finished (architecture
-    /// §3.1-3.2). It never reads a file or decodes.
     struct Loader {
         renderer: Renderer,
         vfs: Arc<Vfs<Archives>>,
         slots: HashMap<String, Slot>,
         jobs: mpsc::Sender<Job>,
         done: mpsc::Receiver<(String, Result<Decoded, String>)>,
-        /// Decodes received by [`Loader::receive_movies`], uploaded by the next [`Loader::poll`].
         finished: Vec<(String, Result<Decoded, String>)>,
-        /// Microseconds the frame thread spent making textures in the current frame.
         load_us: u64,
         residency: Residency,
-        /// Set while the engine's lookahead asks for pictures.
         ahead: bool,
-        /// The run's frame, one more after each. [`Engine::frame`] goes back when an older save loads, and by it what was
-        /// drawn before the load would neither be evicted nor freed until the story came that far again.
+        /// The run's frame, one more after each. [`Engine::frame`] goes back when an older save loads, which would
+        /// stop evictions and frees until the story came that far again.
         frame: u64,
         /// The last frame drawn: the GPU finished every frame before it.
         drawn: Option<u64>,
-        /// The resident movie by the texture it draws into; `SceAvPlayer` plays one at a time.
         movies: HashMap<TextureId, Playing>,
         one_player: OnePlayer,
-        /// The keys of the resident movies that started or were closed: once the engine leaves one, it goes with its
-        /// player and the player's memory, and the script's next show of it opens it anew.
+        /// The keys of the resident movies that started or were closed: once the engine leaves one, its player's
+        /// memory is freed.
         played_movies: Vec<String>,
-        /// The resident short movies by the texture that shows their frames in turn ([`Loader::make`]).
         frames: HashMap<TextureId, format::frames::Frames>,
-        /// Movies waiting for their first frame, by key, with the time they opened: the frame thread polls them so
-        /// the decode worker never waits on one.
+        /// The frame thread polls these for their first frame, so the decode worker never waits on one.
         opening: HashMap<String, Opening>,
-        /// The engine's own uploads by key, `None` while the worker makes one.
         uploads: HashMap<String, Option<Result<TextureId, String>>>,
-        /// The number of the last upload.
         uploaded: u32,
-        /// The engine's own uploads it freed, each with the frame it freed it in: the GPU may draw it until that frame
-        /// ends.
         freed: Vec<(u64, TextureId)>,
         exact_jobs: mpsc::Sender<ExactJob>,
         exact_done: mpsc::Receiver<(String, Result<Exact, NoCopy>)>,
-        /// The keys sent to the exact worker and not back yet, the one it decodes first. A cancel drops the result.
         exact_busy: Vec<String>,
-        /// The BC pictures that can have an exact copy, by key.
         exact_sources: HashMap<String, ExactSource>,
-        /// The exact textures each key holds, swapped with its BC textures: the BC ids draw the exact texels.
         exact_shown: HashMap<String, Vec<TextureId>>,
-        /// The pictures' BC textures whose texels changed since the last frame, so their filtered copies are baked again.
         exact_changed: Vec<TextureId>,
-        /// What the exact copies under a load's black still have to bake before they go in.
         swap_bakes: crate::swap_bakes::SwapBakes,
-        /// The frame each waiting key first wanted its exact copy, and the frame a BC load or the busy worker last
-        /// kept it waiting: the log names which held a copy back.
         exact_waits: HashMap<String, ExactWait>,
         parts: Parts,
     }
 
     impl Loader {
-        /// Holds each movie the worker opened for its first frame, every frame: `SceAvPlayer` plays from its open, so
-        /// a movie the lookahead opened must reach [`Loader::open_movies`] before its layer shows. Other results wait
-        /// in `finished` for [`Loader::poll`], which uploads them within the engine's step.
+        /// Runs every frame: `SceAvPlayer` plays from its open, so a movie the lookahead opened must reach
+        /// [`Loader::open_movies`] before its layer shows.
         fn receive_movies(&mut self) {
             while let Ok((key, decoded)) = self.done.try_recv() {
                 if key.starts_with(UPLOAD) {
@@ -788,7 +651,7 @@ mod vita {
                     continue;
                 }
                 if let Ok(Decoded::NoMemory(error)) = &decoded {
-                    // Forgotten, so the engine's next ask loads it anew: until then the old screen stays.
+                    // Forgotten, so the engine's next ask loads it anew.
                     report_load(&key, error);
                     self.slots.remove(&key);
                     self.residency.failed(&key);
@@ -816,7 +679,6 @@ mod vita {
             }
         }
 
-        /// Makes the texture of an upload the worker finished; one freed since goes with its memory.
         fn receive_upload(&mut self, key: &str, decoded: Result<Decoded, String>) {
             let Some(upload) = self.uploads.get_mut(key) else {
                 return;
@@ -828,7 +690,7 @@ mod vita {
                         .upload_in(memory, &[layout])
                         .map(|textures| textures[0])
                         .and_then(|texture| {
-                            // Level 1 follows level 0 in the memory, as a pack tile's does.
+                            // Level 1 follows level 0 in the memory.
                             self.renderer.sample_levels(texture, 2).map(|()| texture)
                         })
                         .map_err(|error| error.to_string())
@@ -838,7 +700,6 @@ mod vita {
             });
         }
 
-        /// Closes the open movie, its last frame still drawn while the engine shows it, and forgets one opened ahead.
         fn close_movies(&mut self) {
             for playing in self.movies.values_mut() {
                 playing.movie.close();
@@ -852,7 +713,6 @@ mod vita {
             }
         }
 
-        /// Uploads every finished decode.
         fn receive(&mut self) {
             let started = process_time_us();
             self.receive_movies();
@@ -870,8 +730,6 @@ mod vita {
             self.load_us += process_time_us() - started;
         }
 
-        /// Returns `job`'s slot after [`Loader::receive`], queueing it first if it is new. None when a lookahead asks
-        /// for a new picture past the budget, or while the player is not free for a movie.
         fn poll(&mut self, job: Job) -> Option<&Slot> {
             self.receive();
             let key = job.key();
@@ -913,7 +771,6 @@ mod vita {
             self.slots.get(&key)
         }
 
-        /// The slots held, those holding text, the text's bytes, and the slots still loading.
         fn slot_stats(&self) -> (usize, usize, usize, usize) {
             let mut stats = (self.slots.len(), 0, 0, 0);
             for slot in self.slots.values() {
@@ -933,8 +790,6 @@ mod vita {
             stats
         }
 
-        /// Ends the frame: pictures past the budget that the engine no longer draws are evicted, and the evicted textures
-        /// the GPU no longer reads are freed ([`Loader::free_fenced`]).
         fn end_frame(
             &mut self,
             referenced: impl IntoIterator<Item = TextureId>,
@@ -968,7 +823,6 @@ mod vita {
             }
         }
 
-        /// Draws the frame last ended, counting each filtered picture's copy with the picture ([`Residency::copy`]).
         fn submit(&mut self, list: &gfx::DrawList) -> Result<(), String> {
             for quad in list.passes.iter().flat_map(|pass| &pass.quads) {
                 let (gfx::Program::Filtered { filter, .. }, gfx::Source::Texture(picture)) =
@@ -991,9 +845,6 @@ mod vita {
             Ok(())
         }
 
-        /// Bakes `texture`'s copy through `filter` ahead of the frame that draws it, when the copy fits beside the
-        /// pinned pictures ([`Residency::admit_copy`]). A copy not baked ahead is baked by the draw that names it.
-        /// Returns the copy's bytes, 0 when it is left to the draw.
         fn bake_ahead(&mut self, texture: TextureId, filter: gfx::Filter) -> Result<usize, String> {
             let Some(bytes) = self
                 .renderer
@@ -1008,10 +859,8 @@ mod vita {
             Ok(if baked { bytes } else { 0 })
         }
 
-        /// Frees the evicted textures the GPU no longer reads, on every frame, drawn or not: a run of undrawn frames
-        /// would otherwise hold their memory while the residency counts it free. The renderer's `submit` waits for the
-        /// GPU before it draws, so every frame before the last drawn one is done.
-        /// Their blocks stay with the texture account, so a frame may free any number of them.
+        /// Runs on every frame, drawn or not: a run of undrawn frames would otherwise hold memory the residency counts
+        /// as free.
         fn free_fenced(&mut self) -> Result<(), String> {
             let Some(completed) = self.drawn.and_then(|drawn| drawn.checked_sub(1)) else {
                 return Ok(());
@@ -1036,13 +885,8 @@ mod vita {
             Ok(())
         }
 
-        /// Shows the packet each movie's clock in `clocks` names ([`scene::movie_packet`] over the file's presentation
-        /// times): the next decoded frame is taken while the shown count is behind ([`scene::take_movie_frames`]). The
-        /// decoder hands a frame back on each take, and the GPU may still read the shown one, so a second take in a
-        /// frame, which hands that one back, waits for the GPU first. A movie loops unless it plays
-        /// once, set as its clock starts: the engine marks a full-screen movie after the loader opened it.
-        /// Plays each movie layer to its clock and logs, per frame and movie, the frame taken against the player's sound
-        /// in `movies`.
+        /// The decoder hands a frame back on each take, and the GPU may still read the shown one, so a second take in
+        /// a frame waits for the GPU first.
         fn play_movies(
             &mut self,
             scene: &scene::Scene,
@@ -1120,7 +964,7 @@ mod vita {
                             .point_movie(Some(texture), &video)
                             .map_err(|error| error.to_string())?;
                         video_ms = Some(video.timestamp_ms);
-                        // A player may hand the shown frame back again (the emulator does until its own clock moves on).
+                        // A player may hand the shown frame back again.
                         Ok(Some(video.timestamp_ms.saturating_sub(first_ms) * 1000))
                     },
                 )?;
@@ -1147,7 +991,6 @@ mod vita {
             Ok(())
         }
 
-        /// The device came back: a film's clock is compared with the story's, and one still opening goes on.
         fn resumed(&mut self) {
             for playing in self.movies.values_mut() {
                 playing.sync.resumed();
@@ -1161,8 +1004,6 @@ mod vita {
             }
         }
 
-        /// Pauses each opening movie on the frame it opens on and makes its layer; one with no such frame within
-        /// [`FIRST_FRAME_US`] of awake, stepped time fails.
         fn open_movies(&mut self) {
             let keys: Vec<String> = self.opening.keys().cloned().collect();
             for key in keys {
@@ -1217,8 +1058,6 @@ mod vita {
             }
         }
 
-        /// Forgets a movie the player gave no frame of, so the engine's next ask opens it anew and the old screen stays until
-        /// then; after a few such opens it fails ([`OnePlayer::gave_none`]).
         fn no_first_frame(&mut self, key: String, why: &str) {
             self.residency.failed(&key);
             if self.one_player.gave_none(&key) {
@@ -1253,7 +1092,6 @@ mod vita {
             self.residency
                 .insert(key, bytes, slot.textures(), self.frame);
             if let Some(((dzi, blur), exact_bytes, kept)) = source {
-                // A pack's slots are its non-empty cells in order, so the layer's tiles are its textures slot for slot.
                 let textures = slot.textures();
                 let source = ExactSource {
                     dzi,
@@ -1268,9 +1106,6 @@ mod vita {
             Ok(slot)
         }
 
-        /// Runs the exact copies after the frame's residency settled: drops the cancelled and evicted ones, puts in the
-        /// decoded ones whose pictures are out of view, and starts the next ones. `skipping` cancels them all
-        /// ([`Residency::set_skipping`]). `drawn`: `list` goes to the screen. `covered`: a load's black hides the scene.
         fn exact(
             &mut self,
             list: &gfx::DrawList,
@@ -1278,9 +1113,8 @@ mod vita {
             drawn: bool,
             covered: bool,
         ) -> Result<(), String> {
-            // A lookahead's decodes otherwise wait in `finished` for the change that polls them, so a still page
-            // holds them as loading and no exact copy of them can start before the change (exact-4: 7 loads at
-            // 1100 to 1343 of scene 12). Off, the uploads stay where they were.
+            // A lookahead's decodes otherwise wait in `finished` for the change that polls them, and no exact copy of
+            // them can start on a still page.
             if self.residency.exact() {
                 self.receive();
             }
@@ -1325,8 +1159,7 @@ mod vita {
             self.start_exact(covered)
         }
 
-        /// Sends the exact worker the next copies the residency wants, only while no BC load waits, so an exact copy
-        /// never holds a picture back.
+        /// Sends only while no BC load waits, so an exact copy never holds a picture back.
         fn start_exact(&mut self, covered: bool) -> Result<(), String> {
             let wanted: Vec<String> = self
                 .residency
@@ -1348,7 +1181,6 @@ mod vita {
                 .slots
                 .values()
                 .any(|slot| matches!(slot, Slot::Loading));
-            // Under a load's black a second copy waits at the worker, which else idles until the next frame sends it.
             let most_sent = if covered { 2 } else { 1 };
             let held = if self.exact_busy.len() >= most_sent {
                 Some("worker")
@@ -1370,8 +1202,8 @@ mod vita {
                 if self.exact_busy.contains(&key) {
                     continue;
                 }
-                // The kernel's bytes, as the budget counts them: a copy reserved without its block's rounding is made, finds
-                // no room, and is made again.
+                // The kernel's bytes: a copy reserved without its block's rounding is made, finds no room, and is made
+                // again.
                 let bytes = platform_vita::texture_block_bytes(self.exact_sources[&key].bytes);
                 let evicted = self.residency.make_exact_room(&key, bytes);
                 if !evicted.is_empty() {
@@ -1409,7 +1241,6 @@ mod vita {
             Ok(())
         }
 
-        /// Makes textures of `key`'s exact copy for the residency to hold, or frees them when the key no longer waits for them.
         fn exact_arrived(
             &mut self,
             key: &str,
@@ -1423,7 +1254,6 @@ mod vita {
             let textures = match made {
                 Ok(made) => made,
                 Err(NoCopy::Memory(error)) => {
-                    // The key keeps its source: the residency makes room and lets it start again.
                     log(&format!(
                         "marie: exact refused {key} at frame {}: {error}",
                         self.frame
@@ -1468,19 +1298,15 @@ mod vita {
             Ok(())
         }
 
-        /// Bakes the next filtered copy an exact copy waits for under a load's black: its bytes, or none when none waits.
         fn bake_swap(&mut self) -> Result<Option<usize>, String> {
             let Some((texture, filter)) = self.swap_bakes.next_bake() else {
                 return Ok(None);
             };
-            // A failed bake ahead leaves the copy to the draw.
             drop(self.renderer.bake_ahead(texture, filter));
             let bytes = self.renderer.copy_bytes(texture);
             Ok(Some(bytes.map_err(|error| error.to_string())?.unwrap_or(0)))
         }
 
-        /// Swaps `key`'s BC textures with `exact`, slot for slot; a second swap undoes the first. Returns whether the player
-        /// saw it.
         fn swap(&mut self, key: &str, exact: &[TextureId]) -> Result<bool, String> {
             let Some(source) = self.exact_sources.get(key) else {
                 return Ok(false);
@@ -1494,7 +1320,6 @@ mod vita {
             Ok(self.residency.swapped(key))
         }
 
-        /// A movie layer over `first`, playing from the layer's clock.
         fn make_movie(
             &mut self,
             key: &str,
@@ -1529,8 +1354,7 @@ mod vita {
                     sync: FilmSync::default(),
                 },
             );
-            // The tile spans the padded frame, placed by the movie's own size so its padding rows fall below it; the
-            // decoder's frames are in the film pool, outside the picture budget.
+            // The tile spans the padded frame, placed by the movie's own size so its padding rows fall below it.
             let tile = Tile {
                 texture,
                 x: 0,
@@ -1560,8 +1384,6 @@ mod vita {
             ))
         }
 
-        /// Makes short movie `frames`, read whole into `memory`, one texture that [`Loader::play_movies`] points at the
-        /// frame its clock names.
         fn make_frames(
             &mut self,
             mut memory: TextureMemory,
@@ -1596,7 +1418,6 @@ mod vita {
             Ok((bytes, layer_slot(content, scale, offset)))
         }
 
-        /// A picture's tiles as a layer, each texture sampled at its pack's levels.
         fn make_picture(&mut self, decoded: Decoded) -> Result<(usize, Slot), String> {
             let Decoded::Picture {
                 mut memory,
@@ -1647,7 +1468,6 @@ mod vita {
             Ok((bytes, Slot::Layer(layer)))
         }
 
-        /// The textures of `decoded` as a slot, with the bytes of texture memory they take.
         fn make(&mut self, decoded: Decoded) -> Result<(usize, Slot), String> {
             match decoded {
                 Decoded::Text(text) => Ok((0, Slot::Text(text))),
@@ -1799,8 +1619,8 @@ mod vita {
 
         fn story_svg(&mut self, src: &str) -> Result<Option<Found>, String> {
             let (name, _) = format::screen::split_query(src);
-            // Every `<cg>` and `<layer>` asks: a picture that is no SVG takes the flat path at once, so its own load
-            // is requested on this call and not one decode round trip later.
+            // A picture that is no SVG takes the flat path at once, so its own load is requested on this call and not
+            // one decode round trip later.
             let svg = picture::find(name, |path| self.vfs.lookup(path).is_some())
                 .is_some_and(|(_, kind)| kind == Kind::Svg);
             if !svg {
@@ -1865,25 +1685,21 @@ mod vita {
         }
     }
 
-    /// The decode worker's state: the archives, and the queue it requests packs on.
     struct Worker {
         vfs: Arc<Vfs<Archives>>,
         queue: Arc<Queue>,
         chunks: mpsc::Receiver<Chunk>,
-        /// The tag of the last pack request; each request takes a new one, so a failed request's late chunks are told
-        /// apart from the next request's.
+        /// Each request takes a new tag, so a failed request's late chunks are told apart from the next request's.
         tag: Cell<u32>,
-        /// Set when a decode found no texture memory, until its result is sent.
         refused: Cell<bool>,
     }
 
     impl Worker {
-        /// Texture memory for a decode, room made by evictions first when there is none.
         fn memory(&self, bytes: usize) -> Result<TextureMemory, platform_vita::Error> {
             TextureMemory::new(bytes).inspect_err(|_| self.refused.set(true))
         }
 
-        /// Decodes `job`, once more after a failure: a standby in the middle of a read kills the file it is on.
+        /// Tries once more after a failure: a standby in the middle of a read kills the file it is on.
         fn run(&self, job: &Job) -> Result<Decoded, String> {
             let without_memory = |error| {
                 if self.refused.take() {
@@ -1928,7 +1744,6 @@ mod vita {
             }
         }
 
-        /// The levels of an RGBA picture uploaded whole ([`codec::tiles::whole`]), one after the other.
         fn whole(&self, [width, height]: [u32; 2], rgba: &[u8]) -> Result<Decoded, String> {
             let levels = codec::tiles::whole(width, height, rgba)?;
             let mut memory = self
@@ -1949,7 +1764,6 @@ mod vita {
             Ok(Decoded::Upload(memory, [level.width, level.height]))
         }
 
-        /// The mask PNG at `path`, decoded straight into texture memory and padded as the PC pads it.
         fn mask(&self, path: &str) -> Result<Decoded, String> {
             let file = read(&self.vfs, path)?;
             let png = codec::Png::read(&file).map_err(|error| format!("{path}: {error}"))?;
@@ -1964,8 +1778,6 @@ mod vita {
             Ok(Decoded::Mask { memory, size })
         }
 
-        /// The PNG at `path`, placed as a page when `page`, else over the unit square, decoded straight into
-        /// texture memory: no heap copy of its pixels.
         fn png(&self, path: &str, page: bool) -> Result<Decoded, String> {
             let file = read(&self.vfs, path)?;
             let png = codec::Png::read(&file).map_err(|error| format!("{path}: {error}"))?;
@@ -1991,8 +1803,6 @@ mod vita {
             })
         }
 
-        /// Picture `name`; a `scene::filter::blurred` name loads its DZI's blurred pack, which `tools vita-install`
-        /// writes per pair the script asks for.
         fn picture(&self, name: &str) -> Result<Decoded, String> {
             let (sharp, blur) = scene::filter::unblurred(name);
             let (path, kind) = picture::find(sharp, |path| self.vfs.lookup(path).is_some())
@@ -2031,7 +1841,6 @@ mod vita {
             }
         }
 
-        /// How story picture `src`, its query included, is drawn: parsed when it is a story SVG.
         fn story_svg(&self, src: &str) -> Result<Decoded, String> {
             let (name, _) = format::screen::split_query(src);
             let Some((path, Kind::Svg)) =
@@ -2056,8 +1865,6 @@ mod vita {
             Ok(Decoded::Story(Some(Arc::new(picture))))
         }
 
-        /// A picture SVG placed on the display's page, or with `unit` its canvas in the unit square.
-        /// A picture SVG from its image's pack, blurred by `blur` when given.
         fn svg(&self, path: &str, blur: Option<f32>, unit: bool) -> Result<Decoded, String> {
             let bytes = read(&self.vfs, path)?;
             let framing = if unit {
@@ -2110,8 +1917,6 @@ mod vita {
             Ok(with_source(decoded, &image, blur))
         }
 
-        /// A story SVG's image `path` in the unit square: its stem through `.svg`, `.png` then `.dzi`, as the
-        /// desktop's `decode_unit` finds it.
         fn unit(&self, path: &str) -> Result<Decoded, String> {
             let stem = path.rsplit_once('.').map_or(path, |(stem, _)| stem);
             let found = ["svg", "png", "dzi"]
@@ -2131,12 +1936,10 @@ mod vita {
             }
         }
 
-        /// The level [`LEVEL`] pack of the DZI at `path`, inflated, and the picture's width and height.
         fn dzi(&self, path: &str) -> Result<(Inflated, u32, u32), String> {
             self.dzi_level(path, &LEVEL.to_string())
         }
 
-        /// [`Loader::dzi`] from the pack named `pack` in the DZI's folder of `packs.dat`.
         fn dzi_level(&self, path: &str, pack: &str) -> Result<(Inflated, u32, u32), String> {
             let bytes = read(&self.vfs, path)?;
             let dzi = Dzi::parse(&bytes).map_err(|error| format!("{path}: {error}"))?;
@@ -2148,8 +1951,6 @@ mod vita {
             Ok((self.inflate(&pack_path)?, dzi.width, dzi.height))
         }
 
-        /// Requests the pack at `path` from the I/O thread and LZ4-inflates each chunk into texture memory as it
-        /// arrives. Each tile is laid out at its stored (power-of-two) size, padding included.
         fn inflate(&self, path: &str) -> Result<Inflated, String> {
             let entry = found(&self.vfs, path)?;
             let tag = self.tag.get().wrapping_add(1);
@@ -2221,8 +2022,6 @@ mod vita {
         }
     }
 
-    /// Opens the H.264 MP4 `tools vita-install` made of movie `path`, playing once. The frame thread waits for its first
-    /// frame (`Loader::open_movies`), so this worker never blocks on the decoder.
     fn movie(worker: &Worker, path: &str) -> Result<Decoded, String> {
         let stem = path.trim_end_matches(".webm");
         let frames = format!("{stem}.frames");
@@ -2263,7 +2062,6 @@ mod vita {
         )
     }
 
-    /// Reads short movie `path`'s frames file in one pass: the header, then every frame straight into texture memory.
     fn short_movie(worker: &Worker, path: &str) -> Result<Decoded, String> {
         let entry = found(&worker.vfs, path)?;
         let len = usize::try_from(entry.size).map_err(|error| error.to_string())?;
@@ -2286,7 +2084,6 @@ mod vita {
         Ok(Decoded::Frames { memory, frames })
     }
 
-    /// A picture's slot: `content` whole and unfiltered, placed by `scale` and `offset`.
     const fn layer_slot(content: Content, scale: [f32; 2], offset: [f32; 2]) -> Slot {
         Slot::Layer(whole_layer(content, scale, offset))
     }
@@ -2322,7 +2119,6 @@ mod vita {
         }
     }
 
-    /// `decoded` with the DZI and blur its exact copy decodes from.
     fn with_source(mut decoded: Decoded, dzi: &str, blur: Option<f32>) -> Decoded {
         if let Decoded::Picture { source, .. } = &mut decoded {
             *source = Some((dzi.to_owned(), blur));
@@ -2330,8 +2126,6 @@ mod vita {
         decoded
     }
 
-    /// The DZI at `dzi`'s full-size tiles from `game.dat`, joined, blurred when `blur` asks, and cut as its BC pack is
-    /// cut, into texture memory: slot for slot the texels the installer would write for an exact pack.
     fn exact_picture(
         vfs: &Vfs<Archives>,
         helpers: &ExactHelpers,
@@ -2419,7 +2213,6 @@ mod vita {
         free_memory().map_or(0, |free| free.heap_used)
     }
 
-    /// The tile file at `stem`, WebP or PNG, decoded into `rgba`. Returns its width and height.
     fn decode_tile(
         vfs: &Vfs<Archives>,
         stem: &str,
@@ -2438,7 +2231,6 @@ mod vita {
             .map_err(|error| format!("{path}: {error}"))
     }
 
-    /// Copies the `size` RGBA `tile` into `picture` at `at`, clipped to the picture.
     fn blit(picture: &mut codec::tiles::Level, at: [u32; 2], tile: &[u8], size: [u32; 2]) {
         let columns = size[0].min(picture.width.saturating_sub(at[0])) as usize * 4;
         for row in 0..size[1].min(picture.height.saturating_sub(at[1])) {
@@ -2448,7 +2240,6 @@ mod vita {
         }
     }
 
-    /// The texture bytes an exact copy of the BC tiles `layouts` takes: both levels of each at its RGBA8 stored size.
     fn exact_bytes(layouts: &[(usize, u32, u32, TexelFormat)]) -> usize {
         layouts
             .iter()
@@ -2493,11 +2284,9 @@ mod vita {
             .unwrap_or(DEFAULT_FRAMES)
     }
 
-    /// Set once `stop.txt` is there: whoever watches a benchmark run ends it, with its outputs whole.
     static STOP_ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-    /// Looks for `stop.txt` on a thread of its own: beside a load the look alone took the card 27 to 60 ms (session 4,
-    /// 01-chapter, frames 3200, 6500, 9100 and 14700).
+    /// On a thread of its own: beside a load the look alone takes the card tens of ms.
     fn watch_for_stop() {
         let Some(path) = control("stop.txt") else {
             return;
@@ -2517,7 +2306,6 @@ mod vita {
             .map_err(|error| format!("{path}: {error}"))
     }
 
-    /// A per-frame log, written on the spool's thread.
     fn spooled(spool: &mut Option<Spool>, path: &str) -> Result<Spooled, String> {
         let Some(spool) = spool else {
             return Ok(Spooled::discard());
@@ -2527,7 +2315,6 @@ mod vita {
             .map_err(|error| format!("{path}: {error}"))
     }
 
-    /// Logs picture change `index` and writes the frame it ended on.
     fn write_change(
         log: &mut impl std::io::Write,
         index: usize,
@@ -2567,8 +2354,6 @@ mod vita {
         ppm.flush().map_err(fail)
     }
 
-    /// Writes `picture`'s stored texels and its `filter` copy's to `copy-<picture>.bin`: a text line `<format> <levels>
-    /// <width> <height> <filter>`, then the source's bytes, then the copy's, every level of each.
     fn dump_copy(
         renderer: &mut platform_vita::Renderer,
         picture: TextureId,
@@ -2596,10 +2381,8 @@ mod vita {
         fs::write(format!("{OUT}/copy-{}.bin", picture.0), bytes).map_err(|error| error.to_string())
     }
 
-    /// A test run's record of the baked copies: `dump-copies.txt` asks for the first copy of each filter.
     #[derive(Default)]
     struct CopyDump {
-        /// The copies made by the last submit: the next one waited for the GPU, so they are baked.
         listed: Vec<(TextureId, gfx::Filter)>,
         dumped: Vec<gfx::Filter>,
     }
@@ -2623,9 +2406,8 @@ mod vita {
         }
     }
 
-    /// The frames `shots.txt` lists (one comma-separated line, as `marie --shots`), written as `shot-<frame>.ppm`. The
-    /// line `waits` instead writes the first frame of each key wait or choice, the Nth as `wait-<N>.ppm`: runs are not
-    /// frame-deterministic, so only a script event places a shot at the same moment in two runs.
+    /// The line `waits` instead writes the first frame of each key wait or choice: runs are not frame-deterministic,
+    /// so only a script event places a shot at the same moment in two runs.
     fn shots() -> Result<Shots, String> {
         let Some(path) = control("shots.txt") else {
             return Ok(Shots::Frames(Vec::new()));
@@ -2652,18 +2434,14 @@ mod vita {
 
     enum Shots {
         Frames(Vec<u64>),
-        /// The key waits and choices shot so far.
         Waits(u32),
     }
 
     impl Shots {
-        /// Whether the engine rests at a key wait or a choice, when waits are shot.
         fn resting(&self, engine: &Engine<'_>) -> bool {
             matches!(self, Self::Waits(_)) && engine.save().is_ok()
         }
 
-        /// The shot's name when the frame just stepped is shot: a listed frame, or the first frame of a rest
-        /// (`resting`: whether the engine rested before the step).
         fn take(&mut self, frame: u64, resting: bool, engine: &Engine<'_>) -> Option<String> {
             match self {
                 Self::Frames(frames) => frames.contains(&frame).then(|| format!("shot-{frame}")),
@@ -2675,8 +2453,6 @@ mod vita {
         }
     }
 
-    /// `skips.txt`'s N: every Nth frame is stepped without drawing, as when the clock has passed it, unless it must be
-    /// drawn. It proves that an undrawn frame loses nothing.
     fn skips() -> Result<Option<u64>, String> {
         let Some(path) = control("skips.txt") else {
             return Ok(None);
@@ -2696,11 +2472,9 @@ mod vita {
 
     const CONVERTER: &str = "Run the converter again and copy its output.";
 
-    /// The box for a file that is not the one the manifest lists; how it differs goes to [`ERROR_LOG`].
     const INCOMPLETE: &str =
         "The converted files are incomplete.\nRun the converter again and copy all of its output.";
 
-    /// A folder problem: the line for [`ERROR_LOG`] and the message box's text.
     type Unfit = (String, String);
 
     fn black() -> gfx::DrawList {
@@ -2713,7 +2487,6 @@ mod vita {
         }
     }
 
-    /// Checks the folder before the engine starts: both archives' sizes and last bytes against the manifest's.
     fn check_folder() -> Result<(), Unfit> {
         let dir = dir();
         let started = process_time_us();
@@ -2741,8 +2514,6 @@ mod vita {
         Ok(())
     }
 
-    /// `game.dat`, which holds every archive file the Vita reads, sound and story pictures included, in the copy the
-    /// PC's merge makes win, and `packs.dat`, what the converter made of the rest.
     fn mount_archives() -> Result<Vfs<Archives>, String> {
         let dir = dir();
         let files = [res::GAME, res::PACKS];
@@ -2758,7 +2529,6 @@ mod vita {
         Vfs::mount(archives, [Some(res::GAME_KEY), None]).map_err(|error| unreadable(&error))
     }
 
-    /// The system's message box over black frames.
     struct OverBlack<'a>(&'a mut Renderer);
 
     impl message_box::System for OverBlack<'_> {
@@ -2779,7 +2549,6 @@ mod vita {
         }
     }
 
-    /// Shows `text` in the system's message box over a black frame until the player closes it.
     fn tell(renderer: &mut Renderer, text: &str) {
         renderer.set_dialog(true);
         if let Err(error) = message_box::tell(&mut OverBlack(renderer), text) {
@@ -2788,8 +2557,6 @@ mod vita {
         renderer.set_dialog(false);
     }
 
-    /// Starts the long-lived I/O thread (core 1, serving the need-by queue) and the decode worker, and returns the
-    /// frame thread's loader, the white texture and the archives.
     fn new_loader(
         mut renderer: Renderer,
         vfs: Vfs<Archives>,
@@ -2853,12 +2620,10 @@ mod vita {
                 }
             });
         }
-        // A test run's smaller picture budget, to see pictures and their copies evicted.
         let budget = control("budget.txt")
             .and_then(|path| fs::read_to_string(path).ok())
             .and_then(|bytes| bytes.trim().parse().ok())
             .unwrap_or(PICTURE_BUDGET);
-        // A test run's exact copies turned on or off, so one build measures both.
         let exact = control("exact.txt")
             .and_then(|path| fs::read_to_string(path).ok())
             .map_or(engine::residency::EXACT_PICTURES, |text| {
@@ -2898,7 +2663,6 @@ mod vita {
         Ok((loader, white, vfs))
     }
 
-    /// Places the frame thread and makes the output folder.
     fn prepare() -> Result<(), String> {
         let placed =
             place_current_thread(CORE_0, FRAME_PRIORITY).map_err(|error| error.to_string())?;
@@ -2916,7 +2680,6 @@ mod vita {
         platform_vita::listen_for_resumes().map_err(|error| error.to_string())
     }
 
-    /// Lists the run's missing pictures, late starts and late layers after its changes.
     fn write_defects(out: &mut impl std::io::Write, engine: &Engine<'_>) -> Result<(), String> {
         for (frame, error) in &engine.run.missing {
             writeln!(out, "missing at frame {frame}: {error}")
@@ -2940,7 +2703,6 @@ mod vita {
         Ok(())
     }
 
-    /// Frames between two rows of `memory.csv`.
     const MEMORY_EVERY: u64 = 100;
     const MEMORY_HEADER: &str = "frame,user,cdram,phycont,heap_arena,heap_used,rust_small,rust_large,large_count,slots,text_slots,text_bytes,loading,small_1k,small_16k,small_64k,small_256k,tex_main,tex_cdram,tex_blocks,tex_main_peak,tex_cdram_peak,tex_blocks_peak,tex_main_refused,tex_waits,tex_failed,heap_free_block_low,tex_main_kept,tex_cdram_kept,tex_reused,tex_returned";
 
@@ -2985,7 +2747,6 @@ mod vita {
             .map_err(|error| error.to_string())
     }
 
-    /// `memory.csv` with its header and the boot row.
     fn memory_csv(spool: &mut Option<Spool>) -> Result<Spooled, String> {
         let mut memory = spooled(spool, &format!("{OUT}/memory.csv"))?;
         writeln!(memory, "{MEMORY_HEADER}").map_err(|error| error.to_string())?;
@@ -3032,7 +2793,6 @@ mod vita {
         Ok(times)
     }
 
-    /// Whether `compare.txt` asks for the change frames: a read-back and a PPM per picture change are benchmark output.
     fn compares() -> Result<bool, String> {
         let Some(path) = control("compare.txt") else {
             return Ok(false);
@@ -3040,8 +2800,6 @@ mod vita {
         fs::exists(&path).map_err(|error| format!("{path}: {error}"))
     }
 
-    /// Writes the picture changes that ended by `frame` from the frame just drawn, when the run compares; counts them
-    /// in `written`.
     fn write_ended_changes(
         changes: &mut Spooled,
         written: &mut Option<usize>,
@@ -3082,9 +2840,6 @@ mod vita {
         Ok(())
     }
 
-    /// Opens the system keyboard when the engine asks for a text, and hands it the keyboard's answer once it closes:
-    /// the typed text on Enter, none on Circle or its close. While the keyboard is up, the pad's input is held back
-    /// from the engine, which steps on under it: `inputs` come back to be taken, none while it is up.
     fn type_text(
         inputs: Vec<Input>,
         (keyboard, pad): (&mut Option<Keyboard>, &mut crate::pad::Pad),
@@ -3103,7 +2858,6 @@ mod vita {
             *keyboard = None;
             renderer.set_dialog(false);
             engine.give_text(answer);
-            // The press that closed the keyboard was the keyboard's.
             pad.forget();
             return Vec::new();
         }
@@ -3124,23 +2878,17 @@ mod vita {
         }
     }
 
-    /// The player's input: the scripted lines of `inputs.txt`, then what the pad and the front panel newly report.
     struct Player {
         controls: Option<Controls>,
-        /// The last sample of the frame before.
         last: crate::pad::Sample,
         script: Vec<(u64, Input)>,
-        /// The script's R presses (true) and releases (false), by frame.
         script_r: Vec<(u64, bool)>,
-        /// Whether the script holds R down.
         scripted_r: bool,
-        /// What the pad and the panel send, timed from `started`.
         pad: crate::pad::Pad,
         started: std::time::Instant,
     }
 
     impl Player {
-        /// Whether R, the skip button, is down this frame, be it for a part of it.
         const fn skip_held(&self) -> bool {
             self.pad.r_down() || self.scripted_r
         }
@@ -3180,7 +2928,6 @@ mod vita {
             })
         }
 
-        /// The scripted inputs of frame `frame`: its `inputs.txt` lines, and a skip when the script presses R.
         fn scripted(&mut self, frame: u64) -> Vec<Input> {
             let mut inputs: Vec<Input> = self
                 .script
@@ -3198,7 +2945,6 @@ mod vita {
             inputs
         }
 
-        /// The inputs of the run's frame `frame` the system's keyboard leaves to the game.
         fn take(
             &mut self,
             frame: u64,
@@ -3210,8 +2956,6 @@ mod vita {
             type_text(inputs, (keyboard, &mut self.pad), engine, renderer)
         }
 
-        /// The inputs before frame `frame`'s step: the script's, then what the pad and the panel newly report.
-        /// `reading` is [`Engine::reading`].
         fn inputs(&mut self, frame: u64, reading: bool) -> Vec<Input> {
             let mut inputs = self.scripted(frame);
             let Some(controls) = &mut self.controls else {
@@ -3238,8 +2982,7 @@ mod vita {
         }
     }
 
-    /// Hands the frame's sound commands to the mixer, and tells the engine whether the voice channel sounds for the
-    /// next step: a voice still to open counts as sounding. Without sound the commands go and no voice sounds.
+    /// Tells the engine whether the voice channel sounds for the next step: a voice still to open counts as sounding.
     fn hand_sound(
         sound: Option<&crate::sound::Sound>,
         engine: &mut Engine,
@@ -3266,7 +3009,6 @@ mod vita {
         Ok(())
     }
 
-    /// Loads `global.dat` (a PC global save) into the script's globals; a first boot has none.
     fn load_global(engine: &mut Engine) -> Result<(), String> {
         let Some(path) = control("global.dat") else {
             return Ok(());
@@ -3281,24 +3023,18 @@ mod vita {
             .map_err(|error| format!("{path}: {error}"))
     }
 
-    /// The parts of a frame that no other column of `frames.csv` names, each a place the frame thread could wait in.
     #[derive(Default)]
     struct Parts {
-        /// The engine's reads and writes of saves, before the step and after it. The ones before are not in `step_us`.
         files_us: u64,
-        /// [`Loader::end_frame`]: evictions and frees.
         settle_us: u64,
         exact_us: u64,
         movies_us: u64,
-        /// The files' thread has a write to do or under way.
         writing: bool,
     }
 
-    /// What each frame cost: its `frames.csv` row and the sound it left short.
     struct FrameReport {
         times: Spooled,
         underruns: Spooled,
-        /// The run's [`Text::work`] up to the last frame written.
         counted: [usize; 3],
     }
 
@@ -3311,8 +3047,6 @@ mod vita {
             })
         }
 
-        /// Writes `frame`'s rows. `marks` holds the process times it started, stepped, typeset, uploaded its text and
-        /// submitted at. `flipped_vcount` is the vblank count at which the last drawn frame before it became visible.
         fn write(
             &mut self,
             frame: u64,
@@ -3400,9 +3134,7 @@ mod vita {
         Ok(underruns)
     }
 
-    /// Asks the GPU to scale the display's frame for a save's thumbnail when the engine wants one, and hands the
-    /// thumbnail to `store` once a later frame finds it drawn; a save waits for it meanwhile ([`saves::dir::Dir::frame_due`]).
-    /// Then reads what the Save and Load screen waits for.
+    /// The thumbnail reaches `store` once a later frame finds it drawn. A save waits for it meanwhile.
     fn capture_and_file_io(
         engine: &mut Engine,
         store: &mut saves::behind::Behind,
@@ -3454,7 +3186,6 @@ mod vita {
         loader.parts.writing = saves::slot::Store::writing(store);
     }
 
-    /// Ends the frame `list` draws: evictions, exact copies, films.
     fn settle_frame(
         engine: &mut Engine<'_>,
         loader: &mut Loader,
@@ -3489,7 +3220,6 @@ mod vita {
         write_ppm(&format!("{OUT}/{name}.ppm"), &rgba)
     }
 
-    /// The reader drives the run unless `inputs.txt` scripts it; `play.txt` keeps the reader on beside a script.
     fn plays(player: &Player) -> Result<bool, String> {
         let play = match control("play.txt") {
             Some(path) => fs::exists(&path).map_err(|error| format!("{path}: {error}"))?,
@@ -3498,21 +3228,18 @@ mod vita {
         Ok(player.script.is_empty() || play)
     }
 
-    /// The story text and the screens' labels.
     struct Text {
         story: Story,
         labels: Labels,
     }
 
     impl Text {
-        /// Gives `engine` the fonts it splits pages with.
         fn new(
             vfs: &Vfs<Archives>,
             engine: &mut Engine<'_>,
             renderer: &mut Renderer,
         ) -> Result<Self, String> {
             let font: Arc<[u8]> = read(vfs, FONT)?.into();
-            // The pictures message text draws inline, loaded once as the PC loads them at start.
             let pictures = scene::text::pictures(|path| {
                 let file = read(vfs, &format!("data/{path}")).ok()?;
                 let mut rgba = Vec::new();
@@ -3529,7 +3256,6 @@ mod vita {
             })
         }
 
-        /// Lays the backlog's entries out when the engine opens it, and hands their heights back before the step.
         fn open_backlog(&mut self, exec: &Exec, engine: &mut Engine<'_>) -> Result<(), String> {
             let Some(entries) = engine.backlog_wanted() else {
                 return Ok(());
@@ -3543,7 +3269,6 @@ mod vita {
             Ok(())
         }
 
-        /// The run's layouts so far, the letters in them, and the glyphs baked.
         fn work(&self, engine: &Engine<'_>) -> [usize; 3] {
             let drawn = self.story.work();
             let split = engine.run.fonts.as_ref().map_or_default(|fonts| fonts.work);
@@ -3555,7 +3280,6 @@ mod vita {
             ]
         }
 
-        /// Lays out the shown page and bakes a few glyphs of the pages ahead and of the backlog.
         fn typeset(
             &mut self,
             exec: &Exec,
@@ -3572,7 +3296,6 @@ mod vita {
                 .prepare(exec, &engine.ahead, log, BAKES_AHEAD, renderer)
         }
 
-        /// Adds the page and the screens' texts to the frame.
         fn show(
             &mut self,
             engine: &Engine<'_>,
@@ -3590,9 +3313,6 @@ mod vita {
         }
     }
 
-    /// The sound threads, or none when the data folder has no sound archives: the run goes on silent. With
-    /// `grains.txt` present, the mixer also writes every grain it outputs to `out/grains.bin`, and a run that asked
-    /// for that log and has no sound ends there: reader-17's two runs came back with an empty log and a silent build.
     fn start_sound(
         vfs: &Arc<Vfs<Archives>>,
         spool: &mut Option<Spool>,
@@ -3614,13 +3334,10 @@ mod vita {
             })
     }
 
-    /// The player's saves, each dated by the system's local clock.
     fn saves_dir() -> saves::dir::Dir {
         saves::dir::Dir::new(SAVES, platform_vita::local_seconds)
     }
 
-    /// The saves behind their thread. A benchmark run's `slow-card.txt` holds the ms each of its jobs waits first, as a
-    /// slow card would.
     fn saves_behind() -> saves::behind::Behind {
         let slow_ms = control("slow-card.txt")
             .and_then(|path| fs::read_to_string(path).ok())
@@ -3636,7 +3353,6 @@ mod vita {
         })
     }
 
-    /// The label `label.txt` holds, which the first boot's scenario plays instead.
     fn start_label(exec: &Exec) -> Result<Option<String>, String> {
         let Some(path) = control("label.txt") else {
             return Ok(None);
@@ -3652,7 +3368,6 @@ mod vita {
         Ok(Some(label))
     }
 
-    /// The engine at first boot, or from `load.dat`, in the mode [`plays`] picks.
     fn start_engine<'a>(
         exec: &'a Exec,
         white: TextureId,
@@ -3705,15 +3420,12 @@ mod vita {
         Ok(engine)
     }
 
-    /// Makes the story text and waits at boot for what the first frames wait on ([`engine::boot_ready`]), before the frame
-    /// clock starts, and answers how long both took, in ms.
     fn ready_boot(
         vfs: &Vfs<Archives>,
         engine: &mut Engine<'_>,
         loader: &mut Loader,
     ) -> Result<(Text, u64), String> {
         let start = process_time_us();
-        // Asks the worker for the first frame's files, so it decodes them while the text's glyphs bake here.
         engine::boot_ready(loader)?;
         let text = Text::new(vfs, engine, &mut loader.renderer)?;
         while !engine::boot_ready(loader)? {
@@ -3722,7 +3434,6 @@ mod vita {
         Ok((text, (process_time_us() - start) / 1000))
     }
 
-    /// The frame `save.txt` holds, from which the run saves at the first key wait or choice.
     fn save_at() -> Result<Option<u64>, String> {
         let Some(path) = control("save.txt") else {
             return Ok(None);
@@ -3738,7 +3449,6 @@ mod vita {
         }
     }
 
-    /// Writes `out/save.dat` once the frame in `save_at` is reached and the engine takes a save, then clears it.
     fn try_save(engine: &Engine<'_>, save_at: &mut Option<u64>) -> Result<(), String> {
         if save_at.is_none_or(|at| engine.frame < at) {
             return Ok(());
@@ -3753,8 +3463,7 @@ mod vita {
         Ok(())
     }
 
-    /// Hands the engine the install's table of voice pauses. Without a good one auto leaves a screen by its letters'
-    /// share, so the run goes on.
+    /// Without a good table auto leaves a screen by its letters' share, so the run goes on.
     fn take_voice_pauses(vfs: &Vfs<Archives>, engine: &mut Engine<'_>) {
         let start = process_time_us();
         let taken =
@@ -3775,10 +3484,8 @@ mod vita {
         Exec::parse(&read(vfs, "data/system/exec.dat")?).map_err(|error| error.to_string())
     }
 
-    /// Waits for `frame` when it is early on the screen's clock; whether the clock is still near enough to draw it. A resume,
-    /// heard or seen in a jump of the clock the last frame's step and loads (`worked`) do not explain, restarts the clock at
-    /// `frame`. With `skips` ([`skips`]), every `skips`th frame is not drawn either.
-    /// The pad forgets what it took while the app was away.
+    /// Whether to draw `frame`, after waiting for it when it is early. A jump of the clock that the last frame's step
+    /// and loads (`worked`) do not explain is a suspend, and restarts the clock at `frame`.
     fn draws(
         (clock, skips): &mut (ScreenClock, Option<u64>),
         loader: &mut Loader,
@@ -3810,11 +3517,8 @@ mod vita {
         paced && skips.is_none_or(|every| !frame.is_multiple_of(every))
     }
 
-    /// How a run that failed ended.
     enum Fatal {
-        /// Reported to [`ERROR_LOG`] and shown to the player.
         Shown,
-        /// Not reported yet: the failure came before there was a frame to show it on.
         Unshown(String),
     }
 
@@ -3824,7 +3528,6 @@ mod vita {
         }
     }
 
-    /// Reports `problem` to [`ERROR_LOG`], then shows `message` until the player closes it.
     fn end_shown(renderer: &mut Renderer, problem: &str, message: &str) -> Fatal {
         report(&format!("end fatal {problem}"));
         finish_log();
@@ -3853,8 +3556,8 @@ mod vita {
             .map_err(|error| end_shown(&mut loader.renderer, &error, FATAL))
     }
 
-    /// Keeps the Vita from dimming and sleeping while the story runs by itself ([`Engine::runs_by_itself`]), with a tick a
-    /// second; while it waits for the reader the player's own settings hold. `ticked` is the last tick's process time.
+    /// Keeps the Vita from dimming and sleeping while the story runs by itself, with a tick a second. While it waits
+    /// for the reader the player's own settings hold.
     fn stay_awake(engine: &Engine<'_>, ticked: &mut Option<u64>) {
         let now = process_time_us();
         let due = ticked.is_none_or(|at| now.saturating_sub(at) >= 1_000_000);
@@ -3867,7 +3570,7 @@ mod vita {
         *ticked = Some(now);
     }
 
-    /// Steps `engine` a frame. The pages it cleared are for the desktop's log: left there they would pile up all run.
+    /// The pages it cleared are for the desktop's log: left there they would pile up all run.
     fn step(
         engine: &mut Engine<'_>,
         writer: &mut Writer<Spooled>,
@@ -3878,7 +3581,6 @@ mod vita {
         Ok(list)
     }
 
-    /// Runs the game from the loaded engine until it ends.
     fn play(
         spool: &mut Option<Spool>,
         mut memory: Spooled,
@@ -3920,7 +3622,6 @@ mod vita {
             if let Some(end) = &engine.end {
                 break format!("{end:?}");
             }
-            // A change frame or a shot is benchmark output, so it is drawn even when the clock has passed it.
             let draw = draws(&mut clock, loader, &mut player.pad, frame, worked) || ppms.is_some();
             let resting = shots.resting(&engine);
             sample_memory(&mut memory, loader)?;
@@ -3988,7 +3689,6 @@ mod vita {
         ))
     }
 
-    /// Sums up how the pictures with an exact copy came into view.
     fn log_exact_views(loader: &Loader) {
         let views = loader.residency.views();
         log(&format!(
@@ -3997,8 +3697,6 @@ mod vita {
         ));
     }
 
-    /// Bakes the next copy the lookahead asked for, and while a page waits for its copies as many as the
-    /// frame begun at `started` has time for.
     fn bake_ahead(
         engine: &mut Engine<'_>,
         loader: &mut Loader,
@@ -4020,7 +3718,6 @@ mod vita {
         Ok(())
     }
 
-    /// Draws `frame`, and lists a picture drawn without its copy as missing.
     fn submit_listing_unbaked(
         engine: &mut Engine<'_>,
         loader: &mut Loader,

@@ -1,7 +1,4 @@
-//! The PC glyph check: renders every glyph a recorder trace captured and compares it with the PC's bitmap.
-//!
-//! The trace's `glyph_face` event names the face and its darkening state; each `glyph` event names a code point, its
-//! size, load flags, box, 16.16 advance and the PGM file holding the PC's 8-bit coverage.
+//! Renders every glyph a recorder trace captured and compares it with the PC's bitmap.
 
 use glyph::Face;
 use glyph::raster::render;
@@ -9,15 +6,10 @@ use glyph::raster::render;
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Report {
     pub glyphs: u32,
-    /// Glyphs whose box (left, top, width, rows) differs from the PC's.
     pub box_mismatches: u32,
-    /// Glyphs whose 26.6 advance differs from the PC's.
     pub advance_mismatches: u32,
-    /// Glyphs with any coverage byte off by more than 1.
     pub over_one: u32,
-    /// The largest coverage difference over every compared pixel.
     pub max_delta: u8,
-    /// The sum of absolute coverage differences, and the number of pixels compared.
     pub delta_sum: u64,
     pub pixels: u64,
 }
@@ -41,12 +33,6 @@ struct Captured<'a> {
     advance_16_16: i64,
 }
 
-/// Checks every `glyph` event of `trace` against `font`, reading each PC bitmap through `read_capture`.
-///
-/// # Errors
-/// When the font does not open, a trace line lacks a field, a glyph does not load or render, or a capture does not
-/// read or parse. A trace glyph drawn with other load flags or a non-identity matrix is an error too: only unhinted
-/// upright glyphs were measured.
 pub fn compare(
     font: Vec<u8>,
     trace: &str,
@@ -131,7 +117,6 @@ fn text_field<'a>(line: &'a str, key: &str) -> Option<&'a str> {
     Some(&rest[..rest.find('"')?])
 }
 
-/// A binary PGM with maxval 255: width, rows and the pixels, top row first.
 fn pgm(bytes: &[u8]) -> Option<(u32, u32, &[u8])> {
     let mut rest = bytes.strip_prefix(b"P5")?;
     let mut header = [0u32; 3];

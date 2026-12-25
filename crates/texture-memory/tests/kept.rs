@@ -1,5 +1,3 @@
-//! A block a texture gives up serves the next one of its size, and is the first thing to go when room runs out.
-
 use std::cell::{Cell, RefCell};
 
 use texture_memory::{
@@ -7,12 +5,10 @@ use texture_memory::{
 };
 
 const MIB: usize = 1 << 20;
-/// A picture tile's filtered copy, as the slow frames baked them: about 96 KiB.
 const COPY: usize = 96 << 10;
 
 type Held = (Pool, usize);
 
-/// Counts the calls. `addresses` is the most main memory it gives, whatever is free.
 struct Fake {
     free: RefCell<[usize; 2]>,
     addresses: usize,
@@ -58,7 +54,6 @@ fn give(memory: &TextureMemory<Held>, block: Held) {
     memory.give(block.0, block.1, block);
 }
 
-/// `count` textures of `bytes`, made and given up again.
 fn keep(memory: &TextureMemory<Held>, kernel: &Fake, count: usize, bytes: usize) {
     let blocks: Vec<Held> = (0..count)
         .map(|_| memory.take_spare(kernel, bytes).unwrap().0)
@@ -110,7 +105,6 @@ fn what_is_kept_past_the_bound_goes_back_a_little_a_frame() {
     assert_eq!(memory.stats().main_kept, KEPT);
 }
 
-/// Blocks each larger than a frame's share still go, one a frame.
 #[test]
 fn a_block_past_a_frames_share_goes_alone() {
     let memory = TextureMemory::new(192 * MIB);
@@ -124,7 +118,6 @@ fn a_block_past_a_frames_share_goes_alone() {
     assert_eq!(kernel.released.get(), 3);
 }
 
-/// `Vita3K`, 07-skip-normal: with the big blocks spared, 55 textures took a kept block and 746 blocks went back.
 #[test]
 fn pictures_blocks_go_back_before_the_copies() {
     let memory = TextureMemory::new(192 * MIB);
@@ -164,7 +157,7 @@ fn kept_blocks_go_before_the_floor_refuses_a_texture() {
     assert_eq!(kernel.free(Pool::Main), MAIN_FLOOR);
 }
 
-/// With no range of addresses for a block, the kernel refuses it though memory is free: the kept ones hold the ranges.
+/// With no range of addresses for a block, the kernel refuses it though memory is free.
 #[test]
 fn kept_blocks_go_when_the_kernel_refuses_a_texture() {
     let memory = TextureMemory::new(usize::MAX);
@@ -180,7 +173,6 @@ fn kept_blocks_go_when_the_kernel_refuses_a_texture() {
     );
 }
 
-/// Another part of the program took memory: what is kept makes up for it, before anything else asks.
 #[test]
 fn kept_blocks_leave_the_floor_free() {
     let memory = TextureMemory::new(usize::MAX);
@@ -207,7 +199,6 @@ fn kept_blocks_leave_more_of_cdram_free_than_textures_must() {
     assert_eq!(memory.stats().cdram_kept, 10 * MIB);
 }
 
-/// Both pools short, and more kept than the bound: one frame's share, and none of it twice.
 #[test]
 fn a_frame_returns_its_share_whatever_asks_for_it() {
     let memory = TextureMemory::new(30 * MIB);
