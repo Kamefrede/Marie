@@ -141,7 +141,7 @@ mod tests {
     use std::sync::Mutex;
 
     use super::{FileSystem, Reopening};
-    use crate::Storage as _;
+    use crate::{RotateKey, Source as _, Storage as _, Vfs};
 
     /// One 100-byte file read 10 bytes at a time. Handles are numbered from 1 as they open.
     #[derive(Default)]
@@ -257,6 +257,107 @@ mod tests {
         assert_eq!(
             archives(&fake).read_at(0, 95, &mut [0; 10]),
             Err("archive 0 ends before 100".to_owned())
+        );
+    }
+
+    /// The converter's folder on a card that gives 1,000 bytes a read. A standby kills every handle open then.
+    #[derive(Default)]
+    struct Card {
+        files: Vec<(&'static str, Vec<u8>)>,
+        /// The reads left before the standby.
+        standby_after: Option<u32>,
+        wakes: u32,
+        opened: Vec<&'static str>,
+    }
+
+    impl FileSystem for &Mutex<Card> {
+        /// The file, and [`Card::wakes`] as it was opened.
+        type Handle = (usize, u32);
+        type Error = &'static str;
+
+        fn open(&self, path: &str) -> Result<(usize, u32), &'static str> {
+            let mut card = self.lock().unwrap();
+            let file = card.files.iter().position(|(name, _)| *name == path);
+            let file = file.ok_or("no file")?;
+            let name = card.files[file].0;
+            card.opened.push(name);
+            Ok((file, card.wakes))
+        }
+
+        fn read(
+            &self,
+            &(file, wakes): &(usize, u32),
+            at: u64,
+            buf: &mut [u8],
+        ) -> Result<usize, &'static str> {
+            let mut card = self.lock().unwrap();
+            if card.standby_after == Some(0) {
+                card.standby_after = None;
+                card.wakes += 1;
+            }
+            card.standby_after = card.standby_after.map(|reads| reads - 1);
+            if wakes != card.wakes {
+                return Err("bad handle");
+            }
+            let rest = &card.files[file].1[usize::try_from(at).unwrap()..];
+            let len = buf.len().min(rest.len()).min(1_000);
+            buf[..len].copy_from_slice(&rest[..len]);
+            Ok(len)
+        }
+
+        fn wakes(&self) -> u32 {
+            self.lock().unwrap().wakes
+        }
+    }
+
+    /// A LIBP archive with no cipher that holds one file, `name`.
+    fn libp(name: &str, data: &[u8]) -> Vec<u8> {
+        let mut folder = [0; 32];
+        folder[24..28].copy_from_slice(&1_u32.to_le_bytes());
+        folder[28..].copy_from_slice(&1_u32.to_le_bytes());
+        let mut file = [0; 32];
+        file[..name.len()].copy_from_slice(name.as_bytes());
+        file[22] = 1;
+        file[28..].copy_from_slice(&u32::try_from(data.len()).unwrap().to_le_bytes());
+        let counts = [2_u32, 1, 0].map(u32::to_le_bytes);
+        let mut archive = [b"LIBP", counts.as_flattened(), &folder, &file, &[0; 4]].concat();
+        archive.resize(1024, 0);
+        archive.extend_from_slice(data);
+        archive
+    }
+
+    #[test]
+    fn a_standby_inside_a_read_of_packs_dat_leaves_every_byte_right_and_both_archives_readable() {
+        let bytes = |seed: usize| -> Vec<u8> {
+            (0..20_000)
+                .map(|at| u8::try_from((at * seed) % 251).unwrap())
+                .collect()
+        };
+        let (sound, movie) = (bytes(3), bytes(7));
+        let card = Mutex::new(Card {
+            files: vec![
+                (crate::GAME, libp("a.ogg", &sound)),
+                (crate::PACKS, libp("b.mp4", &movie)),
+            ],
+            ..Card::default()
+        });
+        let paths = [crate::GAME, crate::PACKS].map(str::to_owned);
+        let archives = Reopening::open(&card, &paths).unwrap();
+        let vfs = Vfs::mount(archives, [None::<RotateKey>, None]).unwrap();
+        let read = |name: &str| {
+            let entry = vfs.lookup(name).unwrap();
+            vfs.read(entry, 0, usize::try_from(entry.size).unwrap())
+        };
+
+        card.lock().unwrap().standby_after = Some(8);
+        assert!(read("b.mp4") == Ok(movie.clone()));
+        assert_eq!(card.lock().unwrap().wakes, 1, "the standby came inside it");
+        assert!(read("a.ogg") == Ok(sound));
+        assert!(read("b.mp4") == Ok(movie));
+        assert_eq!(
+            card.lock().unwrap().opened,
+            [crate::GAME, crate::PACKS, crate::PACKS, crate::GAME],
+            "each is opened again once"
         );
     }
 }
