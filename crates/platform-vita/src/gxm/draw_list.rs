@@ -1,7 +1,5 @@
-//! [`gfx::Renderer`] on the GXM renderer: draw lists into the display buffers and capture slots.
-//!
-//! The programs are Sony's compiler's output (`tools/build-shaders-vita3k.sh`): open-shacccg refuses a varying
-//! beyond the texture coordinate and any arithmetic on a sampled texel.
+//! [`gfx::Renderer`] on GXM. The programs need Sony's compiler: open-shacccg refuses a varying beyond the texture
+//! coordinate and any arithmetic on a sampled texel.
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -51,18 +49,16 @@ const PREMULTIPLIED_GXP: &[u8] =
 const FILTERED_GXP: &[u8] = include_bytes!("../../../vita-app/shaders/shacccg/gfx_filtered_f.gxp");
 const SHADE_VERTEX_GXP: &[u8] = include_bytes!("../../../vita-app/shaders/shacccg/gfx_shade_v.gxp");
 const SHADE_GXP: &[u8] = include_bytes!("../../../vita-app/shaders/shacccg/gfx_shade_f.gxp");
-/// x, y in normalised device coordinates, u, v, colour r, g, b, a, and the program parameter: as render-wgpu.
+/// x, y in normalised device coordinates, u, v, r, g, b, a, and the program parameter.
 const VERTEX_FLOATS: usize = 9;
-/// [`DrawListState::gxp`]'s index of the shade's vertex program.
+/// An index into [`DrawListState::gxp`].
 const SHADE_VERTEX: usize = 8;
 const QUAD_BYTES: usize = 4 * VERTEX_FLOATS * 4;
-/// Vertex memory for this many quads a frame: a full novel page of edged text is about 2,700 (nine per glyph).
-/// Its vertices stay within the 16-bit indices' reach.
+/// A full page of edged text takes about 2,700. The vertices must stay within the 16-bit indices' reach.
 const MAX_QUADS: usize = 8192;
 const _: () = assert!(MAX_QUADS * 4 <= 1 << 16);
 const WHITE_SIDE: u32 = 8;
 
-/// Which fragment program a quad uses, and the blend its patched program was built with.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Fragment {
     Texture,
@@ -74,15 +70,12 @@ enum Fragment {
     Shade,
 }
 
-/// How a patched fragment program blends: one of [`Blend`], or the opaque write that clears a target.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Write {
     Blend(Blend),
     Opaque,
 }
 
-/// One capture slot: a display-sized colour surface in video memory, its own render target, and a texture over
-/// the same memory.
 struct Capture {
     surface: SceGxmColorSurface,
     target: *mut SceGxmRenderTarget,
@@ -90,79 +83,68 @@ struct Capture {
     memory: GpuBlock,
 }
 
-/// Where a texture's texels lie.
 enum Backing {
     Own {
         memory: GpuBlock,
     },
     /// An index into [`DrawListState::shared`].
     Shared(usize),
-    /// A movie's decoder frame, which the movie's player owns.
+    /// The movie's player owns the memory.
     Movie,
 }
 
-/// A texture, where its texels lie, and the last submit that sampled it.
 struct Entry {
     texture: SceGxmTexture,
     backing: Backing,
-    /// The stored texels' format and mip levels, which a bake reads; `None` for the white and movie textures.
+    /// `None` for the white and movie textures.
     layout: Option<(TexelFormat, u32)>,
-    /// [`DrawListState::submits`] when a draw list last sampled the texture; 0 for never.
+    /// [`DrawListState::submits`] when a draw list last sampled the texture, or 0 for never.
     drawn: u64,
 }
 
-/// What the draw-list renderer adds to [`Renderer`], made on its first use.
 pub(super) struct DrawListState {
-    /// The GXP words stay alive while the patcher holds them registered: vertex first, then one per [`Fragment`],
-    /// then the shade's vertex program.
+    /// Must stay alive while the patcher holds them registered. The vertex program is first, then one per
+    /// [`Fragment`], then the shade's vertex program.
     gxp: Vec<Vec<u32>>,
     ids: Vec<SceGxmShaderPatcherId>,
     vertex: *mut SceGxmVertexProgram,
-    /// [`Fragment::Shade`]'s vertex program, which makes its four taps.
     shade_vertex: *mut SceGxmVertexProgram,
     fragments: HashMap<(Fragment, Write), *mut SceGxmFragmentProgram>,
-    /// The sampler unit of `tex` in each fragment program.
+    /// The sampler unit of `tex`.
     units: HashMap<Fragment, u32>,
-    /// The sampler unit of `table`, col's table, in [`Fragment::Filtered`].
+    /// The sampler unit of `table` in [`Fragment::Filtered`].
     table_unit: u32,
-    /// Each filter's table (`gfx::Filter::table`), 256x1 and point-sampled, made on its first bake.
+    /// 256x1 and point-sampled.
     tables: HashMap<gfx::Filter, (GpuBlock, SceGxmTexture)>,
-    /// Each texture with its memory, the white one first. Ids are never reused.
+    /// The white one is first. Ids are never reused.
     textures: IdTable<Entry>,
-    /// Each filtered picture's copy, baked as the PC bakes it before its upload, by source texture and filter: a
-    /// filtered quad draws its copy through the plain programs, so the filter maps texels before they are blended,
-    /// and the filter's arithmetic runs once per texel rather than every frame.
+    /// The filter runs once per texel into a copy, before blending, as the PC does.
     baked: HashMap<(TextureId, gfx::Filter), TextureId>,
-    /// The levels [`gfx::Renderer::bake_ahead`] made, drawn before the next submit's own.
+    /// Drawn before the next submit's own.
     ahead: Vec<BakeLevel>,
-    /// The filtered pictures drawn unfiltered since [`Renderer::take_unbaked`] last ran, for want of their copy's
-    /// memory, with the bake's error.
+    /// The pictures drawn unfiltered because their copy found no memory.
     unbaked: Vec<(TextureId, gfx::Filter, Error)>,
-    /// One render target per baked level size, kept for the next bake.
+    /// By level size.
     bake_targets: HashMap<(u32, u32), *mut SceGxmRenderTarget>,
-    /// Draw lists submitted so far. `submit` waits for the GPU before it draws, so only the latest may still run.
+    /// `submit` waits for the GPU before it draws, so only the latest may still run.
     submits: u64,
-    /// Texture memory [`Renderer::upload_in`] took, with the number of live textures in it; several textures may
-    /// lie in one block, and the block is freed with its last texture, its place then reused.
+    /// Each block with the number of live textures in it. The block is freed with its last texture.
     shared: Vec<Option<(GpuBlock, usize)>>,
     captures: HashMap<CaptureSlot, Capture>,
-    /// The save thumbnail's targets, made on the first thumbnail.
     thumb: Vec<Capture>,
     thumb_due: Option<ThumbDue>,
     white: SceGxmTexture,
     vertices: GpuBlock,
-    /// The frame's vertex bytes, built here and copied into `vertices` in one write; kept so its capacity is reused.
     staging: Vec<u8>,
-    /// Two triangles per quad over consecutive quads' vertices, so one draw covers a run of quads.
+    /// Two triangles per quad, so one draw covers a run of consecutive quads.
     indices: GpuBlock,
 }
 
-/// Where a save's thumbnail stands between [`Renderer::request_thumbnail`] and [`Renderer::take_thumbnail`].
 #[derive(Clone, Copy)]
 enum ThumbDue {
     /// The next submit draws it.
     Asked { width: u32, height: u32 },
-    /// Drawn with [`DrawListState::submits`] `submit`; readable once a later submit has waited for the GPU.
+    /// Readable once a submit after `submit` has waited for the GPU.
     Drawn {
         submit: u64,
         width: u32,
@@ -170,7 +152,6 @@ enum ThumbDue {
     },
 }
 
-/// What [`Renderer::copy_texels`] reads: a picture's stored texels and its baked copy's, every level of each.
 pub struct CopyTexels {
     pub format: TexelFormat,
     pub levels: u32,
@@ -180,11 +161,9 @@ pub struct CopyTexels {
     pub copy: Vec<u8>,
 }
 
-/// One level of a copy [`Renderer::bake`] makes, drawn in its own scene before the frame's.
 struct BakeLevel {
-    /// The picture whose level this is: a picture freed before the draw drops its pending levels.
+    /// A picture freed before the draw drops its pending levels.
     picture: TextureId,
-    /// The picture's level, point-sampled.
     source: SceGxmTexture,
     surface: SceGxmColorSurface,
     target: *mut SceGxmRenderTarget,
@@ -293,7 +272,6 @@ impl Renderer {
         Ok(state)
     }
 
-    /// Patches GXP `index`, a registered vertex program, over the vertex layout's first `attributes`, by name.
     fn vertex_program(
         &self,
         state: &DrawListState,
@@ -439,10 +417,8 @@ impl Renderer {
         self.queue(back)
     }
 
-    /// Draws the clear quad (the pass's clear colour is in its vertices), then `quads`, whose vertices sit in the vertex
-    /// block from quad `first_quad + 1` on. Consecutive quads with the same program, blend, source and bias share one draw.
-    /// The clear is skipped when the first quad replaces the whole target, as a shade step's does: it would only be
-    /// overwritten, and it costs a full-screen pass (scoreboard row 85).
+    /// `quads` have their vertices from quad `first_quad + 1` on, after the clear quad's. The clear costs a
+    /// full-screen pass, so it is skipped when the first quad replaces the whole target.
     fn draw_quads(&mut self, quads: &[Quad], first_quad: usize) -> Result<(), Error> {
         self.set_viewport();
         let full = full_screen([0; 4]).corners;
@@ -549,8 +525,6 @@ impl Renderer {
 }
 
 impl Renderer {
-    /// `quad` as drawn: a filtered quad samples its picture's baked copy through [`Program::Texture`] or
-    /// [`Program::Premultiplied`], the copy's levels added to `bakes` on its first draw.
     fn baked(&mut self, quad: &Quad, bakes: &mut Vec<BakeLevel>) -> Result<Quad, Error> {
         let Program::Filtered {
             filter,
@@ -575,8 +549,7 @@ impl Renderer {
         let copy = if let Some(copy) = known {
             copy
         } else {
-            // Without memory for the copy the picture still shows, unfiltered, and the next frame tries again: the
-            // per-frame filter program this replaces cost a 111 MHz GPU every frame the filter showed.
+            // Without memory for the copy the picture shows unfiltered, and the next frame tries again.
             let copy = match self.bake(picture, filter, bakes) {
                 Ok(copy) => copy,
                 Err(error) => {
@@ -598,27 +571,15 @@ impl Renderer {
         })
     }
 
-    /// The filtered pictures the submits since the last call drew unfiltered, as no copy could be baked, with why.
-    ///
-    /// # Errors
-    /// When the draw-list state cannot be made.
     pub fn take_unbaked(&mut self) -> Result<Vec<(TextureId, gfx::Filter, Error)>, Error> {
         Ok(std::mem::take(&mut self.draw_list_state()?.unbaked))
     }
 
-    /// The baked copies made so far, by picture and filter.
-    ///
-    /// # Errors
-    /// When the draw-list state cannot be made.
     pub fn copies(&mut self) -> Result<Vec<(TextureId, gfx::Filter)>, Error> {
         Ok(self.draw_list_state()?.baked.keys().copied().collect())
     }
 
-    /// `picture`'s stored texels and its `filter` copy's, every level, with the picture's format, levels and size: a
-    /// test run's check of the bake on the host. Read it only once the GPU has finished the bake.
-    ///
-    /// # Errors
-    /// When `picture` has no such copy.
+    /// Read it only once the GPU has finished the bake.
     pub fn copy_texels(
         &mut self,
         picture: TextureId,
@@ -679,10 +640,7 @@ impl Renderer {
         })
     }
 
-    /// The bytes `picture`'s baked copy takes ([`Renderer::bake`]); None for a picture that cannot be baked.
-    ///
-    /// # Errors
-    /// When the draw-list state cannot be made.
+    /// `None` for a picture that cannot be baked.
     pub fn copy_bytes(&mut self, picture: TextureId) -> Result<Option<usize>, Error> {
         let state = self.draw_list_state()?;
         let Some(entry) = usize::try_from(picture.0)
@@ -704,8 +662,6 @@ impl Renderer {
         Ok(Some(copy_bytes(format, levels, width, height)))
     }
 
-    /// Makes `picture`'s copy through `filter`: A8B8G8R8 at the picture's stored size and levels, laid out as
-    /// [`copy_format`] says, each level a render target `bakes` draws.
     fn bake(
         &mut self,
         picture: TextureId,
@@ -832,7 +788,6 @@ impl Renderer {
         Ok(target)
     }
 
-    /// `filter`'s table texture, made on its first use.
     fn table(&mut self, filter: gfx::Filter) -> Result<SceGxmTexture, Error> {
         let state = self.draw_list_state()?;
         if let Some((_, texture)) = state.tables.get(&filter) {
@@ -850,7 +805,7 @@ impl Renderer {
         Ok(texture)
     }
 
-    /// Records each of `bakes` in its own scene; their quads sit in the vertex block from quad 0 on.
+    /// The quads sit in the vertex block from quad 0 on.
     fn draw_bakes(&mut self, bakes: &[BakeLevel]) -> Result<(), Error> {
         let program = self.fragment_program(Fragment::Filtered, Write::Opaque)?;
         let unit = self.draw_list_state()?.table_unit;
@@ -889,7 +844,6 @@ impl Renderer {
     }
 }
 
-/// The quad that bakes `bake`: its whole target, texel for texel, written as the filter maps it.
 fn bake_quad(bake: &BakeLevel) -> Quad {
     let (right, bottom) = (pixels(bake.width), pixels(bake.height));
     Quad {
@@ -918,8 +872,6 @@ const fn fragment(program: Program) -> Fragment {
     }
 }
 
-/// Indices for `MAX_QUADS` quads, each two triangles over its four vertices (top-left, bottom-left, top-right,
-/// bottom-right).
 fn quad_list_indices() -> Result<GpuBlock, Error> {
     let indices: Vec<u8> = (0..MAX_QUADS)
         .flat_map(|quad| {
@@ -941,7 +893,7 @@ impl gfx::Renderer for Renderer {
         if rgba.len() != width_px * height_px * 4 {
             return Err(Error::Invalid("texture bytes do not match its size"));
         }
-        // A linear texture's rows are 8 texels apart at least.
+        // A linear texture's rows are a multiple of 8 texels.
         let stride = width.next_multiple_of(8);
         let row_bytes = width_px * 4;
         let mut block =
@@ -1075,7 +1027,7 @@ impl gfx::Renderer for Renderer {
     }
 
     fn submit(&mut self, list: &DrawList) -> Result<(), Error> {
-        // The GPU may still read the last frame's vertices; this replay waits rather than keeping a ring.
+        // The GPU may still read the last frame's vertices.
         let started = crate::process_time_us();
         self.wait_gpu();
         let gpu_done = crate::process_time_us();
@@ -1135,7 +1087,7 @@ impl gfx::Renderer for Renderer {
             .write(0, &state.staging)
             .map_err(|_| Error::Invalid("more quads than the vertex block holds"))?;
         let built = crate::process_time_us();
-        // The display buffer the thumbnail scales is the one shown before this list's frame.
+        // The display buffer shown before this list's frame.
         let shown = self.front;
         self.draw_bakes(&bakes)?;
         let mut first = bakes.len();
@@ -1166,14 +1118,10 @@ impl gfx::Renderer for Renderer {
 }
 
 impl Renderer {
-    /// As [`Renderer::textures_in`], for draw lists: takes `memory` and makes one [`TextureId`] per
-    /// `(offset, width, height, format)` in it, sampled bilinearly with clamped edges. A block-compressed texture is
-    /// made at its [`TexelFormat::stored_size`], padding included, so a quad must sample only its top-left `width` x
-    /// `height` texels. A linear texture's rows lie `width` rounded up to 8 texels apart, as [`gfx::Renderer::upload`]
-    /// lays them out.
+    /// A block-compressed texture is made at its [`TexelFormat::stored_size`], padding included, so a quad must sample
+    /// only its top-left `width` x `height` texels.
     ///
-    /// # Errors
-    /// [`Error::Invalid`] when a texture overruns the memory or is not 16-byte aligned, or the failing SCE call.
+    /// A linear texture's rows are padded to a multiple of 8 texels.
     pub fn upload_in(
         &mut self,
         mut memory: TextureMemory,
@@ -1207,8 +1155,8 @@ impl Renderer {
             set_sampler(&mut texture, Filter::Linear)?;
             textures.push((texture, format));
         }
-        // Textures enter the state only once every layout succeeded: a texture in the state while `memory` drops
-        // on an error would point at freed memory.
+        // Textures enter the state only once every layout succeeded: `memory` drops on an error, and a texture in the
+        // state would then point at freed memory.
         let state = self.draw_list_state()?;
         let first = state.textures.next_id() - 1;
         let ids = (first..first + textures.len())
@@ -1235,11 +1183,7 @@ impl Renderer {
         Ok(ids)
     }
 
-    /// Samples texture `id`, made by [`Renderer::upload_in`], between its first `levels` mip levels, which follow level
-    /// 0 in its memory, each half the last's size.
-    ///
-    /// # Errors
-    /// [`Error::Invalid`] for an unknown texture, or the failing SCE call.
+    /// The levels follow level 0 in the texture's memory, each half the last's size.
     pub fn sample_levels(&mut self, id: TextureId, levels: u32) -> Result<(), Error> {
         let state = self.draw_list_state()?;
         let entry = usize::try_from(id.0)
@@ -1252,13 +1196,7 @@ impl Renderer {
         set_levels(&mut entry.texture, levels)
     }
 
-    /// Re-points swizzled texture `id`, made by [`Renderer::upload_in`], at another `width` x `height` texture of
-    /// `format` at `offset` in the same memory: a short movie's frames share one block, and its one texture shows
-    /// each frame in turn. The GPU may still read the frame shown before; the block outlives both.
-    ///
-    /// # Errors
-    /// [`Error::Invalid`] for an unknown texture, one of its own memory, a frame that overruns the block or is not
-    /// 16-byte aligned, or the failing SCE call.
+    /// The frames of a short movie share one block, and one texture shows each in turn.
     pub fn point_in_block(
         &mut self,
         id: TextureId,
@@ -1299,12 +1237,7 @@ impl Renderer {
         Ok(())
     }
 
-    /// Makes a texture over decoder frame `frame` ([`Renderer::movie_texture`]'s sampling, at the frame's padded size),
-    /// or with `texture` re-points that movie texture at it. The frame must stay valid while a submitted draw list
-    /// may sample it.
-    ///
-    /// # Errors
-    /// [`Error::Invalid`] for an unknown texture or one that is not a movie's, or the failing SCE call.
+    /// The frame must stay valid while a submitted draw list may sample it.
     pub fn point_movie(
         &mut self,
         texture: Option<TextureId>,
@@ -1334,21 +1267,13 @@ impl Renderer {
         Ok(id)
     }
 
-    /// Frees texture `id`, and its block with the block's last texture. The caller frees it only after a submit that
-    /// does not draw it: one the last submit drew is waited for and counted ([`super::Updates::early_frees`]), as the
-    /// GPU faults on a block unmapped under it. A later draw list naming `id` fails.
-    ///
-    /// # Errors
-    /// When the draw-list state cannot be made.
+    /// Call it only after a submit that does not draw `id`: the GPU faults on a block unmapped under it, so the free
+    /// waits for one still drawn and counts it in [`super::Updates::early_frees`].
     pub fn free(&mut self, id: TextureId) -> Result<(), Error> {
         self.free_all(&[id])
     }
 
-    /// Frees each of `ids` as [`Renderer::free`] does, their copies found in one search: a skip gives up a thousand tiles at
-    /// once.
-    ///
-    /// # Errors
-    /// No draw-list state.
+    /// Finds the copies of all `ids` in one search, because a skip frees a thousand tiles at once.
     pub fn free_all(&mut self, ids: &[TextureId]) -> Result<(), Error> {
         if ids.is_empty() {
             return Ok(());
@@ -1366,7 +1291,7 @@ impl Renderer {
             .try_for_each(|&id| self.free_one(id))
     }
 
-    /// Frees one texture's memory. A copy has no copies of its own.
+    /// A copy has no copies of its own.
     fn free_one(&mut self, id: TextureId) -> Result<(), Error> {
         let state = self.draw_list_state()?;
         let in_flight = usize::try_from(id.0)
@@ -1413,12 +1338,8 @@ impl Renderer {
         Ok(())
     }
 
-    /// Swaps what textures `a` and `b` show: each id draws the other's texels from the next submit on, so a picture's
-    /// tiles change whole between two frames. Each baked filter copy moves with the texels it was baked from; the id
-    /// now showing other texels bakes its copy again on the draw that names it.
-    ///
-    /// # Errors
-    /// [`Error::Invalid`] for an unknown texture, or when the draw-list state cannot be made.
+    /// Each id draws the other's texels from the next submit on, so a picture's tiles change whole between two frames.
+    /// Each baked copy moves with its source texels.
     pub fn swap_textures(&mut self, a: TextureId, b: TextureId) -> Result<(), Error> {
         let state = self.draw_list_state()?;
         let index = |id: TextureId| {
@@ -1441,10 +1362,7 @@ impl Renderer {
         Ok(())
     }
 
-    /// Makes capture slots 0 to `count - 1` now, so no frame pays for a render target's creation mid-fade.
-    ///
-    /// # Errors
-    /// The failing SCE call or allocation.
+    /// Makes the slots ahead, so no frame pays for a render target's creation during a fade.
     pub fn make_captures(&mut self, count: u8) -> Result<(), Error> {
         for slot in 0..count {
             self.capture(CaptureSlot(slot))?;
@@ -1452,24 +1370,15 @@ impl Renderer {
         Ok(())
     }
 
-    /// Asks for the displayed frame scaled on the GPU to `width` x `height` RGBA8, for a save's thumbnail: halved,
-    /// halved again in width, each texel one bilinear tap, then scaled bilinearly to the size. Near the box mean
-    /// `saves::slot::Thumbnail::scaled` takes ([`thumb_sizes`]), and the frame's 2 MB never reach the CPU.
-    /// The next [`Renderer::submit`] draws it after its frame; [`Renderer::take_thumbnail`] reads it once a later submit
-    /// has waited for the GPU, so no call waits for the thumbnail. Asked again before it is drawn, it is asked once.
-    ///
-    /// # Errors
-    /// When the draw-list state cannot be made.
+    /// The next [`Renderer::submit`] draws the thumbnail after its frame, and [`Renderer::take_thumbnail`] reads it
+    /// after a later submit, so no call waits for it.
     pub fn request_thumbnail(&mut self, width: u32, height: u32) -> Result<(), Error> {
         let state = self.draw_list_state()?;
         state.thumb_due = Some(ThumbDue::Asked { width, height });
         Ok(())
     }
 
-    /// The thumbnail [`Renderer::request_thumbnail`] asked for, rows packed, once the GPU has drawn it; `None` before.
-    ///
-    /// # Errors
-    /// When the draw-list state cannot be made or the thumbnail's target is missing.
+    /// `None` until the GPU has drawn it. Rows are packed.
     pub fn take_thumbnail(&mut self) -> Result<Option<Vec<u8>>, Error> {
         let state = self.draw_list_state()?;
         let Some(ThumbDue::Drawn {
@@ -1501,8 +1410,7 @@ impl Renderer {
         ))
     }
 
-    /// Records the thumbnail's three scenes over display buffer `shown`; their quads sit in the vertex block from
-    /// `first_quad` on, written with the frame's.
+    /// The quads sit in the vertex block from `first_quad` on, written with the frame's.
     fn draw_thumbnail(
         &mut self,
         shown: usize,
@@ -1558,7 +1466,7 @@ impl Renderer {
         Ok(())
     }
 
-    /// Releases what [`DrawListState`] made with the patcher; called from `Drop` before the patcher goes.
+    /// Must run before the patcher is destroyed.
     pub(super) fn release_draw_list(&mut self) {
         let Some(state) = self.draw_list.take() else {
             return;
@@ -1586,8 +1494,8 @@ impl Renderer {
     }
 }
 
-/// Halved, its width halved again, then the asked size: 213x160 takes from 240x272 within 4.34 of 255 of the box
-/// mean, where a second full halving leaves 136 rows to stretch to 160 (5.16, files-24 `vita-stages.txt`).
+/// Halves the frame, halves only its width again, then scales to the asked size. A second full halving would leave
+/// fewer rows than the thumbnail has.
 const fn thumb_sizes(width: u32, height: u32) -> [(u32, u32); 3] {
     [
         (WIDTH / 2, HEIGHT / 2),
@@ -1617,8 +1525,7 @@ fn new_capture() -> Result<Capture, Error> {
     new_target(WIDTH, HEIGHT)
 }
 
-/// A `width` x `height` colour surface whose rows lie `width` rounded up to 8 texels apart, as a linear texture's do,
-/// with its own render target and a bilinear texture over it.
+/// Rows are a multiple of 8 texels apart, as a linear texture's are.
 fn new_target(width: u32, height: u32) -> Result<Capture, Error> {
     let pitch = width.next_multiple_of(8);
     let memory = GpuBlock::new(
@@ -1666,7 +1573,6 @@ fn new_target(width: u32, height: u32) -> Result<Capture, Error> {
     })
 }
 
-/// The quad that clears a target: the white texture over the whole target, tinted `colour`.
 fn full_screen(colour: gfx::Rgba) -> Quad {
     let (width, height) = (
         f32::from(u16::try_from(WIDTH).unwrap_or(0)),
@@ -1683,7 +1589,6 @@ fn full_screen(colour: gfx::Rgba) -> Quad {
     }
 }
 
-/// Appends the quad's four vertices as the vertex block holds them.
 fn push_vertex_bytes(out: &mut Vec<u8>, quad: &Quad) {
     let [left, top, right, bottom] = quad.sampled_uv(1.0);
     let uvs = [[left, top], [left, bottom], [right, top], [right, bottom]];
@@ -1794,11 +1699,10 @@ fn blend_info(write: Write) -> SceGxmBlendInfo {
     }
 }
 
-/// The least side of a swizzled colour surface: GXM refuses a smaller one.
+/// GXM refuses a swizzled colour surface with a smaller side.
 const SWIZZLED_SURFACE_SIDE: u32 = 16;
 
-/// The layout of the A8B8G8R8 copy of a `format` picture of `width` x `height` with `levels` levels: the picture's own,
-/// but linear for a swizzled one with a level too small for a swizzled colour surface, as an edge tile has.
+/// The picture's own layout, but linear when a level is too small for a swizzled colour surface.
 const fn copy_format(format: TexelFormat, levels: u32, width: u32, height: u32) -> TexelFormat {
     let side = if width < height { width } else { height };
     if format.is_swizzled() && side >> levels.saturating_sub(1) >= SWIZZLED_SURFACE_SIDE {
@@ -1808,7 +1712,7 @@ const fn copy_format(format: TexelFormat, levels: u32, width: u32, height: u32) 
     }
 }
 
-/// The texels a row of `width` takes: a linear layout's rows are a multiple of 8.
+/// A linear layout's rows are a multiple of 8 texels.
 const fn row_texels(format: TexelFormat, width: u32) -> u32 {
     if format.is_swizzled() {
         width
@@ -1817,8 +1721,6 @@ const fn row_texels(format: TexelFormat, width: u32) -> u32 {
     }
 }
 
-/// The main memory an A8B8G8R8 copy of a `format` picture of `width` x `height` with `levels` levels takes, laid out
-/// as [`copy_format`] says, its block a multiple of [`UNCACHED_BLOCK`].
 fn copy_bytes(format: TexelFormat, levels: u32, width: u32, height: u32) -> usize {
     let copy = copy_format(format, levels, width, height);
     let bytes: usize = (0..levels)

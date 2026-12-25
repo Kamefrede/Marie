@@ -1,5 +1,3 @@
-//! Hardware audio decoding through `SceAudiodec`: MP3 and ADTS AAC streams to interleaved 16-bit PCM.
-
 use vitasdk_sys::{
     SCE_AUDIODEC_ALIGNMENT_SIZE, SCE_AUDIODEC_TYPE_AAC, SCE_AUDIODEC_TYPE_MP3,
     SCE_AUDIODEC_WORD_LENGTH_16BITS, SceAudiodecCtrl, SceAudiodecInfo, SceAudiodecInfoAac,
@@ -17,7 +15,7 @@ const ADTS_RATES: [u32; 13] = [
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AudioCodec {
-    /// MPEG audio layer III frames, without ID3 tags.
+    /// Without ID3 tags.
     Mp3,
     /// AAC-LC frames, each behind an ADTS header.
     AacAdts,
@@ -32,17 +30,11 @@ impl AudioCodec {
     }
 }
 
-/// One codec's decoder library, initialised for a single stream at a time. Terminates the library on drop.
 pub struct AudioDecoder {
     codec: AudioCodec,
 }
 
 impl AudioDecoder {
-    /// Initialises the decoder library for `codec`.
-    ///
-    /// # Errors
-    ///
-    /// When the library fails to initialise.
     pub fn new(codec: AudioCodec) -> Result<Self, Error> {
         let stream = SceAudiodecInitStreamParam {
             size: struct_size::<SceAudiodecInitStreamParam>(),
@@ -59,12 +51,7 @@ impl AudioDecoder {
         Ok(Self { codec })
     }
 
-    /// Decodes a whole stream frame by frame, handing each frame's interleaved samples to `on_frame`, which must
-    /// copy what it keeps. Returns the sample rate and channel count read from the first frame header.
-    ///
-    /// # Errors
-    ///
-    /// When the first header is not a frame of this codec, or the decoder rejects a frame.
+    /// Hands each frame's interleaved samples to `on_frame`. Returns the sample rate and the channel count.
     pub fn decode(
         &mut self,
         stream: &[u8],
@@ -95,9 +82,7 @@ impl Drop for AudioDecoder {
     }
 }
 
-// A whole song does not fit in memory as PCM (an 11-minute stereo track is 128 MB), so frames are handed out one
-// at a time. Each frame is copied to the start of an aligned buffer: SceAudiodec wants pEs on a 256-byte boundary, and
-// frames sit at arbitrary offsets in the stream.
+// `SceAudiodec` wants pEs on a 256-byte boundary, and frames sit at arbitrary offsets in the stream.
 fn decode_frames(
     ctrl: &mut SceAudiodecCtrl,
     stream: &[u8],
@@ -140,12 +125,11 @@ fn decode_frames(
     Ok(())
 }
 
-/// What the decoder needs to know before the first frame, read from that frame's header.
 struct Header {
     codec: AudioCodec,
     rate: u32,
     channels: u32,
-    /// MP3 only: the MPEG version field, whose four values `SceAudiodec` numbers the same way.
+    /// MP3 only: the header's MPEG version field, whose values `SceAudiodec` shares.
     mpeg_version: u32,
 }
 
@@ -219,7 +203,7 @@ impl Header {
     }
 }
 
-/// A heap buffer whose usable bytes start on a 256-byte boundary, as `SceAudiodec` requires.
+/// A buffer that starts on a 256-byte boundary, as `SceAudiodec` requires.
 struct Aligned {
     storage: Vec<u8>,
     start: usize,
@@ -242,7 +226,6 @@ impl Aligned {
     }
 }
 
-/// The `size` field the SCE structs open with: the struct's size, which is a few dozen bytes.
 fn struct_size<T>() -> u32 {
     u32::try_from(size_of::<T>()).unwrap_or(u32::MAX)
 }

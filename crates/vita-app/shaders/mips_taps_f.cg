@@ -1,6 +1,6 @@
-// Design C: level 1 is not stored. Each level-1 texel is the 2x2 box of level 0, which one bilinear tap at the
-// shared corner of the four texels returns; four of them rounded to 8 bits, as a stored level would be, then
-// filtered bilinearly and blended with level 0 by the LOD's fraction. Tiles are 256 texels, so level 1 is 128.
+// Level 1 is not stored: one bilinear tap at the shared corner of four level-0 texels gives its texel. Four of them
+// are rounded to 8 bits, filtered, and blended with level 0 by the LOD's fraction. Tiles are 256 texels, so level 1 is
+// 128.
 float4 tap(sampler2D tex, float2 corner)
 {
     return floor(tex2D(tex, corner / 128.0) * 255.0 + 0.5) / 255.0;

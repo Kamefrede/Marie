@@ -1,8 +1,6 @@
-//! Slot files in one folder, on the desktop and the Vita alike.
+//! A write goes to a `.new` file, then the old save steps aside as `.old` before `.new` takes the slot's name.
 //!
-//! A write goes to a `.new` file, flushed, then the old save steps aside as `.old` before `.new` takes the slot's name:
-//! no step leaves the slot without a whole save, whether the write fails (a full card) or the power goes. The step aside is ours because the Vita's newlib `rename` removes an
-//! existing target before `sceIoRename`, which refuses one: a crash between the two would lose the save.
+//! The Vita's newlib `rename` removes an existing target first, so a crash inside it would lose the save.
 
 use std::fs;
 use std::io::Write as _;
@@ -11,12 +9,9 @@ use std::path::PathBuf;
 use crate::slot::{Store, Thumbnail};
 
 pub struct Dir {
-    /// The platform's local clock, as [`Store::now`] gives it.
     pub(crate) clock: fn() -> u64,
     pub path: PathBuf,
-    /// The story's frame as last drawn without a screen over it, set by the renderer's read back.
     pub frame: Option<Thumbnail>,
-    /// The platform was asked for a new `frame` and has not handed it over yet.
     pub frame_due: bool,
 }
 
@@ -31,7 +26,6 @@ impl Dir {
     }
 }
 
-/// The steps of a write, in order: a test stops after one to stand in for a crash there.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Step {
     New,
@@ -41,7 +35,6 @@ enum Step {
 }
 
 impl Dir {
-    /// Puts back a slot whose write stopped with the old save set aside, or drops the `.old` once the new one stands.
     fn restore(&self, name: &str) -> std::io::Result<()> {
         let old = self.path.join(format!("{name}.old"));
         if !old.exists() {
@@ -67,7 +60,6 @@ impl Dir {
         fs::create_dir_all(&self.path).map_err(at(&self.path))?;
         self.restore(name).map_err(at(&old))?;
         let mut file = fs::File::create(&new).map_err(at(&new))?;
-        // On the Vita, newlib's `fsync` is `sceIoSyncByFd`.
         file.write_all(bytes)
             .and_then(|()| file.sync_all())
             .map_err(at(&new))?;
@@ -100,7 +92,6 @@ impl Dir {
     }
 }
 
-/// A name and its last extension, as this store writes them: the stand-ins' are lower case.
 fn split(name: &str) -> (&str, Option<&str>) {
     name.rsplit_once('.')
         .map_or((name, None), |(slot, extension)| (slot, Some(extension)))
@@ -117,7 +108,7 @@ impl Store for Dir {
 
     fn list(&self) -> Result<Vec<String>, String> {
         let error = |error| format!("{}: {error}", self.path.display());
-        // Asked first: Vita3K's `read_dir` of a missing folder fails with ENOTDIR, not ENOENT (vita-checks-5).
+        // Vita3K's `read_dir` of a missing folder fails with ENOTDIR instead of ENOENT.
         if !self.path.try_exists().map_err(error)? {
             return Ok(Vec::new());
         }
@@ -197,7 +188,6 @@ mod tests {
         fs::remove_dir_all(&dir.path).unwrap();
     }
 
-    /// A full card fails the `.new` file's write, stood in for by a folder in its place: the old save stays whole.
     #[test]
     fn a_failed_write_keeps_the_old_save() {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -212,7 +202,6 @@ mod tests {
         fs::remove_dir_all(&dir.path).unwrap();
     }
 
-    /// A crash after each step of a write, the folder listed again: never fewer saves, and the slot reads whole.
     #[test]
     fn a_crash_at_any_step_keeps_a_whole_save() {
         for (index, stop) in [Step::New, Step::OldAside, Step::Renamed, Step::Done]
@@ -241,8 +230,7 @@ mod tests {
         }
     }
 
-    /// On Windows a slot another program holds open without delete sharing (a virus scan, a backup) cannot be renamed:
-    /// the write fails, the old save stays whole, and a write after the other program lets go lands.
+    /// Windows cannot rename a file that another program holds open without delete sharing.
     #[cfg(windows)]
     #[test]
     fn a_write_to_a_slot_held_open_elsewhere_keeps_the_old_save() {
@@ -267,7 +255,6 @@ mod tests {
         fs::remove_dir_all(&dir.path).unwrap();
     }
 
-    /// A read before any list finds the save a crash set aside.
     #[test]
     fn a_read_before_a_list_restores_the_set_aside_save() {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))

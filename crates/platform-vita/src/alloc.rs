@@ -1,6 +1,5 @@
-//! The global allocator: the system's, plus a TTY line when an allocation fails, since std's own report goes to a
-//! stderr nothing on the Vita shows, a TTY line per allocation of 1 MiB or more with
-//! the site [`site`] named, and live bytes split by size.
+//! The system's allocator with TTY reports: std's own report of a failed allocation goes to a stderr that the Vita
+//! never shows.
 
 use core::alloc::{GlobalAlloc, Layout};
 use core::ffi::{CStr, c_char};
@@ -13,21 +12,17 @@ use crate::memory::largest_free_block;
 
 pub struct LoggingAlloc;
 
-/// Allocations of at least this many bytes count as large: decoded pictures, rings, whole files. newlib's `mallinfo`
-/// gives the heap's total only; the split says which sizes hold it.
+/// In bytes. newlib's `mallinfo` gives only the heap's total.
 const LARGE: usize = 256 << 10;
 
-/// Allocations of at least this many bytes are logged as they happen, so the TTY says which sizes fill the heap.
 const LOGGED: usize = 1 << 20;
 
-/// The small allocations' classes: up to 1 KiB, 16 KiB and 64 KiB, then the rest below [`LARGE`].
 const CLASSES: [usize; 3] = [1 << 10, 16 << 10, 64 << 10];
 
 static SMALL_BYTES: [AtomicUsize; 4] = [const { AtomicUsize::new(0) }; 4];
 static LARGE_BYTES: AtomicUsize = AtomicUsize::new(0);
 static LARGE_COUNT: AtomicUsize = AtomicUsize::new(0);
 
-/// The least [`largest_free_block`] was after an allocation of [`LARGE`] bytes or more.
 static LEAST_FREE_BLOCK: AtomicUsize = AtomicUsize::new(usize::MAX);
 
 pub fn least_free_block() -> usize {
@@ -45,12 +40,11 @@ pub fn heap_split() -> ([usize; 4], usize, usize) {
     )
 }
 
-/// Per thread, the site its allocations come from, named in the 1 MiB log. A fixed table, since the allocator may not
-/// allocate; a thread past the table's end logs no site.
+/// The site of each thread's allocations. The table is fixed because the allocator may not allocate.
 static SITE_THREADS: [AtomicI32; 8] = [const { AtomicI32::new(0) }; 8];
 static SITES: [AtomicPtr<c_char>; 8] = [const { AtomicPtr::new(core::ptr::null_mut()) }; 8];
 
-/// Names the site of the current thread's next allocations in the 1 MiB log.
+/// Names the site that the current thread's next large allocations are logged with.
 pub fn site(tag: &'static CStr) {
     // SAFETY: takes no arguments and only reads the calling thread's id.
     let thread = unsafe { sceKernelGetThreadId() };

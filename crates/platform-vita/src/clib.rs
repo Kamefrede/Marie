@@ -1,4 +1,4 @@
-//! PNG and WebP decoding through the `VitaSDK`'s C libpng and libwebp, the comparison against the pure-Rust decoders.
+//! PNG and WebP decoding through the `VitaSDK`'s libpng and libwebp.
 
 use core::ffi::{c_char, c_int, c_void};
 
@@ -7,7 +7,7 @@ use crate::Error;
 const PNG_IMAGE_VERSION: u32 = 1;
 const PNG_FORMAT_RGBA: u32 = 0x03;
 
-/// libpng's `png_image`, the simplified read API's state (png.h).
+/// libpng's `png_image` (png.h).
 #[repr(C)]
 struct PngImage {
     opaque: *mut c_void,
@@ -38,7 +38,7 @@ unsafe extern "C" {
     fn png_image_free(image: *mut PngImage);
 }
 
-// libpng's inflate calls; after libpng so the static link resolves them.
+// zlib comes after libpng so that the static link resolves its symbols.
 #[link(name = "z", kind = "static")]
 unsafe extern "C" {}
 
@@ -59,11 +59,6 @@ unsafe extern "C" {
     ) -> *mut u8;
 }
 
-/// Decodes a PNG file with libpng into `rgba` (RGBA8, rows packed), replacing its contents. Returns width and height.
-///
-/// # Errors
-///
-/// When libpng rejects the file.
 pub fn decode_png(file: &[u8], rgba: &mut Vec<u8>) -> Result<(u32, u32), Error> {
     let mut image = PngImage {
         opaque: core::ptr::null_mut(),
@@ -94,8 +89,8 @@ pub fn decode_png(file: &[u8], rgba: &mut Vec<u8>) -> Result<(u32, u32), Error> 
     };
     rgba.clear();
     rgba.resize(width as usize * height as usize * 4, 0);
-    // SAFETY: `rgba` holds `height` rows of `stride` bytes, exactly what an RGBA8 read of this image writes.
-    // A successful or failed finish_read frees `opaque` itself.
+    // SAFETY: `rgba` holds `height` rows of `stride` bytes, what an RGBA8 read of this image writes. finish_read frees
+    // `opaque` itself.
     let finished = unsafe {
         png_image_finish_read(
             &raw mut image,
@@ -111,11 +106,6 @@ pub fn decode_png(file: &[u8], rgba: &mut Vec<u8>) -> Result<(u32, u32), Error> 
     Ok((width, height))
 }
 
-/// Decodes a WebP file with libwebp into `rgba` (RGBA8, rows packed), replacing its contents. Returns width and height.
-///
-/// # Errors
-///
-/// When libwebp rejects the file.
 pub fn decode_webp(file: &[u8], rgba: &mut Vec<u8>) -> Result<(u32, u32), Error> {
     let (width, height) = webp_size(file)?;
     rgba.clear();
@@ -123,11 +113,6 @@ pub fn decode_webp(file: &[u8], rgba: &mut Vec<u8>) -> Result<(u32, u32), Error>
     decode_webp_into(file, rgba)
 }
 
-/// Decodes a WebP file with libwebp into the front of `rgba` (RGBA8, rows packed). Returns width and height.
-///
-/// # Errors
-///
-/// When libwebp rejects the file or `rgba` is too small for it.
 pub fn decode_webp_into(file: &[u8], rgba: &mut [u8]) -> Result<(u32, u32), Error> {
     let (width, height) = webp_size(file)?;
     let stride = width as usize * 4;

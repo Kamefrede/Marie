@@ -1,4 +1,4 @@
-//! Sony's runtime Cg compiler, libshacccg.suprx, loaded from the user's own copy at run time.
+//! Sony's runtime Cg compiler, libshacccg.suprx, loaded from the user's own copy.
 
 use core::ffi::{CStr, c_char, c_int, c_uint, c_void};
 use core::fmt::Write as _;
@@ -62,7 +62,7 @@ type OpenFile = unsafe extern "C" fn(
     *mut *const c_char,
 ) -> *const SourceFile;
 
-/// `SceShaccCgCallbackList`: six callbacks, of which only `open_file` is replaced.
+/// `SceShaccCgCallbackList`.
 #[repr(C)]
 struct CallbackList {
     open_file: Option<OpenFile>,
@@ -86,8 +86,8 @@ struct CompileOutput {
     diagnostics: *const DiagnosticMessage,
 }
 
-/// The source `open_file` serves. The compiler may hand the callback its own copy of the options, so the
-/// source travels beside them, not inside; `COMPILE` keeps one compile at a time.
+/// The compiler may hand `open_file` its own copy of the options, so the source travels beside them. `COMPILE` keeps
+/// one compile at a time.
 static SOURCE: AtomicPtr<SourceFile> = AtomicPtr::new(core::ptr::null_mut());
 static COMPILE: Mutex<()> = Mutex::new(());
 
@@ -113,7 +113,7 @@ unsafe extern "C" {
     ) -> c_int;
 }
 
-// Weak: the module is loaded at run time from the user's own copy, and an app without it still boots.
+// Weak, so an app without the module still boots.
 #[link(name = "SceShaccCg_stub_weak", kind = "static")]
 unsafe extern "C" {
     fn sceShaccCgSetDefaultAllocator(
@@ -132,23 +132,18 @@ unsafe extern "C" {
     fn sceShaccCgGetVersionString() -> *const c_char;
 }
 
-/// Which GPU stage a shader is for.
 #[derive(Clone, Copy)]
 pub enum Stage {
     Vertex,
     Fragment,
 }
 
-/// libshacccg, loaded and started. The `SceShaccCg` imports link weakly, so they resolve only while a value lives.
+/// The weak `SceShaccCg` imports resolve only while a value lives.
 pub struct ShaderCompiler {
     module: c_int,
 }
 
 impl ShaderCompiler {
-    /// Loads and starts the module at `path`, such as `ur0:data/libshacccg.suprx`.
-    ///
-    /// # Errors
-    /// The module manager's code when the file is missing or not a loadable module.
     pub fn load(path: &CStr) -> Result<Self, Error> {
         // SAFETY: `path` is NUL-terminated, the module takes no arguments, and null option and status
         // pointers are documented as "none".
@@ -170,7 +165,6 @@ impl ShaderCompiler {
         Ok(compiler)
     }
 
-    /// The compiler's own version string.
     #[must_use]
     pub fn version(&self) -> String {
         // SAFETY: the module is loaded; it returns null or a static NUL-terminated string.
@@ -184,11 +178,7 @@ impl ShaderCompiler {
             .into_owned()
     }
 
-    /// Compiles the Cg `source`, entry point `main`, to a GXP program. `precise` turns off the compiler's fast math
-    /// and fast precision, whatever their defaults are.
-    ///
-    /// # Errors
-    /// [`Error::Compile`] with the diagnostics when the compiler produced no program.
+    /// `precise` turns off the compiler's fast math and fast precision.
     pub fn compile(&self, source: &str, stage: Stage, precise: bool) -> Result<Vec<u8>, Error> {
         let size =
             u32::try_from(source.len()).map_err(|_| Error::Invalid("shader source over 4 GiB"))?;
@@ -243,10 +233,6 @@ impl ShaderCompiler {
         result
     }
 
-    /// Releases the compiler and stops and unloads the module.
-    ///
-    /// # Errors
-    /// The module manager's code when the module would not stop or unload.
     pub fn unload(self) -> Result<(), Error> {
         let compiler = ManuallyDrop::new(self);
         compiler.stop()
@@ -276,20 +262,16 @@ impl Drop for ShaderCompiler {
     }
 }
 
-/// libshacccg's allocator callback: the C heap.
 unsafe extern "C" fn heap_alloc(size: c_uint) -> *mut c_void {
     // SAFETY: malloc accepts any size and returns null on failure, which libshacccg handles.
     unsafe { malloc(size as usize) }
 }
 
-/// libshacccg's free callback: the C heap.
 unsafe extern "C" fn heap_free(pointer: *mut c_void) {
     // SAFETY: libshacccg passes back only pointers `heap_alloc` returned, or null.
     unsafe { free(pointer) };
 }
 
-/// Copies the program out of a compile output, or gathers its diagnostics.
-///
 /// # Safety
 /// `output` must be a live output of sceShaccCgCompileProgram.
 unsafe fn read_output(output: &CompileOutput) -> Result<Vec<u8>, Error> {

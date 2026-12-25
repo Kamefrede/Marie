@@ -1,17 +1,7 @@
-//! Scripts for tests, in the shape the real `exec.dat` has.
-//!
-//! - `main` calls the function `maliescenario`, and the story's labels stand inside it, so the story runs one call deep.
-//! - A page is one message: `_ms_message`, then `_ms_out` and `_ms_pause` for each segment but the last, `_ms_out`,
-//!   `_ms_page` and `_ms_clear`. Each is a function, so a page waits two calls deep, under a label that is not the story's.
-//! - A timed wait, a film, a label's name and nearly every other message go through a function of their own too.
-//! - A choice, a voice and the title point are sent from the story itself. The branch on a pick stands among the
-//!   compiler's `$L` labels, and so does all the story after it up to its next label.
-//!
-//! [`Script`] panics on a page out of that order. The counts are in `research/script-shape.md`.
+//! Scripts for tests, in the shape of the real `exec.dat`. [`Script`] panics on a page whose calls are out of order.
 
 use format::exec::{Exec, Function, Label, Variable};
 
-/// The story label a [`Script`] opens with.
 pub const STORY: &str = "story";
 
 const TAG: u8 = 0;
@@ -41,16 +31,14 @@ const ARGUMENT: u8 = 0x2E;
 const ENTER: u8 = 0x31;
 const LEAVE: u8 = 0x33;
 
-/// Variable memory below this is the test's own; the script keeps its window handle and its last pick above.
+/// Memory below this is the test's own. The script keeps its window handle and its last pick above.
 const OWN_MEMORY: u32 = 0x100;
 const WINDOW: u32 = OWN_MEMORY;
 const PICKED: u32 = OWN_MEMORY + 4;
 const MEMORY_SIZE: u32 = OWN_MEMORY + 8;
 
-/// The choice message that marks an option the player can pick.
 const ENABLED: u32 = 0x1_0000;
 
-/// What a script function sends as its message's two words.
 #[derive(Clone, Copy)]
 enum Words {
     None,
@@ -59,7 +47,7 @@ enum Words {
     Both,
 }
 
-/// The script's functions that send one message each, by message number.
+/// The functions that send one message each, by message number.
 const SENDERS: [(u32, &str, Words); 21] = [
     (104, "MALIE_TEXTSPEED", Words::Both),
     (105, "MALIE_FONTSIZE", Words::First),
@@ -83,24 +71,18 @@ const SENDERS: [(u32, &str, Words); 21] = [
     (250, "MALIE_LABLE", Words::Second),
     (1000, "MALIE_END", Words::None),
 ];
-/// `MALIE_MOVIE` takes both words, the film's name last.
 const MOVIE: (u32, &str, Words) = (240, "MALIE_MOVIE", Words::Both);
-/// The messages the real script sends from where it stands: the choice's three, the voice and the title point. A
-/// character's move, 158 to 162, comes from inside `MALIE_CHARMOVE`; none of the five waits.
+/// The messages the real script sends without a function of their own.
 const SENT_DIRECTLY: [u32; 10] = [115, 116, 117, 142, 157, 158, 159, 160, 161, 162];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Page {
     Clear,
-    /// A message joined the page and its next segment is not shown yet.
     Joined,
-    /// `_ms_out` showed a segment, which no wait has held yet.
     Out,
-    /// `_ms_page` held the last segment.
     Turned,
 }
 
-/// A place to jump to that the code has not reached yet.
 #[must_use]
 #[derive(Clone, Copy)]
 pub struct Ahead(usize);
@@ -128,7 +110,6 @@ fn offset(length: usize) -> u32 {
 }
 
 impl Script {
-    /// A script that starts its story at once, under [`STORY`].
     #[must_use]
     pub fn new() -> Self {
         let mut script = Self::behind(|_| {});
@@ -136,7 +117,6 @@ impl Script {
         script
     }
 
-    /// A script whose `main` runs `opening` before the story starts, under no label yet.
     #[must_use]
     pub fn behind(opening: impl FnOnce(&mut Self)) -> Self {
         let mut script = Self {
@@ -157,7 +137,7 @@ impl Script {
                 offset: 0,
             });
         }
-        // As the real script's, the functions stand before `main`; a function at 0 would be a native.
+        // A function at 0 would be a native.
         script.code.push(END);
         for (message, name, words) in SENDERS.into_iter().chain([MOVIE]) {
             script.function(message, name, words);
@@ -193,7 +173,6 @@ impl Script {
         self.code.extend([LEAVE, arguments]);
     }
 
-    /// A script function that starts here, with the label the real script gives each.
     fn define(&mut self, name: &str) -> u32 {
         let id = offset(self.functions.len());
         self.functions.push(Function {
@@ -218,7 +197,6 @@ impl Script {
         self.code.extend(value.to_le_bytes());
     }
 
-    /// `FrameLayer_SendMessage` with the window and `message` ahead of the words already pushed.
     fn send_pushed(&mut self, message: u32, arguments: u8) {
         self.push(100);
         self.push(message - 100);
@@ -228,7 +206,6 @@ impl Script {
             .extend([LOAD, CALL_NATIVE, SEND_MESSAGE, arguments, POP]);
     }
 
-    /// Where the next instruction goes.
     #[must_use]
     pub fn here(&self) -> u32 {
         offset(self.code.len())
@@ -242,7 +219,6 @@ impl Script {
         vm::DATA_BASE + at
     }
 
-    /// The next message's text, ended here. A message without one has no letters.
     pub fn text(&mut self, text: &str) -> &mut Self {
         let start = offset(self.messages.len());
         self.messages
@@ -251,10 +227,6 @@ impl Script {
         self
     }
 
-    /// A variable of the test's at `address`.
-    ///
-    /// # Panics
-    /// When it lies past the test's own memory.
     pub fn variable(&mut self, name: &str, class: u32, address: u32) -> &mut Self {
         assert!(address < OWN_MEMORY, "{name} lies past a test's own memory");
         self.variables.push(Variable {
@@ -267,10 +239,6 @@ impl Script {
         self
     }
 
-    /// Message `message` with its two words, through the function the real script sends it by.
-    ///
-    /// # Panics
-    /// When the real script has no function for it, or the page's messages come out of order.
     pub fn send(&mut self, message: u32, first: u32, second: u32) -> &mut Self {
         if SENT_DIRECTLY.contains(&message) {
             self.push(second);
@@ -309,12 +277,10 @@ impl Script {
         self
     }
 
-    /// `message`'s page: shown whole, a wait, cleared.
     pub fn page(&mut self, message: u32) -> &mut Self {
         self.segments(message, 1)
     }
 
-    /// `message`'s page in `count` segments, a click pause after each but the last.
     pub fn segments(&mut self, message: u32, count: usize) -> &mut Self {
         self.message(message);
         for _ in 1..count {
@@ -323,22 +289,18 @@ impl Script {
         self.out().turn()
     }
 
-    /// `_ms_message`: `message` joins the page.
     pub fn message(&mut self, message: u32) -> &mut Self {
         self.send(224, 0, message)
     }
 
-    /// `_ms_out`: the page's next segment shows.
     pub fn out(&mut self) -> &mut Self {
         self.send(223, 0, 0)
     }
 
-    /// `_ms_pause`: a click pause inside a page.
     pub fn pause(&mut self) -> &mut Self {
         self.send(221, 0, 0)
     }
 
-    /// `_ms_page` and `_ms_clear`: the page's end.
     pub fn turn(&mut self) -> &mut Self {
         self.send(220, 0, 0).send(222, 0, 0)
     }
@@ -357,18 +319,15 @@ impl Script {
         self
     }
 
-    /// `MALIE_WAIT`.
     pub fn wait(&mut self, ms: u32) -> &mut Self {
         self.send(106, ms, 0)
     }
 
-    /// `MALIE_MOVIE`.
     pub fn film(&mut self, name: &str) -> &mut Self {
         let name = self.string(name);
         self.send(240, 0, name)
     }
 
-    /// `MALIE_NAME`: who speaks.
     pub fn speaker(&mut self, name: &str) -> &mut Self {
         let name = self.string(name);
         self.send(172, 0, name)
@@ -379,25 +338,22 @@ impl Script {
         self.send(142, 0, name)
     }
 
-    /// A story label, which says its name to the engine as the real ones do (`MALIE_LABLE`).
     pub fn label(&mut self, name: &str) -> &mut Self {
         self.silent_label(name);
         let name = self.string(name);
         self.send(250, 0, name)
     }
 
-    /// A story label with no `MALIE_LABLE`, as 84 of the real ones and those a splice adds.
     pub fn silent_label(&mut self, name: &str) -> &mut Self {
         self.name_here(name);
         self
     }
 
-    /// `MALIE_END`: the scenario ends and the title comes back.
     pub fn scenario_end(&mut self) -> &mut Self {
         self.send(1000, 0, 0)
     }
 
-    /// A choice of `options`, each with whether the player can pick it. A pick's number is its place among them.
+    /// Each option carries whether the player can pick it. A pick's number is its place among them.
     pub fn choice(&mut self, options: &[(&str, bool)]) -> &mut Self {
         self.send(115, 0, 0);
         for (number, (text, enabled)) in (0..).zip(options) {
@@ -412,7 +368,6 @@ impl Script {
         self.land(on)
     }
 
-    /// Runs `arm` when the last choice's pick was option `number`.
     pub fn picked(&mut self, number: u32, arm: impl FnOnce(&mut Self)) -> &mut Self {
         self.push(PICKED);
         self.code.push(LOAD);
@@ -423,13 +378,11 @@ impl Script {
         self.land(past)
     }
 
-    /// Leaves `System_GetResult`'s value on the stack.
     pub fn result(&mut self) -> &mut Self {
         self.code.extend([CALL_NATIVE, GET_RESULT, 0]);
         self
     }
 
-    /// Leaves the variable at `address` on the stack.
     pub fn load(&mut self, address: u32) -> &mut Self {
         self.push(address);
         self.code.push(LOAD);
@@ -449,7 +402,6 @@ impl Script {
         self
     }
 
-    /// The script stops here.
     pub fn stop(&mut self) -> &mut Self {
         self.code.push(END);
         self
@@ -459,7 +411,7 @@ impl Script {
         self.ahead(JUMP)
     }
 
-    /// Jumps when the value on the stack is 0, and goes on past a `$L` label when not, as the compiler writes an `if`.
+    /// Jumps when the value on the stack is 0, as the compiler writes an `if`.
     pub fn unless(&mut self) -> Ahead {
         let past = self.ahead(JUMP_IF_CLEAR);
         let on = self.jump();
@@ -467,7 +419,6 @@ impl Script {
         past
     }
 
-    /// Jumps when the value on the stack is set.
     pub fn when(&mut self) -> Ahead {
         self.ahead(JUMP_IF_SET)
     }
@@ -477,7 +428,6 @@ impl Script {
         Ahead(self.code.len() - 4)
     }
 
-    /// `ahead` leads here, under a `$L` label of the compiler's.
     pub fn land(&mut self, ahead: Ahead) -> &mut Self {
         let here = self.here();
         self.code[ahead.0..ahead.0 + 4].copy_from_slice(&here.to_le_bytes());
@@ -486,17 +436,12 @@ impl Script {
         self
     }
 
-    /// Jumps to code already written.
     pub fn back_to(&mut self, target: u32) -> &mut Self {
         self.code.push(JUMP);
         self.code.extend(target.to_le_bytes());
         self
     }
 
-    /// The script, its story ended by `maliescenario`'s return and `system_onInit` after it, as the real one's.
-    ///
-    /// # Panics
-    /// When a page is left open.
     #[must_use]
     pub fn build(&mut self) -> Exec {
         assert_eq!(self.page, Page::Clear, "the script leaves a page open");

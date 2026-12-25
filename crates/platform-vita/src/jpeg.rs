@@ -1,9 +1,5 @@
-//! Hardware JPEG decoding through `SceJpeg`'s MJPEG decoder: decode to YCbCr, then colour-convert to RGBA.
-//!
-//! The decoder takes baseline 4:2:0 or 4:2:2 JPEGs from 64x64 up to 2032x1088 (`Vita3K`'s `SceJpegUser.cpp` checks
-//! the same). Its buffers sit in one video memory (CDRAM) block: on hardware `sceJpegGetOutputInfo` and the decode
-//! return 0x80650053 for input in physically contiguous or ordinary main memory, and accept it only in CDRAM
-//! (art-bench `jpeg-probe`, hardware session 2).
+//! Hardware JPEG decoding through `SceJpeg`. It takes baseline 4:2:0 or 4:2:2 files from 64x64 up to 2032x1088, and on
+//! hardware it accepts input only in CDRAM (0x80650053 otherwise).
 
 use core::ffi::c_void;
 
@@ -17,9 +13,7 @@ use vitasdk_sys::{
 
 use crate::{Error, check};
 
-// vita-headers declares this with `mode` third, but the firmware takes the output buffer third: a hook on a retail
-// game (GrapheneCt/HonRipper) and Vita3K's SceJpegUser.cpp both use this order. With the header's order the output
-// pointer receives `mode`, 0, and Vita3K decodes into nothing, leaving the planes zero.
+// vita-headers declares `mode` third, but the firmware takes the output buffer third.
 unsafe extern "C" {
     #[link_name = "sceJpegDecodeMJpegYCbCr"]
     fn decode_mjpeg_ycbcr(
@@ -40,8 +34,6 @@ const PIXEL_RGBA8888: i32 = 0;
 const BLOCK_ALIGN: usize = 256 * 1024;
 const BUFFER_ALIGN: usize = 256;
 
-/// The MJPEG library with its buffers, sized for JPEGs up to the size given to [`Mjpeg::new`]. Finishes the
-/// library on drop.
 pub struct Mjpeg {
     uid: i32,
     base: *mut u8,
@@ -51,12 +43,6 @@ pub struct Mjpeg {
 }
 
 impl Mjpeg {
-    /// Initialises the MJPEG library and allocates buffers for files up to `max_file_bytes` decoding to at most
-    /// `max_width` by `max_height` pixels.
-    ///
-    /// # Errors
-    ///
-    /// When the library or the memory block fails to initialise.
     pub fn new(max_file_bytes: usize, max_width: u32, max_height: u32) -> Result<Self, Error> {
         let pixels = max_width as usize * max_height as usize;
         let input_capacity = max_file_bytes.next_multiple_of(BUFFER_ALIGN);
@@ -98,12 +84,7 @@ impl Mjpeg {
         Ok(mjpeg)
     }
 
-    /// Decodes one JPEG file and returns its width, height and RGBA8 pixels (rows packed). The pixels live in
-    /// CDRAM owned by `self` until the next decode.
-    ///
-    /// # Errors
-    ///
-    /// When the file is larger than the buffers or the decoder rejects it.
+    /// The RGBA8 pixels, rows packed, stay valid until the next decode.
     pub fn decode(&mut self, file: &[u8]) -> Result<(u32, u32, &[u8]), Error> {
         if file.len() > self.input_capacity {
             return Err(Error::Invalid("jpeg file larger than its buffer"));
@@ -149,10 +130,10 @@ impl Mjpeg {
                 0,
             )
         })?;
-        // The decode returns the YCbCr pitch as width << 16 | height; the conversion takes it as its size.
+        // The decode returns the YCbCr pitch as width << 16 | height.
         let xy_size = pitch.cast_unsigned();
         let frame_width = i32::from(info.width);
-        // Sampling is the colour space's low half, 0x202 for 4:2:0 and 0x201 for 4:2:2.
+        // 0x202 for 4:2:0 and 0x201 for 4:2:2.
         let sampling = info.colorSpace & 0xFFFF;
         // SAFETY: `ycbcr` holds the decoded planes and `rgba` holds `rgba_capacity` >= width * height * 4 bytes.
         check("sceJpegMJpegCsc", unsafe {
@@ -175,8 +156,6 @@ impl Drop for Mjpeg {
     }
 }
 
-/// The memory a [`probe`] puts the JPEG input in: physically contiguous uncached or cached, video memory (what
-/// [`Mjpeg`] uses), or ordinary cached user memory as the control.
 #[derive(Clone, Copy)]
 pub enum ProbeMemory {
     PhycontNc,
@@ -208,33 +187,23 @@ impl ProbeMemory {
     }
 }
 
-/// What one [`probe`] placement returned. `decode` is set only when `output_info` passed.
+/// `decode` is set only when `output_info` passed.
 pub struct ProbeOutcome {
     pub output_info: i32,
     pub width: u16,
     pub height: u16,
     pub output_size: u32,
     pub decode: Option<i32>,
-    /// Non-zero bytes in the decoded YCbCr planes, which start zeroed: 0 means the decoder wrote nothing.
+    /// The planes start zeroed, so 0 means the decoder wrote nothing.
     pub ycbcr_nonzero: usize,
 }
 
-/// 1 MiB is a whole unit of every probed memory type.
+/// A whole unit of every probed memory type.
 const PROBE_BLOCK: usize = 1024 * 1024;
-/// Where the YCbCr output starts in the input's block: past any probed input offset plus a 256 KiB file.
 const PROBE_YCBCR_OFFSET: usize = PROBE_BLOCK / 2;
 
-/// Calls `sceJpegGetOutputInfo` on `file` in one memory placement, and decodes to YCbCr when that passes.
-///
-/// The file is copied `input_offset` bytes into a fresh block of `memory`. The output-info struct is on this
-/// thread's stack or, when `info_in_phycont`, at the start of its own uncached physically contiguous block. The
-/// YCbCr output goes in the input's block. Initialises and finishes the library around the calls and frees every
-/// block on every path.
-///
-/// # Errors
-///
-/// When the file does not fit, or the library or a block fails to initialise. The probed calls' codes are in the
-/// outcome, not errors.
+/// Puts the input `input_offset` bytes into a block of `memory`. The probed calls' codes are in the outcome instead of
+/// being errors.
 pub fn probe(
     file: &[u8],
     memory: ProbeMemory,
@@ -303,7 +272,6 @@ pub fn probe(
     Ok(outcome)
 }
 
-/// The MJPEG library, finished on drop.
 struct Library;
 
 impl Library {
@@ -321,7 +289,6 @@ impl Drop for Library {
     }
 }
 
-/// One `PROBE_BLOCK` memory block, freed on drop.
 struct Block {
     uid: i32,
     base: *mut c_void,

@@ -1,27 +1,21 @@
-//! The slot files: one file a slot, our own head before the [`Save`], kept by a platform's [`Store`].
+//! A slot file: `MRSH`, a `u32` version, the CRC-32 of every byte after it, the `u64` time of the save, the head's
+//! length, the head, then the save's bytes.
 //!
-//! A file is `MRSH`, a `u32` version, the CRC-32 of every byte after it, the `u64` time of the save, the head's length,
-//! the head (the comment, the label id, the thumbnail), then the save's bytes. The time is the player's local clock, in
-//! seconds since 1970. The PC shows the file's write time (`FindFirstFileW`, screens-10), which a copy from a backup can
-//! change, so ours is kept in the file.
+//! The time is in the file because a copy from a backup can change the file's own.
 
 use crate::{Reader, Save, Writer};
 
 const MAGIC: &[u8; 4] = b"MRSH";
 pub const HEAD_VERSION: u32 = 2;
-/// The bytes up to the checksum's end, then those up to the end of the save's rank.
+/// The end of the checksum, then the end of the save's rank.
 const CHECKED_FROM: usize = 12;
 pub(crate) const RANKED: usize = CHECKED_FROM + 8;
-/// Slots the Save and Load screens page through: 8 pages of 6 (`itemMax: 48`, screens-8).
 pub const SLOTS: u32 = 48;
-/// The thumbnail's stored size, the PC's (its config defaults at `0x638ca0`).
-///
-/// The 16:9 frame is squeezed to 4:3, then drawn into the slot's `item_thumbnl` rect. At 960x544 this beats storing
-/// the rect's own 197x111 (files-24).
+/// The PC's size: the 16:9 frame is squeezed to 4:3, and the slot's rect stretches it back.
 pub const THUMB_WIDTH: u16 = 213;
 pub const THUMB_HEIGHT: u16 = 160;
 const THUMB_BYTES: usize = THUMB_WIDTH as usize * THUMB_HEIGHT as usize * 4;
-/// The longest comment a head keeps, in bytes.
+/// In bytes.
 pub const COMMENT_MAX: usize = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -31,7 +25,6 @@ pub enum Kind {
     Auto,
 }
 
-/// A slot: its kind and its number from 1, as the PC's `Save <n>`, `Quick Save <n>` and `Auto Save <n>`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Slot {
     pub kind: Kind,
@@ -72,13 +65,11 @@ impl Slot {
     }
 }
 
-/// The story's frame without any screen over it, RGBA8, [`THUMB_WIDTH`] × [`THUMB_HEIGHT`]: six are 0.8 MiB.
+/// RGBA8, [`THUMB_WIDTH`] × [`THUMB_HEIGHT`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Thumbnail(pub Vec<u8>);
 
 impl Thumbnail {
-    /// A whole RGBA8 frame `width` × `height` averaged down to the thumbnail, each texel the mean of the frame's
-    /// texels it covers, as the PC's `0x61ba70`. Every platform's capture ends here.
     #[must_use]
     pub fn scaled(width: usize, height: usize, rgba: &[u8]) -> Self {
         let (out_width, out_height) = (usize::from(THUMB_WIDTH), usize::from(THUMB_HEIGHT));
@@ -109,57 +100,42 @@ impl Thumbnail {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Head {
     pub comment: String,
-    /// The script label the story stood in, for the slot's title.
+    /// The script label the story stood in.
     pub label: u32,
     pub thumbnail: Thumbnail,
 }
 
-/// Where a platform keeps the slot files. A write goes to a new file that is then renamed over the old one, so a
-/// crash or a full card leaves the old save whole.
+/// A crash or a full card during a write must leave the old save whole.
 pub trait Store {
-    /// The player's local clock, in seconds since 1970: what a save made now carries.
+    /// The player's local clock, in seconds since 1970.
     fn now(&self) -> u64;
-    /// Every file's name.
-    /// # Errors
-    /// When the store cannot be listed.
     fn list(&self) -> Result<Vec<String>, String>;
     /// The file's first `len` bytes, or all of it when shorter.
-    /// # Errors
-    /// When the file cannot be read.
     fn read(&self, name: &str, len: usize) -> Result<Vec<u8>, String>;
-    /// # Errors
-    /// When the new file cannot be written or renamed; the old one then stands.
     fn write(&mut self, name: &str, bytes: &[u8]) -> Result<(), String>;
-    /// [`Store::write`], the file it replaces kept as `previous`.
-    /// # Errors
-    /// As [`Store::write`]'s.
+    /// Keeps the replaced file as `previous`.
     fn write_over(&mut self, name: &str, previous: &str, bytes: &[u8]) -> Result<(), String>;
-    /// The story's frame as it stands without any screen over it, scaled to the thumbnail.
-    /// # Errors
-    /// When the platform cannot read its frame back.
     fn thumbnail(&mut self) -> Result<Thumbnail, String>;
-    /// Whether the platform is still making the thumbnail it was asked for: a save waits until it is there.
+    /// A save waits while this is true.
     fn thumbnail_due(&self) -> bool {
         false
     }
-    /// Whether [`Store::list`] and a whole [`Store::read`] of each of `slots` answer without waiting for the card. If not,
-    /// the store reads them meanwhile: ask again next frame.
+    /// Whether [`Store::list`] and a whole [`Store::read`] of each slot answer without waiting for the card. If not,
+    /// the store reads them meanwhile.
     fn ready(&mut self, _slots: &[Slot]) -> bool {
         true
     }
-    /// Whether a write that returned is still on its way: it is safe, or in [`Store::take_failed`], once none is.
+    /// Whether a write that returned is still on its way.
     fn writing(&self) -> bool {
         false
     }
-    /// Waits until no write is on its way.
     fn wait(&self) {}
-    /// The errors of the writes that failed after they returned, since the last call.
+    /// The errors of writes that failed after they returned, since the last call.
     fn take_failed(&mut self) -> Vec<String> {
         Vec::new()
     }
 }
 
-/// What a slot shows on the Save and Load screens.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum State {
     Empty,
@@ -167,22 +143,18 @@ pub enum State {
         head: Head,
         time: u64,
     },
-    /// A file this build cannot read, with its name and why: shown as such, and overwritten only after a question.
+    /// The file name and why it cannot be read.
     Unreadable(String),
-    /// A file from a newer build: shown as such, and overwritten only after a question.
     Newer(u32),
 }
 
 impl State {
-    /// Whether saving over the slot asks first.
     #[must_use]
     pub const fn asks_before_save(&self) -> bool {
         !matches!(self, Self::Empty)
     }
 }
 
-/// # Errors
-/// When the head's fields do not fit: a comment over [`COMMENT_MAX`] bytes or a thumbnail of the wrong size.
 fn to_bytes(head: &Head, rank: u64, time: u64, save: &Save) -> Result<Vec<u8>, String> {
     if head.comment.len() > COMMENT_MAX {
         return Err(format!("a comment of {} bytes", head.comment.len()));
@@ -251,10 +223,7 @@ fn parse(bytes: &[u8]) -> Result<Parsed<'_>, String> {
     ))
 }
 
-/// Every slot of `kind` the store holds, by number, with its state for a game of `script` ([`Save::script`]); a missing number is [`State::Empty`].
-/// # Errors
-/// When the store cannot be listed. A file that cannot be read or parsed, or whose save this build cannot load, is
-/// [`State::Unreadable`], not an error.
+/// A file that cannot be read or loaded is [`State::Unreadable`], and a missing number is [`State::Empty`].
 pub fn page(
     store: &impl Store,
     kind: Kind,
@@ -288,7 +257,6 @@ pub fn page(
         .collect())
 }
 
-/// The rank a slot file of this version carries, read from its first bytes alone.
 fn rank(prefix: &[u8]) -> Option<u64> {
     let ours = prefix.starts_with(MAGIC) && prefix.get(4..8)? == HEAD_VERSION.to_le_bytes();
     ours.then_some(u64::from_le_bytes(
@@ -296,11 +264,8 @@ fn rank(prefix: &[u8]) -> Option<u64> {
     ))
 }
 
-/// The newest slot of `kind` with its rank, which counts the kind's saves: the clock may go back, at summer time's end
-/// or when the Vita's battery ran empty.
-///
-/// A file that gives no rank is older than any that does, and
-/// a damaged one still counts: Quick Load names the newest save rather than load an older one in its place.
+/// The rank counts the kind's saves, because the clock can go back. A damaged file still counts, so Quick Load never
+/// loads an older save in its place.
 fn newest_ranked(store: &impl Store, kind: Kind) -> Result<Option<(Slot, u64)>, String> {
     let entries = store.list()?;
     Ok(entries
@@ -314,15 +279,10 @@ fn newest_ranked(store: &impl Store, kind: Kind) -> Result<Option<(Slot, u64)>, 
         .max_by_key(|(slot, rank)| (*rank, slot.number)))
 }
 
-/// The slot of `kind` saved last, a damaged one too.
-/// # Errors
-/// When the store cannot be listed.
 pub fn newest(store: &impl Store, kind: Kind) -> Result<Option<Slot>, String> {
     Ok(newest_ranked(store, kind)?.map(|(slot, _)| slot))
 }
 
-/// # Errors
-/// When the file is missing, unreadable, newer, or its save is not of this build.
 pub fn load(store: &impl Store, slot: Slot) -> Result<(Head, Save), String> {
     let name = slot.file_name();
     let bytes = store.read(&name, usize::MAX)?;
@@ -337,24 +297,19 @@ pub fn load(store: &impl Store, slot: Slot) -> Result<(Head, Save), String> {
     }
 }
 
-/// # Errors
-/// When the head does not fit or the store cannot write; the slot's old file then stands.
 pub fn store(store: &mut impl Store, slot: Slot, head: &Head, save: &Save) -> Result<(), String> {
     let rank = newest_ranked(store, slot.kind)?.map_or(0, |(_, rank)| rank);
     let bytes = to_bytes(head, rank.saturating_add(1), store.now(), save)?;
     store.write(&slot.file_name(), &bytes)
 }
 
-/// A store in memory, for tests and tools. Its clock counts writes, so the latest save is the newest.
+/// Its clock counts writes.
 #[derive(Default)]
 pub struct Memory {
     pub files: Vec<(String, Vec<u8>)>,
     pub clock: u64,
-    /// The thumbnail [`Store::thumbnail`] gives.
     pub frame: Option<Thumbnail>,
-    /// Makes the next write fail, as a full card does.
     pub full: bool,
-    /// What [`Store::thumbnail_due`] gives.
     pub frame_due: bool,
 }
 
@@ -499,7 +454,6 @@ mod tests {
         assert_eq!(load(&memory, Slot::save(2)).unwrap(), (head(9), save(40)));
     }
 
-    /// One bad byte or a cut anywhere in the file shows the slot as unreadable, and no load takes it.
     #[test]
     fn a_damaged_or_short_file_is_unreadable_wherever_the_damage_is() {
         let whole = to_bytes(&head(1), 1, 5, &save(1)).unwrap();
@@ -522,7 +476,6 @@ mod tests {
         }
     }
 
-    /// Saves copied back from a backup in any order keep their dates and their newest one.
     #[test]
     fn copied_saves_keep_their_times_and_the_newest() {
         let mut memory = Memory::default();
@@ -540,7 +493,6 @@ mod tests {
         );
     }
 
-    /// Summer time ends, or an empty battery resets the clock: the save made last is the newest all the same.
     #[test]
     fn the_save_made_last_is_the_newest_though_the_clock_went_back() {
         let mut memory = Memory {
@@ -553,7 +505,6 @@ mod tests {
         assert_eq!(newest(&memory, Kind::Save).unwrap(), Some(Slot::save(2)));
     }
 
-    /// The newest save with a damaged body is still the newest: an older one does not take its place unsaid.
     #[test]
     fn a_damaged_newest_save_is_still_the_newest() {
         let mut memory = Memory::default();
@@ -590,7 +541,6 @@ mod tests {
         assert!(load(&memory, Slot::save(2)).is_err());
     }
 
-    /// A save of another `saves::VERSION` shows as unreadable on the page, before any load is tried.
     #[test]
     fn a_save_of_another_build_shows_unreadable_on_the_page() {
         let mut memory = Memory::default();

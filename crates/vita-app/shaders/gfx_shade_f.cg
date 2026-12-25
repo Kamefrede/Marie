@@ -1,5 +1,5 @@
-// A shade step: 3/8 of each tap on one diagonal, 1/8 of each on the other. A tap below the PC capture's row 719
-// reads the black the PC cleared there.
+// 3/8 of each tap on one diagonal, 1/8 of each on the other. A tap below row 719 of the PC's capture reads black, as
+// on the PC.
 float4 main(float2 vFirst : TEXCOORD0, float2 vSecond : TEXCOORD1, float2 vThird : TEXCOORD2,
     float2 vFourth : TEXCOORD3, float4 vRows : TEXCOORD4, uniform sampler2D tex) : COLOR
 {

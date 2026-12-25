@@ -1,5 +1,3 @@
-//! Kernel threads created with an explicit core affinity mask and priority.
-
 use core::ffi::{c_int, c_void};
 
 use vitasdk_sys::{
@@ -18,10 +16,6 @@ const unsafe extern "C" fn probe_entry(_args: SceSize, _argp: *mut c_void) -> c_
     EXIT_STATUS
 }
 
-/// Creates a thread with `affinity_mask` and `priority`, runs it to its end and deletes it.
-///
-/// # Errors
-/// The first SCE call that fails, or [`Error::Invalid`] when the thread ended with another status.
 pub fn probe_thread(affinity_mask: i32, priority: i32) -> Result<(), Error> {
     // SAFETY: the name is a NUL-terminated literal, the entry matches SceKernelThreadEntry, and a null option
     // pointer means "no options".
@@ -64,11 +58,7 @@ fn run(thread: c_int) -> Result<(), Error> {
     }
 }
 
-/// Moves the calling thread to `affinity_mask` and `priority`, so a `std` thread can take its place in the design's
-/// thread table. Returns the mask and priority the kernel reports afterwards.
-///
-/// # Errors
-/// The first SCE call that fails.
+/// Returns the mask and priority the kernel reports afterwards.
 pub fn place_current_thread(affinity_mask: i32, priority: i32) -> Result<(i32, i32), Error> {
     // SAFETY: no arguments, no preconditions.
     let thread = check("sceKernelGetThreadId", unsafe { sceKernelGetThreadId() })?;
@@ -91,7 +81,7 @@ pub fn place_current_thread(affinity_mask: i32, priority: i32) -> Result<(i32, i
     Ok((mask, current))
 }
 
-/// pthread-embedded's `struct sem_t_` (its `implement.h`).
+/// pthread-embedded's `struct sem_t_`.
 #[repr(C)]
 struct Semaphore {
     value: c_int,
@@ -101,7 +91,7 @@ struct Semaphore {
 
 const EINVAL: c_int = 22;
 const ERANGE: c_int = 34;
-/// `_POSIX_SEM_VALUE_MAX`, the most the library lets a semaphore count.
+/// `_POSIX_SEM_VALUE_MAX`.
 const MOST: c_int = 32_767;
 
 unsafe extern "C" {
@@ -111,12 +101,11 @@ unsafe extern "C" {
     fn __errno() -> *mut c_int;
 }
 
-/// pthread-embedded's `sem_post`, in the place of the library's own: that one, up to `VitaSDK`'s 11d2e57, signals the kernel's
-/// semaphore when nobody waits too. The count left there lets a condvar's next waiter past the lock that holds it back
-/// while a notify is under way, where it takes the wake meant for an earlier waiter, which then sleeps for ever. Upstream's
-/// 808fe17 mends it the same way; once the `VitaSDK` we build with has that, delete this.
+/// Replaces pthread-embedded's `sem_post`, which in older `VitaSDK`s signals the kernel's semaphore even when nobody
+/// waits, so a condvar can lose a wake and a waiter sleeps for ever.
 ///
-/// It sits beside [`place_current_thread`], which every app calls, so the linker takes it before the library's.
+/// Delete it once the `VitaSDK` in use has the upstream fix. It must sit beside [`place_current_thread`], which every
+/// app calls, so that the linker takes it before the library's.
 ///
 /// # Safety
 /// `sem` points to a semaphore `sem_init` made.

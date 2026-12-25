@@ -1,10 +1,8 @@
-//! The player's local clock, by the zone and summer time of the system's settings.
-
 use vitasdk_sys::{SceDateTime, sceRtcGetCurrentClockLocalTime, sceRtcGetTime64_t};
 
 use crate::{Error, check, log};
 
-/// The local time in seconds since 1970, or 0 with a line in the log when the system gives none.
+/// Seconds since 1970, or 0 when the system gives no time.
 #[must_use]
 pub fn local_seconds() -> u64 {
     read().unwrap_or_else(|error| {

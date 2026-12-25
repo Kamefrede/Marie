@@ -1,11 +1,5 @@
-//! Movie playback through `SceAvPlayer`: the file read through a positioned reader, the player's blocks in the film pool
-//! the GPU reads, one video frame taken per call, and audio frames fed to their own `sceAudioOut` port.
-//!
-//! The player's clock is its sound's: it runs as fast as the audio frames are taken. The system has one BGM-type port,
-//! the mixer's, so a film's sound goes to a MAIN one, and a film no port takes has its sound taken at its own pace.
-//!
-//! The start follows the shipped ports: `autoStart` on, no event callback, no `EnableStream` or `Start`
-//! (`research/vita-port-lessons.md` "Movies").
+//! Movie playback through `SceAvPlayer`. The player's clock runs as fast as its audio frames are taken. The system has
+//! one BGM port, the mixer's, so a film's sound goes to a MAIN one.
 
 use core::ffi::{c_char, c_int, c_void};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -30,11 +24,8 @@ use texture_memory::{FILM_BLOCKS, FilmPool};
 use crate::memory::{GpuBlock, Kind, Mapping, free, memalign};
 use crate::{Error, check, log, process_time_us};
 
-// vita-headers declares `autoStart` as a 4-byte SceBool, which puts `defaultLanguage` at 0x44. The firmware module
-// reads `autoStart` as one byte at 0x3C and `defaultLanguage` at 0x40, inside a 0x44-byte struct: sceAvPlayerInit
-// copies 0x44 bytes and passes the word at 0x40 on as the language (libsceavplayer.suprx text 0xd4e-0xd70). With
-// the header's layout the firmware read the padding as the language pointer and crashed copying from it
-// (hardware session 2, psp2core-1797640903). Vita3K implements SceAvPlayer itself, so it never ran this code.
+// vita-headers declares `autoStart` as a 4-byte SceBool, but the firmware reads one byte at 0x3C and `defaultLanguage`
+// at 0x40. With the header's layout it crashes on hardware.
 #[repr(C)]
 struct InitData {
     memory_replacement: SceAvPlayerMemReplacement,
@@ -53,15 +44,15 @@ const _: () = assert!(core::mem::size_of::<InitData>() == 0x44);
 unsafe extern "C" {
     #[link_name = "sceAvPlayerInit"]
     fn av_player_init(data: *mut InitData) -> SceAvPlayerHandle;
-    // In libSceAvPlayer_stub.a but not in vitasdk-sys's bindings.
+    // In libSceAvPlayer_stub.a but missing from vitasdk-sys.
     #[link_name = "sceAvPlayerSetLooping"]
     fn av_player_set_looping(handle: SceAvPlayerHandle, looping: c_int) -> c_int;
 }
 
-/// Set while a [`Movie`] is open: `SceAvPlayer` keeps its state in module globals.
+/// `SceAvPlayer` keeps its state in module globals, so only one [`Movie`] may be open.
 static OPEN: AtomicBool = AtomicBool::new(false);
 
-/// The open movie's player, which the power callback pauses as the app is suspended ([`hold`]).
+/// The power callback pauses it as the app is suspended ([`hold`]).
 static PLAYER: Mutex<Option<Player>> = Mutex::new(None);
 
 struct Player {
@@ -75,7 +66,7 @@ fn player() -> MutexGuard<'static, Option<Player>> {
     PLAYER.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Pauses the open movie's player where it stands, when it runs: a suspend may leave its clock running.
+/// A suspend may leave the player's clock running.
 pub fn hold() {
     if let Some(player) = player().as_mut().filter(|player| !player.paused) {
         // SAFETY: the handle is live while it is in `PLAYER`.
@@ -85,38 +76,34 @@ pub fn hold() {
     }
 }
 
-/// Decoder output buffers. Each take hands the previous frame back to the decoder while the GPU may still read the
-/// two before it; lessons "Movies" asks for at least 4, and other ports use 5.
+/// Each take hands the previous frame back to the decoder while the GPU may still read the two before it.
 const VIDEO_BUFFERS: i32 = 5;
 const BASE_PRIORITY: u32 = 0xA0;
-/// AAC frames are 1,024 samples, and a port's grain is as long.
+/// AAC frames are 1,024 samples.
 const AUDIO_GRAIN: u16 = 1024;
 const AUDIO_POLL: Duration = Duration::from_millis(2);
-/// `sceAvPlayerAddSource` refuses a name without a known extension; the file callbacks ignore the name.
+/// `sceAvPlayerAddSource` refuses a name without a known extension. The file callbacks ignore the name.
 const SOURCE_NAME: &core::ffi::CStr = c"movie.mp4";
 
-/// Where a film's sound goes.
 #[derive(Clone, Copy)]
 pub struct SoundRoute {
-    /// The port's type and rate, `None` for no port.
+    /// The port's type and rate.
     port: Option<(SceAudioOutPortType, u32)>,
-    /// Whether sound no port takes is still taken from the player at its own pace.
+    /// Whether sound that no port takes is still taken from the player at its own pace.
     is_paced: bool,
 }
 
 impl SoundRoute {
-    /// A MAIN port, which takes 48 kHz alone.
+    /// A MAIN port takes 48 kHz alone.
     pub const FILM: Self = Self {
         port: Some((SCE_AUDIO_OUT_PORT_TYPE_MAIN, 48_000)),
         is_paced: true,
     };
-    /// A BGM port, and the sound taken as fast as it comes when the system refuses one: the builds up to `b862882c`.
     #[cfg(feature = "film-bench")]
     pub const SECOND_BGM: Self = Self {
         port: Some((vitasdk_sys::SCE_AUDIO_OUT_PORT_TYPE_BGM, 44_100)),
         is_paced: false,
     };
-    /// No port, at the sound's pace: what a refused port leaves.
     #[cfg(feature = "film-bench")]
     pub const NO_PORT: Self = Self {
         port: None,
@@ -124,34 +111,30 @@ impl SoundRoute {
     };
 }
 
-/// The movie's bytes: `len` bytes from `offset` in archive `archive` of a positioned reader.
+/// `len` bytes from `offset` in archive `archive`.
 struct Files {
     storage: Box<dyn res::Storage + Send>,
     archive: u8,
     offset: u64,
     len: u64,
     read_errors: AtomicU32,
-    /// The first read that failed, until [`Movie::take_read_error`].
     read_error: Mutex<Option<String>>,
 }
 
-/// The memory of every film's blocks, of which [`film_memory`] has the addresses.
 static POOL: FilmPool = FilmPool::new();
 
-/// Set for an emulator's run: its decoder asks for less than the Vita's ([`Movie::ask_vita_sizes`]).
+/// For an emulator's run, whose decoder asks for less memory than the Vita's.
 static VITA_SIZES: AtomicBool = AtomicBool::new(false);
 
-/// The decoder's work block, as `Vita3K`'s size query has it and as the Vita's does.
+/// The decoder's work block, by `Vita3K`'s size query and by the Vita's.
 const EMULATED_DECODER: usize = 4 << 20;
 const VITA_DECODER: usize = 15 << 20;
 
-/// Where each of the pool's blocks lies.
 type Addresses = [usize; FILM_BLOCKS.len()];
 
-/// The film pool's addresses, once taken from the kernel.
 static BLOCKS: OnceLock<Addresses> = OnceLock::new();
 
-/// The film pool's addresses, its blocks taken from the kernel once and kept until the process ends.
+/// Taken from the kernel once and kept until the process ends.
 fn film_memory() -> Result<Addresses, Error> {
     static TAKING: Mutex<()> = Mutex::new(());
     let _taking = TAKING.lock().unwrap_or_else(PoisonError::into_inner);
@@ -167,10 +150,8 @@ fn film_memory() -> Result<Addresses, Error> {
     Ok(*BLOCKS.get_or_init(|| addresses))
 }
 
-/// One film's blocks in [`POOL`].
 struct Frames {
     film: u32,
-    /// The pool's blocks.
     addresses: Addresses,
     alloc_failures: AtomicU32,
 }
@@ -187,7 +168,6 @@ impl Frames {
 }
 
 impl Frames {
-    /// The pool's block `address` lies in.
     fn block(&self, address: usize) -> Option<usize> {
         self.addresses
             .iter()
@@ -202,11 +182,10 @@ impl Drop for Frames {
     }
 }
 
-/// What the audio thread saw.
 #[derive(Default)]
 struct AudioStats {
     frames: AtomicU32,
-    /// The timestamp of the audio frame last handed to the port, in the player's ms.
+    /// In the player's ms.
     position_ms: AtomicU64,
     /// Sample frames handed to the port.
     samples: AtomicU64,
@@ -214,7 +193,6 @@ struct AudioStats {
     error: Mutex<Option<String>>,
 }
 
-/// The format of the first audio frame the player returned.
 #[derive(Clone, Copy, Debug)]
 pub struct AudioFormat {
     pub channels: u16,
@@ -223,20 +201,19 @@ pub struct AudioFormat {
     pub size: u32,
 }
 
-/// The audio thread's counts so far.
 #[derive(Clone, Debug)]
 pub struct AudioReport {
     pub frames: u32,
-    /// The timestamp of the audio frame last handed to the port, in the player's ms. A port holds at most one frame
-    /// besides the one it plays, so the sound heard is at most two frames (2,048 samples) behind this.
+    /// The timestamp of the audio frame last handed to the port, in the player's ms. The sound heard is at most two
+    /// frames (2,048 samples) behind it.
     pub position_ms: u64,
     pub samples: u64,
     pub first: Option<AudioFormat>,
     pub error: Option<String>,
 }
 
-/// A decoded video frame: NV12 (`YVU420P2`), padded to 16-pixel multiples. It stays valid until the next
-/// [`Movie::take_video`], and the GPU must be done reading it before the take after that.
+/// NV12, padded to 16-pixel multiples. It stays valid until the next [`Movie::take_video`], and the GPU must be done
+/// reading it before the take after that.
 pub struct VideoFrame {
     pub(crate) data: *mut u8,
     pub width: u32,
@@ -248,7 +225,6 @@ pub struct VideoFrame {
 unsafe impl Send for VideoFrame {}
 
 impl VideoFrame {
-    /// The frame's height as the decoder lays it out: 600 lines become 608.
     #[must_use]
     pub const fn padded_height(&self) -> u32 {
         self.height.next_multiple_of(16)
@@ -266,41 +242,33 @@ struct AudioFeed {
     thread: Option<JoinHandle<()>>,
 }
 
-/// The one player, as a film that wants it finds it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlayerState {
     Free,
-    /// It plays a film, or holds one opened ahead.
+    /// Plays a film, or holds one opened ahead.
     Open,
-    /// The last film's player closes, or frames that still show leave no room for another film.
+    /// The last film's player closes, or its frames still take up the pool.
     Closing,
 }
 
-/// The thread closing the last movie.
 static CLOSING: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
 
 fn closing() -> MutexGuard<'static, Option<JoinHandle<()>>> {
     CLOSING.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// One playing movie. Only one may be open at a time: `SceAvPlayer` keeps its state in module globals.
-///
-/// The block its frames show from lives until it drops, so drop it only once the GPU finished every frame that sampled one.
+/// Only one may be open at a time. Drop it only once the GPU finished every frame that sampled one of its own.
 pub struct Movie {
     handle: SceAvPlayerHandle,
     audio: AudioFeed,
     closed: bool,
-    // The player reads both through raw pointers until `sceAvPlayerClose`, which the closing thread's own hold outlasts.
+    // The player reads both through raw pointers until `sceAvPlayerClose`, so the closing thread holds them too.
     files: Arc<Files>,
     frames: Arc<Frames>,
 }
 
 impl Movie {
-    /// Starts playing `len` bytes from `offset` of `archive` in `storage`, an H.264 MP4, its sound at linear `gain`.
-    ///
-    /// # Errors
-    /// Another movie still open, no room for it in the film pool ([`Movie::player`]), loading the `SceAvPlayer` module, `sceAvPlayerInit` or `sceAvPlayerAddSource`
-    /// failing.
+    /// `len` bytes from `offset` of `archive` are an H.264 MP4. `gain` is linear.
     pub fn open<S: res::Storage + Send + 'static>(
         storage: S,
         archive: u8,
@@ -311,10 +279,6 @@ impl Movie {
         Self::open_on(SoundRoute::FILM, storage, archive, offset, len, gain)
     }
 
-    /// [`Movie::open`] with its sound sent to `route`.
-    ///
-    /// # Errors
-    /// As [`Movie::open`].
     pub fn open_on<S: res::Storage + Send + 'static>(
         route: SoundRoute,
         storage: S,
@@ -347,8 +311,8 @@ impl Movie {
         len: u64,
         gain: f32,
     ) -> Result<Self, Error> {
-        // SceAvPlayer is an optional system module: until it is loaded its imports stay unresolved, and
-        // sceAvPlayerInit jumps to address 0 on hardware. Vita3K resolves them regardless.
+        // SceAvPlayer is an optional system module: until it is loaded, sceAvPlayerInit jumps to address 0 on
+        // hardware. Vita3K resolves the imports regardless.
         // SAFETY: no pointers, no preconditions.
         check("sceSysmoduleLoadModule", unsafe {
             sceSysmoduleLoadModule(SCE_SYSMODULE_AVPLAYER)
@@ -391,7 +355,7 @@ impl Movie {
         // SAFETY: every callback matches its contract, and both object pointers are held by the returned Movie, then by
         // the thread that closes the player.
         let handle = unsafe { av_player_init(&raw mut init) };
-        // The firmware module returns a pointer to its player, which is negative as an i32, and null on failure.
+        // The firmware returns a pointer to its player, which is negative as an i32, and null on failure.
         if handle == 0 {
             return Err(Error::Invalid("sceAvPlayerInit returned no player"));
         }
@@ -423,7 +387,7 @@ impl Movie {
         Ok(movie)
     }
 
-    /// The next decoded frame when one is due, handing the previous one back to the decoder.
+    /// Hands the previous frame back to the decoder.
     pub fn take_video(&mut self) -> Option<VideoFrame> {
         if self.closed {
             return None;
@@ -448,10 +412,6 @@ impl Movie {
         })
     }
 
-    /// Plays the movie again from the start each time it ends.
-    ///
-    /// # Errors
-    /// `sceAvPlayerSetLooping` failing.
     pub fn set_looping(&mut self, looping: bool) -> Result<(), Error> {
         if self.closed {
             return Ok(());
@@ -463,10 +423,6 @@ impl Movie {
         .map(drop)
     }
 
-    /// Stops the player's clock: no new frame comes due until [`Movie::resume`].
-    ///
-    /// # Errors
-    /// `sceAvPlayerPause` failing.
     pub fn pause(&mut self) -> Result<(), Error> {
         if self.closed {
             return Ok(());
@@ -482,10 +438,6 @@ impl Movie {
         Ok(())
     }
 
-    /// Restarts the player's clock where [`Movie::pause`] stopped it.
-    ///
-    /// # Errors
-    /// `sceAvPlayerResume` failing.
     pub fn resume(&mut self) -> Result<(), Error> {
         if self.closed {
             return Ok(());
@@ -509,7 +461,6 @@ impl Movie {
         !self.closed && player().as_ref().is_some_and(|player| player.held)
     }
 
-    /// The player's own time.
     #[must_use]
     pub fn time_ms(&self) -> u64 {
         if self.closed {
@@ -542,13 +493,11 @@ impl Movie {
         }
     }
 
-    /// File reads the positioned reader failed.
     #[must_use]
     pub fn read_errors(&self) -> u32 {
         self.files.read_errors.load(Ordering::Relaxed)
     }
 
-    /// The movie's first failed read, once.
     #[must_use]
     pub fn take_read_error(&self) -> Option<String> {
         self.files
@@ -558,7 +507,6 @@ impl Movie {
             .take()
     }
 
-    /// Why the film's sound is not heard, once.
     #[must_use]
     pub fn take_audio_error(&self) -> Option<String> {
         self.audio
@@ -569,7 +517,6 @@ impl Movie {
             .take()
     }
 
-    /// Decoder frame allocations that failed or came back misaligned.
     #[must_use]
     pub fn frame_alloc_failures(&self) -> u32 {
         self.frames.alloc_failures.load(Ordering::Relaxed)
@@ -577,20 +524,16 @@ impl Movie {
 }
 
 impl Movie {
-    /// Takes the film pool from the kernel, before the pictures take its addresses.
-    ///
-    /// # Errors
-    /// The kernel's refusal.
+    /// Call it before the pictures take the pool's addresses.
     pub fn reserve() -> Result<(), Error> {
         film_memory().map(drop)
     }
 
-    /// Gives the decoder's block the size it has on the Vita, where an emulator's asks for less.
     pub fn ask_vita_sizes() {
         VITA_SIZES.store(true, Ordering::Relaxed);
     }
 
-    /// What the next [`Movie::open`] would meet. It never waits.
+    /// It never waits.
     #[must_use]
     pub fn player() -> PlayerState {
         if OPEN.load(Ordering::Acquire) {
@@ -604,16 +547,14 @@ impl Movie {
         }
     }
 
-    /// The film pool's bytes no film holds, none before it is taken.
+    /// 0 before the pool is taken.
     #[must_use]
     pub fn free_pool_bytes() -> usize {
         BLOCKS.get().map_or(0, |_| POOL.free_bytes())
     }
 
-    /// Closes the player, so another movie may open. The last frame taken stays readable until the movie drops.
-    ///
-    /// The audio thread's last wait and the player's own stop took 16 to 57 ms in `Vita3K`, so a thread of their own does
-    /// them; [`Movie::player`] tells when it is done.
+    /// The last frame taken stays readable until the movie drops. The player's stop blocks for several frames, so it
+    /// runs on its own thread, and [`Movie::player`] tells when it is done.
     pub fn close(&mut self) {
         if std::mem::replace(&mut self.closed, true) {
             return;
@@ -651,7 +592,7 @@ impl Drop for Movie {
 
 /// A port's volume is linear, `SCE_AUDIO_VOLUME_0DB` at gain 1.
 fn set_volume(port: c_int, gain: f32) -> Result<(), Error> {
-    // In range: the gain is clamped to 0-1, so the volume to 0-32768.
+    // The gain is clamped to 0-1, so the volume is in 0-32768.
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_precision_loss,
@@ -670,8 +611,8 @@ fn set_volume(port: c_int, gain: f32) -> Result<(), Error> {
     .map(drop)
 }
 
-/// An open port and what waits for it, at the port's rate. The film's sound is stretched to the screen's pace
-/// ([`at_screen_pace`]): the player's clock follows its sound, so its pictures keep to the story's clock too.
+/// The film's sound is stretched to the screen's pace ([`at_screen_pace`]). The player's clock follows its sound, so
+/// its pictures keep to the story's clock too.
 struct FilmPort {
     port: c_int,
     resampler: Resampler,
@@ -699,7 +640,7 @@ impl FilmPort {
         Ok(film)
     }
 
-    /// Queues `samples`, 16-bit stereo at `rate`, and blocks while the port plays the grains before them.
+    /// `samples` are 16-bit stereo. Blocks while the port plays the grains before them.
     fn play(&mut self, samples: &[u8], rate: u32) -> Result<(), Error> {
         let floats: Vec<f32> = samples
             .as_chunks()
@@ -810,7 +751,6 @@ fn feed_audio(
     }
 }
 
-/// The player's general allocations: the C heap.
 unsafe extern "C" fn memory_alloc(_object: *mut c_void, alignment: u32, size: u32) -> *mut c_void {
     // SAFETY: memalign takes any power-of-two alignment and returns null on failure, which the player handles.
     unsafe { memalign(alignment.max(8) as usize, size as usize) }

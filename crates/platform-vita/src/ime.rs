@@ -1,5 +1,3 @@
-//! The system's on-screen keyboard, `sceImeDialog`, drawn by the common dialog over the app's own frame.
-
 use vitasdk_sys::{
     SCE_COMMON_DIALOG_MAGIC_NUMBER, SCE_COMMON_DIALOG_STATUS_FINISHED, SCE_IME_DIALOG_BUTTON_ENTER,
     SCE_IME_DIALOG_DIALOG_MODE_WITH_CANCEL, SCE_IME_DIALOG_MAX_TEXT_LENGTH, SCE_IME_TYPE_DEFAULT,
@@ -9,27 +7,21 @@ use vitasdk_sys::{
 
 use crate::{Error, check};
 
-/// The SDK version `sceImeDialogParamInit` writes (vitasdk's `ime_dialog.h`).
+/// The version `sceImeDialogParamInit` writes.
 const SDK_VERSION: u32 = 0x0315_0021;
 
-/// An open keyboard. While it runs, [`crate::Renderer::set_dialog`] must be on, so each frame hands the dialog its
-/// colour surface; the app's own frame goes on under it.
+/// While it runs, [`crate::Renderer::set_dialog`] must be on.
 pub struct Keyboard {
-    /// Held for the system until the dialog ends; boxed, as the common dialog's magic number is its own address.
+    /// Boxed, because the common dialog's magic number is its own address.
     _param: Box<SceImeDialogParam>,
-    /// The start text and the typed text, UTF-16 with a terminating 0; the system reads and writes them until
-    /// [`Keyboard::poll`] answers.
+    /// UTF-16 with a terminating 0. The system reads and writes both until [`Keyboard::poll`] answers.
     _initial: Box<[u16]>,
     typed: Box<[u16]>,
-    /// Whether `sceImeDialogTerm` has run.
     ended: bool,
 }
 
 impl Keyboard {
-    /// Opens the keyboard on `start`, taking at most `limit` UTF-16 units.
-    ///
-    /// # Errors
-    /// When the system refuses the dialog, such as while another common dialog runs.
+    /// `limit` is in UTF-16 units.
     pub fn open(start: &str, limit: usize) -> Result<Self, Error> {
         let max = u32::try_from(limit)
             .unwrap_or(u32::MAX)
@@ -65,10 +57,7 @@ impl Keyboard {
         })
     }
 
-    /// `None` while the keyboard is up; once it closed, the text on Enter, or `None` when the player closed it.
-    ///
-    /// # Errors
-    /// When the result cannot be read.
+    /// The outer `None` means the keyboard is still up, the inner one that the player cancelled.
     pub fn poll(&mut self) -> Result<Option<Option<String>>, Error> {
         // SAFETY: the dialog was opened by `open`.
         if self.ended || unsafe { sceImeDialogGetStatus() } != SCE_COMMON_DIALOG_STATUS_FINISHED {

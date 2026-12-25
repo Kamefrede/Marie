@@ -3,6 +3,6 @@ void main(float2 aPosition, float2 aTexcoord,
 {
     vPosition = float4(aPosition, 0.0, 1.0);
     vTexcoord = aTexcoord;
-    // art-bench's mips step draws 1600 px across 960: LOD log2(1600 / 960). The product would carry it per quad.
+    // log2(1600 / 960): 1600 px drawn across 960.
     vLevel = 0.7369656;
 }

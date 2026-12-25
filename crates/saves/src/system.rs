@@ -1,65 +1,52 @@
-//! The file the game remembers itself by across boots, beside the slots: the script's globals by name, the read
-//! marks by label name, and the choice options picked.
+//! What the game remembers across boots, little-endian: `MSYS`, a `u32` version, the CRC-32 of every byte after it,
+//! then named sections, each a `u16`-length name and a `u32`-length body.
 //!
-//! The format is ours, little-endian: `MSYS`, a `u32` version, the CRC-32 of every byte after it, then named sections,
-//! each a `u16`-length name and a `u32`-length body. It is versioned apart from [`crate::VERSION`], so a new slot format keeps it. A reader keeps the
-//! sections it does not know and writes them back.
+//! Unknown sections are written back as read.
 
 use crate::slot::Store;
 
 pub const FILE_NAME: &str = "system.msy";
-/// The system file before its last write, read when [`FILE_NAME`] does not read.
 pub const PREVIOUS_NAME: &str = "system-previous.msy";
 const MAGIC: &[u8; 4] = b"MSYS";
 pub const VERSION: u32 = 2;
-/// The section of the script's class-3 globals: a `u32` count, then each name and its bytes.
+/// A `u32` count, then each name and its bytes.
 const GLOBALS: &str = "globals";
-/// The section of the read marks: a `u32` count, then each label's name and its mark.
+/// A `u32` count, then each label's name and its mark.
 const READ: &str = "read";
-/// The section of the choice options picked: a `u32` count, then each option's label name, its choice's bytes past the
-/// label's start and its place among the choice's options.
+/// A `u32` count, then each option's label name, its choice's bytes past the label's start and its place among the
+/// choice's options.
 const PICKED: &str = "picked";
-/// The section of the Config items: a `u32` count, then each key, by the PC's registry name, and its value as the PC's
-/// registry holds it, a string.
+/// A `u32` count, then each key and its value, named and written as in the PC's registry.
 const CONFIG: &str = "config";
-/// The section of the gallery names marked seen, CG variants and movies as the PC's `cgmode.dat` names them: a `u32`
-/// count, then each name.
+/// A `u32` count, then each CG variant's or movie's name, as the PC's `cgmode.dat` has it.
 const SEEN: &str = "seen";
-/// The section of the scenes seen, each `<scene caption>`'s caption: a `u32` count, then each caption.
+/// A `u32` count, then each caption.
 const SCENES: &str = "scenes";
-/// The most a system file may hold: far past what a script's globals take.
 const MAX_LEN: usize = 16 << 20;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct System {
-    /// Each script global by name with its bytes.
     pub globals: Vec<(String, Vec<u8>)>,
-    /// Per label name, the highest message index the reader passed shown whole: the label's text up to it is read.
+    /// Per label name, the highest message index read.
     pub read: Vec<(String, u32)>,
-    /// Each choice option the player ever picked: the label, its choice's bytes past the label's start, and the option's
-    /// place in the choice.
+    /// The label, its choice's bytes past the label's start, and the option's place in the choice.
     pub picked: Vec<(String, u32, u32)>,
-    /// Each Config item the player set, by the PC's key name, with its value as the PC's registry string.
     pub config: Vec<(String, String)>,
-    /// The gallery names the player has seen, in the order first seen: only names the PC's table lists.
     pub seen: Vec<String>,
-    /// The `<scene caption>` captions the player has passed, in the order first passed.
     pub scenes: Vec<String>,
-    /// Sections this build does not know, in their order, written back as read.
     pub unknown: Vec<(String, Vec<u8>)>,
 }
 
-/// What a boot found in the store.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Found {
     Missing,
     Read(System),
-    /// The file is lost, by `error`, and the one before it stands in its place.
+    /// `error` is why the current file was lost.
     Previous {
         system: System,
         error: String,
     },
-    /// Neither the file nor the one before it reads: the bytes are kept, by `error`, and the game starts as new.
+    /// `error` names the file the damaged bytes were copied to.
     Damaged {
         error: String,
     },
@@ -123,8 +110,6 @@ impl System {
         [head.as_flattened(), &out].concat()
     }
 
-    /// # Errors
-    /// When `bytes` is not a system file of a version this build reads, does not match its checksum, or ends inside a field.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
         let mut read = Reader(bytes);
         if read.take(4)? != MAGIC {
@@ -196,11 +181,7 @@ impl System {
     }
 }
 
-/// Reads the system file from `store`, or the one before it when it does not read. A damaged file is copied whole to a
-/// name of its own first, so the next write cannot lose it.
-///
-/// # Errors
-/// When the store cannot be listed or read, or a damaged file cannot be set aside.
+/// A damaged file is copied to a name of its own first, so the next write cannot lose it.
 pub fn load(store: &mut impl Store) -> Result<Found, String> {
     let names: Vec<String> = store.list()?;
     let mut errors = Vec::new();
@@ -212,7 +193,7 @@ pub fn load(store: &mut impl Store) -> Result<Found, String> {
         let error = match System::from_bytes(&bytes) {
             Ok(system) if name == FILE_NAME => return Ok(Found::Read(system)),
             Ok(system) => {
-                // The next write keeps the file it replaces as the previous one: that must be this one.
+                // The next write keeps the file it replaces as the previous one, so that file must be the good one.
                 store.write(FILE_NAME, &bytes)?;
                 errors.push(format!("{PREVIOUS_NAME} loaded in its place"));
                 return Ok(Found::Previous {
@@ -233,10 +214,8 @@ pub fn load(store: &mut impl Store) -> Result<Found, String> {
     })
 }
 
-/// Copies a damaged file's `bytes` to a free name.
 fn set_aside(store: &mut impl Store, bytes: &[u8]) -> Result<String, String> {
     let names: Vec<String> = store.list()?;
-    // One more name than the store holds always leaves one free.
     let name = (1..=names.len() + 1)
         .map(|number| format!("system-damaged-{number}.msy"))
         .find(|name| !names.contains(name))
@@ -245,11 +224,6 @@ fn set_aside(store: &mut impl Store, bytes: &[u8]) -> Result<String, String> {
     Ok(name)
 }
 
-/// Writes `system` over the store's system file, as a slot's write does: the old file stands until the new one is whole,
-/// and is then kept as [`PREVIOUS_NAME`].
-///
-/// # Errors
-/// When the store cannot write it.
 pub fn store(store: &mut impl Store, system: &System) -> Result<(), String> {
     store.write_over(FILE_NAME, PREVIOUS_NAME, &system.to_bytes())
 }
@@ -326,7 +300,6 @@ mod tests {
         assert_eq!(System::from_bytes(&system.to_bytes()).unwrap(), system);
     }
 
-    /// A file from before the picked options were kept has no section of them.
     #[test]
     fn a_system_file_without_picked_options_loads_with_none() {
         let system = system();
@@ -350,7 +323,6 @@ mod tests {
         assert_eq!(System::from_bytes(&older).unwrap(), expected);
     }
 
-    /// [`system`]'s bytes, cut short.
     fn damaged() -> Vec<u8> {
         let mut bytes = system().to_bytes();
         bytes.pop();
@@ -381,7 +353,6 @@ mod tests {
         );
     }
 
-    /// A byte gone bad inside a value leaves every field readable: the checksum alone finds it.
     #[test]
     fn a_changed_byte_inside_a_value_gives_way_to_the_file_before() {
         let mut store = Memory::default();

@@ -1,7 +1,7 @@
-//! `log.txt`, the file a player sends with a report: one line a fault, with the app's version. A run without one writes
-//! nothing. The same line comes at most once a minute, so a fault met each frame neither fills the file nor wears the
-//! card. Past [`CAP`] the file keeps its first [`FIRST`] bytes, as the first fault is often the cause, and its newest
-//! lines.
+//! `log.txt`, the file a player sends with a report.
+//!
+//! The same line comes at most once a minute, so a fault met each frame neither fills the file nor wears the card. Past
+//! [`CAP`] the file keeps its first [`FIRST`] bytes, as the first fault is often the cause, and its newest lines.
 
 use std::collections::HashMap;
 use std::fs;
@@ -9,16 +9,14 @@ use std::io::Write as _;
 
 pub const CAP: usize = 64 * 1024;
 const FIRST: usize = 16 * 1024;
-/// The newest lines a trim keeps: with [`FIRST`] it leaves a quarter of [`CAP`] free, so trims are rare.
+/// With [`FIRST`] it leaves a quarter of [`CAP`] free, so trims are rare.
 const NEWEST: usize = 32 * 1024;
 const REPEAT_US: u64 = 60_000_000;
 
-/// The lines written in the last minute, and when.
 #[derive(Default)]
 pub struct Repeats(HashMap<String, u64>);
 
 impl Repeats {
-    /// Whether `line` is to be written at `now_us`: it was not in the last minute.
     pub fn due(&mut self, line: &str, now_us: u64) -> bool {
         self.0.retain(|_, written| now_us - *written < REPEAT_US);
         if self.0.contains_key(line) {
@@ -29,10 +27,9 @@ impl Repeats {
     }
 }
 
-/// Adds `line` to the file at `path`, trimmed first when it is past [`CAP`].
 pub fn append(path: &str, line: &str) -> std::io::Result<()> {
     let full = fs::metadata(path).is_ok_and(|meta| meta.len() >= CAP as u64);
-    // On a full card the trim cannot be written: the line then still goes to the file as it is.
+    // On a full card the trim cannot be written, and the line still goes to the file.
     let trimmed = if full { trim(path) } else { Ok(()) };
     let mut file = fs::OpenOptions::new()
         .append(true)
@@ -49,7 +46,6 @@ fn trim(path: &str) -> std::io::Result<()> {
     fs::rename(new, path)
 }
 
-/// The whole lines in the first [`FIRST`] bytes, then those in the last [`NEWEST`].
 fn trimmed(bytes: &[u8]) -> Vec<u8> {
     let line_end = |bytes: &[u8]| bytes.iter().position(|&byte| byte == b'\n');
     let first = &bytes[..bytes.len().min(FIRST)];
@@ -83,8 +79,6 @@ mod tests {
         assert!(!repeats.due("a", 6 + REPEAT_US));
     }
 
-    /// Thousands of lines: the file stays within its cap and a line, its first lines and its newest stand, and no line
-    /// is cut.
     #[test]
     fn a_long_log_keeps_its_first_and_its_newest_lines() {
         let folder = format!("{}/../../target", env!("CARGO_MANIFEST_DIR"));

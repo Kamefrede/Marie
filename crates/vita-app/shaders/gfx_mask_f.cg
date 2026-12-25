@@ -1,5 +1,4 @@
-// gfx::Program::Mask: the old picture times the gfx::Program::MaskWeight weight of its alpha, the PC's second
-// EFFECT_overlap draw; vParameter is the PC's signed sweep byte.
+// The old picture times the mask weight of its alpha. vParameter is the PC's signed sweep byte.
 float4 main(float2 vTexcoord : TEXCOORD0, float4 vColour : TEXCOORD1, float vParameter : TEXCOORD2,
     uniform sampler2D tex) : COLOR
 {

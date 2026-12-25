@@ -1,14 +1,13 @@
-// gfx::Program::Filtered's bake: one texel, point-sampled, run through the PC's inv or col filter,
-// as render-wgpu's `filtered`. vParameter is kind (1 inv, 2 col) | weight << 3;
-// `table` is col's 256x1 table, gfx::Filter::table. Every value is a float: bytes must come out exact.
+// Bakes one texel through the PC's inv or col filter. vParameter is kind (1 inv, 2 col) | weight << 3, and `table` is
+// col's 256x1 table. Every value is a float: bytes must come out exact.
 float3 div255(float3 t)
 {
     float3 q = t / 255.0;
     return sign(q) * floor(abs(q));
 }
 
-// The PC's trunc(0.298912 r + 0.586611 g + 0.114478 b) in parts each exact in a float: one float sum is a step low at
-// 57 colours (gfx's luminance_in_integer_parts_matches_the_pcs_doubles).
+// The PC's trunc(0.298912 r + 0.586611 g + 0.114478 b), in parts each exact in a float. One float sum is a step low at
+// 57 colours.
 float luminance(float3 c)
 {
     float hundreds = dot(c, float3(298.0, 586.0, 114.0));

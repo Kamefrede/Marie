@@ -1,5 +1,5 @@
-// gfx::Program::MaskWeight: the texel's alpha holds the transition mask byte, vParameter the PC's signed sweep byte;
-// the weight is worked in whole bytes as the PC's 8-bit texture stages do and written to every channel.
+// The texel's alpha holds the transition mask byte, and vParameter the PC's signed sweep byte. The weight is worked in
+// whole bytes, as the PC's 8-bit texture stages do.
 float4 main(float2 vTexcoord : TEXCOORD0, float4 vColour : TEXCOORD1, float vParameter : TEXCOORD2,
     uniform sampler2D tex) : COLOR
 {

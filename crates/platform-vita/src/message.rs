@@ -1,5 +1,3 @@
-//! The system's message box, `sceMsgDialog`, drawn by the common dialog over the app's own frame.
-
 use std::ffi::CString;
 
 use vitasdk_sys::{
@@ -11,25 +9,19 @@ use vitasdk_sys::{
 
 use crate::{Error, check};
 
-/// The SDK version `sceMsgDialogParamInit` writes (vitasdk's `message_dialog.h`).
+/// The version `sceMsgDialogParamInit` writes.
 const SDK_VERSION: u32 = 0x0315_0021;
 
-/// An open message, with an OK button. While it runs, [`crate::Renderer::set_dialog`] must be on, so each
-/// frame hands the dialog its colour surface. Dropping it closes it.
+/// While it runs, [`crate::Renderer::set_dialog`] must be on.
 pub struct Message {
-    /// Held for the system until the dialog ends; boxed, as the common dialog's magic number is its own address.
+    /// Boxed, because the common dialog's magic number is its own address.
     _param: Box<SceMsgDialogParam>,
     _user: Box<SceMsgDialogUserMessageParam>,
     _text: CString,
-    /// Whether `sceMsgDialogTerm` has run.
     ended: bool,
 }
 
 impl Message {
-    /// Opens a message showing `text`, which must hold no NUL.
-    ///
-    /// # Errors
-    /// When the system refuses the dialog, such as while another common dialog runs.
     pub fn open(text: &str) -> Result<Self, Error> {
         let text = CString::new(text.replace('\0', " ")).unwrap_or_default();
         // SAFETY: plain data; all zero is `sceMsgDialogUserMessageParam`'s start.
@@ -60,10 +52,6 @@ impl Message {
         })
     }
 
-    /// Whether the player has closed the message.
-    ///
-    /// # Errors
-    /// When the dialog cannot be ended.
     pub fn poll(&mut self) -> Result<bool, Error> {
         if self.ended {
             return Ok(true);

@@ -4,7 +4,6 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
-# Scripts for the engine's tests, in the shape of the real `exec.dat`. A dev-dependency only.
 [dependencies]
 format = { path = "../format" }
 vm = { path = "../vm" }

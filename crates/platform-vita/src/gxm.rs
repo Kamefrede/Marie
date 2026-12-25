@@ -1,5 +1,3 @@
-//! A double-buffered 960x544 GXM renderer that draws textured, alpha-blended quads from GXP programs.
-
 use core::ffi::{c_uint, c_void};
 use core::sync::atomic::{AtomicI32, Ordering};
 
@@ -47,23 +45,21 @@ use crate::{Error, check};
 
 const WIDTH: u32 = 960;
 const HEIGHT: u32 = 544;
-/// sceDisplay needs a pitch that is a multiple of 64 pixels; 960 already is.
+/// sceDisplay needs a pitch that is a multiple of 64 pixels.
 const PITCH: u32 = WIDTH;
 const FRAME_BYTES: usize = (PITCH * HEIGHT * 4) as usize;
 const BUFFERS: usize = 2;
-/// One vertex: x, y, u, v as f32.
+/// x, y, u, v as f32.
 const VERTEX_BYTES: u16 = 16;
 const QUAD_INDICES: [u16; 4] = [0, 1, 2, 3];
 const QUAD_BYTES: usize = 4 * VERTEX_BYTES as usize;
-/// Room for this many quads between two [`Renderer::release`] calls, all in one memory block as libvita2d keeps its
-/// vertex pool: the scene step draws up to 81 quads a frame.
+/// Between two [`Renderer::release`] calls.
 const MAX_QUADS: usize = 1024;
-/// The quads [`Renderer::draw_probe`] draws, as many as a full scene step's tiles.
 const PROBE_QUADS: usize = 72;
-/// Depth/stencil surfaces come in 32x32-sample tiles (`SCE_GXM_TILE_SIZEX`, `SCE_GXM_TILE_SIZEY`).
+/// Depth/stencil surfaces come in 32x32-sample tiles.
 const DEPTH_WIDTH: u32 = WIDTH.next_multiple_of(32);
 const DEPTH_HEIGHT: u32 = HEIGHT.next_multiple_of(32);
-/// S8D24: four bytes a sample, stencil interleaved with depth.
+/// S8D24: four bytes a sample.
 const DEPTH_BYTES: usize = (DEPTH_WIDTH * DEPTH_HEIGHT * 4) as usize;
 
 const PARAMETER_BUFFER_SIZE: u32 = 16 * 1024 * 1024;
@@ -74,18 +70,16 @@ const FRAGMENT_RING_SIZE: usize = 512 * 1024;
 const FRAGMENT_USSE_RING_SIZE: usize = 16 * 1024;
 const PATCHER_BUFFER_SIZE: usize = 64 * 1024;
 const PATCHER_USSE_SIZE: usize = 64 * 1024;
-/// `SCE_UID_INVALID_UID`, a cast macro bindgen leaves out of vitasdk-sys. As a render target's driver memory
-/// block, it asks sceGxm to allocate that memory itself.
+/// `SCE_UID_INVALID_UID`, which vitasdk-sys lacks. As a render target's driver memory block, it asks sceGxm to
+/// allocate that memory itself.
 const UID_INVALID: SceUID = -1;
 
-/// What the display queue hands its callback for each flip.
 #[repr(C)]
 struct DisplayData {
     base: *mut c_void,
 }
 
-/// How a texture's texels are stored: four bytes a texel in rows or swizzled, or swizzled 4x4 blocks of BC1 (8 bytes)
-/// or BC3 (16 bytes).
+/// `A8B8G8R8` is in rows. The block formats are swizzled 4x4 blocks: 8 bytes each for BC1, 16 for BC3.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TexelFormat {
     A8B8G8R8,
@@ -95,16 +89,13 @@ pub enum TexelFormat {
 }
 
 impl TexelFormat {
-    /// Whether texels are stored in GXM's swizzled order rather than in rows. Real GXM refuses block-compressed
-    /// formats in a linear layout (`sceGxmTextureInitLinear` returns `SCE_GXM_ERROR_UNSUPPORTED`, 0x805B0009); the
-    /// emulator accepts them.
+    /// Hardware refuses block-compressed formats in a linear layout. `Vita3K` accepts them.
     #[must_use]
     pub const fn is_swizzled(self) -> bool {
         !matches!(self, Self::A8B8G8R8)
     }
 
-    /// The size of the texture holding a `width` x `height` image. Swizzled images need power-of-two sides, so
-    /// their sides (block counts for block-compressed ones) round up to one; other images keep their size.
+    /// Swizzled images need power-of-two sides, so their sides round up to one.
     #[must_use]
     pub const fn stored_size(self, width: u32, height: u32) -> (u32, u32) {
         match self {
@@ -117,7 +108,6 @@ impl TexelFormat {
         }
     }
 
-    /// The bytes a `width` x `height` texture of this format takes, rows packed.
     #[must_use]
     pub const fn bytes(self, width: u32, height: u32) -> usize {
         let (width, height) = (width as usize, height as usize);
@@ -138,44 +128,34 @@ impl TexelFormat {
     }
 }
 
-/// How a texture is sampled between texels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Filter {
     Point,
     Linear,
 }
 
-/// One variant of [`Renderer::draw_probe`]'s draw state.
 #[derive(Clone, Copy, Debug)]
 pub struct DrawProbe {
-    /// The texture's `mipCount` argument to `sceGxmTextureInitLinear`.
     pub mip_count: u32,
-    /// Whether `sceGxmBeginScene` gets the depth/stencil surface or null.
     pub depth_stencil: bool,
-    /// Whether every quad's vertices sit in the renderer's one vertex block, or each quad in a block of its own.
     pub shared_vertices: bool,
     pub filter: Filter,
     /// libvita2d's texture setup: video memory mapped read-write, and the sampler state `sceGxmTextureInitLinear`
-    /// leaves (no filter or address mode set). Otherwise the renderer's own: uncached main memory mapped read-only,
-    /// clamped edges.
+    /// leaves. Otherwise uncached main memory mapped read-only, with clamped edges.
     pub vita2d_texture: bool,
 }
 
-/// A texture uploaded with [`Renderer::texture`].
 #[derive(Clone, Copy)]
 pub struct TextureId(usize);
 
-/// A quad uploaded with [`Renderer::quad`].
 #[derive(Clone, Copy)]
 pub struct QuadId(usize);
 
-/// A vertex and fragment program pair built with [`Renderer::programs`].
 #[derive(Clone, Copy)]
 pub struct ProgramsId(usize);
 
-/// One registered GXP pair and the programs the patcher built from it.
 struct Programs {
-    /// The GXP copies stay alive while the patcher holds them registered.
+    /// Must stay alive while the patcher holds them registered.
     gxp: [Vec<u32>; 2],
     ids: [SceGxmShaderPatcherId; 2],
     vertex: *mut SceGxmVertexProgram,
@@ -183,7 +163,6 @@ struct Programs {
     texture_unit: c_uint,
 }
 
-/// GXM, initialised with one context, one render target, two display buffers and a shader patcher.
 pub struct Renderer {
     context: *mut SceGxmContext,
     target: *mut SceGxmRenderTarget,
@@ -193,31 +172,26 @@ pub struct Renderer {
     syncs: [*mut SceGxmSyncObject; BUFFERS],
     textures: Vec<SceGxmTexture>,
     quads: Vec<*const c_void>,
-    /// Every quad's vertices, `vertices_used` bytes of them; [`Renderer::release`] empties it.
+    /// `vertices_used` is in bytes.
     vertices: GpuBlock,
     vertices_used: usize,
     indices: *const c_void,
     depth_stencil: SceGxmDepthStencilSurface,
-    /// Whether a common dialog is open, drawn over each frame before it is queued.
     dialog: bool,
-    /// The buffer last queued for display; the next frame draws into the other one.
+    /// The buffer last queued for display.
     front: usize,
-    /// Context host memory, freed after the context.
+    /// Freed after the context.
     host_memory: Vec<u64>,
-    /// Every block the GPU reads or writes for the renderer's life; the first `BUFFERS` are the display buffers.
+    /// The first `BUFFERS` are the display buffers.
     blocks: Vec<GpuBlock>,
-    /// The blocks behind `textures` and `quads`, freed by [`Renderer::release`].
     drawables: Vec<GpuBlock>,
-    /// The `gfx::Renderer` programs, textures and capture slots, made on the first draw list.
     draw_list: Option<draw_list::DrawListState>,
-    /// What [`gfx::Renderer::update`] cost since the caller last took it.
     pub updates: Updates,
-    /// What the last [`gfx::Renderer::submit`] cost, by part.
     pub submits: Submits,
 }
 
-/// The cost of texture updates: how many waited for the GPU, and the microseconds spent waiting and writing; and the
-/// textures freed while the last submit drew them, each a fault of the caller's the free waited out.
+/// Times are in microseconds. A texture freed while the last submit drew it is a fault of the caller, and the free
+/// waits for the GPU.
 #[derive(Clone, Debug, Default)]
 pub struct Updates {
     pub waited: u32,
@@ -226,27 +200,22 @@ pub struct Updates {
     pub early_frees: Vec<EarlyFree>,
 }
 
-/// A texture freed while the last submit drew it.
 #[derive(Clone, Copy, Debug)]
 pub struct EarlyFree {
     pub texture: gfx::TextureId,
-    /// Width and height in texels.
+    /// In texels.
     pub size: [u32; 2],
     pub kind: FreedKind,
 }
 
 #[derive(Clone, Copy, Debug)]
 pub enum FreedKind {
-    /// A picture's tile, exact or not, a mask or a thumbnail.
     Picture,
-    /// A picture's copy baked through a filter.
     Copy,
     Movie,
 }
 
-/// The parts of a draw-list submit, in microseconds: waiting for the GPU to finish the last frame (`sceGxmFinish`),
-/// waiting for the display queue to flip it (`sceGxmDisplayQueueFinish`, paced by vblank), building and writing the
-/// vertices, and recording the scenes.
+/// In microseconds. `sceGxmDisplayQueueFinish` is paced by vblank.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Submits {
     pub gpu_wait: u64,
@@ -255,30 +224,22 @@ pub struct Submits {
     pub draw: u64,
 }
 
-/// GPU-mapped memory the CPU fills with texels before [`Renderer::textures_in`] takes it.
-///
-/// Create it after the [`Renderer`], and hand it over or drop it before the renderer goes.
+/// GPU-mapped memory the CPU fills with texels. Create it after the [`Renderer`], and hand it over or drop it before
+/// the renderer goes.
 pub struct TextureMemory {
     block: GpuBlock,
 }
 
 impl TextureMemory {
-    /// Allocates at least `bytes` of uncached memory, mapped for GPU reads: main memory, or CDRAM when main memory has
-    /// no room. With neither it waits for the frame thread to evict pictures ([`crate::take_wanted_texture_bytes`]),
-    /// so call it off that thread.
-    ///
-    /// # Errors
-    /// The failing SCE call, or no room in time.
+    /// Takes CDRAM when main memory has no room. With neither it waits for the frame thread to evict pictures
+    /// ([`crate::take_wanted_texture_bytes`]), so call it off that thread.
     pub fn new(bytes: usize) -> Result<Self, Error> {
         Ok(Self {
             block: GpuBlock::texture(bytes, Patience::Wait)?,
         })
     }
 
-    /// As [`TextureMemory::new`], for a copy its picture can do without: it neither waits nor evicts.
-    ///
-    /// # Errors
-    /// The failing SCE call, or no room.
+    /// As [`TextureMemory::new`], but it neither waits nor evicts.
     pub fn spare(bytes: usize) -> Result<Self, Error> {
         Ok(Self {
             block: GpuBlock::texture(bytes, Patience::Spare)?,
@@ -293,10 +254,6 @@ impl TextureMemory {
 }
 
 impl Renderer {
-    /// Initialises GXM.
-    ///
-    /// # Errors
-    /// The first SCE call that fails.
     pub fn new() -> Result<Self, Error> {
         let params = SceGxmInitializeParams {
             flags: 0,
@@ -372,12 +329,11 @@ impl Renderer {
         Ok(())
     }
 
-    /// A depth/stencil surface for the scene, as libvita2d, gxmfun and SDL2's renderer all pass to
-    /// `sceGxmBeginScene`. The depth test is set to always pass, so draws still land in order.
+    /// The depth test always passes, so draws land in order.
     fn create_depth_stencil(&mut self) -> Result<(), Error> {
         let block = GpuBlock::new(Kind::Uncached, DEPTH_BYTES, Mapping::ReadWrite)?;
-        // SAFETY: the surface is writable and the block holds DEPTH_WIDTH x DEPTH_HEIGHT S8D24 samples; S8D24 keeps
-        // stencil with depth, so the stencil pointer is null as in gxmfun.
+        // SAFETY: the surface is writable and the block holds DEPTH_WIDTH x DEPTH_HEIGHT S8D24 samples. S8D24 keeps
+        // stencil with depth, so the stencil pointer is null.
         check("sceGxmDepthStencilSurfaceInit", unsafe {
             sceGxmDepthStencilSurfaceInit(
                 &raw mut self.depth_stencil,
@@ -471,11 +427,8 @@ impl Renderer {
         .map(drop)
     }
 
-    /// Registers a vertex and fragment GXP pair and builds its programs: the vertex program reads `aPosition`
-    /// and `aTexcoord` (float2 each, one interleaved stream), the fragment program samples `tex` and blends.
-    ///
-    /// # Errors
-    /// [`Error::Invalid`] when a GXP is malformed or lacks a parameter, or the failing SCE call.
+    /// The vertex program reads `aPosition` and `aTexcoord` (float2 each, one interleaved stream), and the fragment
+    /// program samples `tex`.
     pub fn programs(
         &mut self,
         vertex_gxp: &[u8],
@@ -548,10 +501,6 @@ impl Renderer {
         Ok(ProgramsId(index))
     }
 
-    /// Uploads an RGBA texture, sampled with point filtering and clamped edges.
-    ///
-    /// # Errors
-    /// [`Error::Invalid`] when `rgba` is not `width` x `height` x 4 bytes, or the failing SCE call.
     pub fn texture(&mut self, width: u32, height: u32, rgba: &[u8]) -> Result<TextureId, Error> {
         if usize::try_from(u64::from(width) * u64::from(height) * 4).ok() != Some(rgba.len()) {
             return Err(Error::Invalid("texture bytes do not match its size"));
@@ -564,11 +513,7 @@ impl Renderer {
         Ok(TextureId(self.textures.len() - 1))
     }
 
-    /// Points a texture at a decoder frame, sampled through the hardware's YUV-to-RGB conversion
-    /// (`YVU420P2_CSC1`) with bilinear filtering. Pass the texture back in to re-point it at each new frame.
-    ///
-    /// # Errors
-    /// [`Error::Invalid`] for an id from another renderer, or the failing SCE call.
+    /// Pass the texture back in to point it at each new frame.
     pub fn movie_texture(
         &mut self,
         texture: Option<TextureId>,
@@ -586,13 +531,8 @@ impl Renderer {
         Ok(TextureId(index))
     }
 
-    /// Takes `memory` and makes one texture per `(offset, width, height, format)` in it, from byte `offset`:
-    /// `width` x `height` texels with rows packed, or for a block-compressed format the swizzled blocks of the
-    /// [`TexelFormat::stored_size`] texture. Sampled like [`Renderer::texture`].
-    ///
-    /// # Errors
-    /// [`Error::Invalid`] when a texture overruns the memory, is not 16-byte aligned or, laid out linearly, its
-    /// width is not a multiple of 8 (a linear texture's row stride), or the failing SCE call.
+    /// Makes one texture per `(offset, width, height, format)` in `memory`, `offset` in bytes. Each must be 16-byte
+    /// aligned, and a linear one's width a multiple of 8.
     pub fn textures_in(
         &mut self,
         mut memory: TextureMemory,
@@ -625,11 +565,8 @@ impl Renderer {
         Ok(ids)
     }
 
-    /// Samples `texture` with `filter` both ways and between its first `levels` mip levels, which follow level 0 in
-    /// its memory, each half the last's size; one level turns mip filtering off.
-    ///
-    /// # Errors
-    /// [`Error::Invalid`] for an id from another renderer, or the failing SCE call.
+    /// The mip levels follow level 0 in the texture's memory, each half the last's size. One level turns mip filtering
+    /// off.
     pub fn sample(&mut self, texture: TextureId, filter: Filter, levels: u32) -> Result<(), Error> {
         let texture = self
             .textures
@@ -639,12 +576,8 @@ impl Renderer {
         set_levels(texture, levels)
     }
 
-    /// Draws a frame like [`Renderer::frame`] from an idle GPU and display queue, and returns the microseconds spent
-    /// recording it and then waiting for the GPU to finish it: the second is the frame's GPU time plus the
-    /// submission latency.
-    ///
-    /// # Errors
-    /// As [`Renderer::frame`].
+    /// Starts from an idle GPU and display queue. Returns the microseconds spent recording the frame, then those spent
+    /// waiting for the GPU.
     pub fn timed_frame(
         &mut self,
         programs: ProgramsId,
@@ -658,7 +591,6 @@ impl Renderer {
         Ok((recorded - started, crate::process_time_us() - recorded))
     }
 
-    /// Waits for the GPU to finish what was submitted and returns the microseconds waited.
     #[must_use]
     pub fn wait_gpu_us(&self) -> u64 {
         let started = crate::process_time_us();
@@ -666,7 +598,7 @@ impl Renderer {
         crate::process_time_us() - started
     }
 
-    /// Waits for the GPU, then frees every texture and quad; their ids become invalid.
+    /// Every texture's and quad's id becomes invalid.
     pub fn release(&mut self) {
         self.wait_idle();
         self.textures.clear();
@@ -675,10 +607,7 @@ impl Renderer {
         self.drawables.clear();
     }
 
-    /// Uploads a quad as a four-vertex triangle strip of (x, y, u, v), x and y in normalised device coordinates.
-    ///
-    /// # Errors
-    /// [`Error::Invalid`] when the renderer holds `MAX_QUADS` quads already.
+    /// A four-vertex triangle strip of (x, y, u, v), x and y in normalised device coordinates.
     pub fn quad(&mut self, vertices: &[[f32; 4]; 4]) -> Result<QuadId, Error> {
         let offset = self.vertices_used;
         self.vertices
@@ -691,8 +620,6 @@ impl Renderer {
         Ok(QuadId(self.quads.len() - 1))
     }
 
-    /// Uploads a quad like [`Renderer::quad`], into a memory block of its own: the layout every quad had before
-    /// the shared vertex block, kept for [`Renderer::draw_probe`].
     fn quad_in_own_block(&mut self, vertices: &[[f32; 4]; 4]) -> Result<QuadId, Error> {
         let mut block = GpuBlock::new(Kind::Uncached, QUAD_BYTES, Mapping::Read)?;
         block.write(0, &quad_bytes(vertices))?;
@@ -701,12 +628,7 @@ impl Renderer {
         Ok(QuadId(self.quads.len() - 1))
     }
 
-    /// Draws `PROBE_QUADS` copies of an 8x8 white quad in the top-left corner under `probe`'s draw state, as one
-    /// frame, then releases them like [`Renderer::release`]. The first failing call's error comes back, so a plan
-    /// can run every variant and see which state the hardware refuses.
-    ///
-    /// # Errors
-    /// The failing SCE call.
+    /// Draws `PROBE_QUADS` small quads as one frame, so a caller can see which draw state the hardware refuses.
     pub fn draw_probe(&mut self, programs: ProgramsId, probe: &DrawProbe) -> Result<(), Error> {
         let drawn = self.probe_frame(programs, probe);
         self.release();
@@ -770,10 +692,6 @@ impl Renderer {
         Ok(())
     }
 
-    /// Draws `draws` in order with `programs` into the back buffer, alpha-blended, and queues it for display.
-    ///
-    /// # Errors
-    /// [`Error::Invalid`] for an id from another renderer, or the failing SCE call.
     pub fn frame(
         &mut self,
         programs: ProgramsId,
@@ -821,8 +739,7 @@ impl Renderer {
         self.queue(back)
     }
 
-    /// Queues display buffer `back` for display. While a common dialog is open ([`Renderer::set_dialog`]), the dialog
-    /// first draws itself over the buffer, as the system asks of every frame it is up.
+    /// The system wants an open common dialog drawn over every frame.
     fn queue(&mut self, back: usize) -> Result<(), Error> {
         if self.dialog {
             // SAFETY: plain data; all zero is valid, and the reserved bytes must be zero.
@@ -855,12 +772,10 @@ impl Renderer {
         Ok(())
     }
 
-    /// While `open`, each frame queued for display first takes a common dialog, such as [`crate::Keyboard`], over it.
     pub const fn set_dialog(&mut self, open: bool) {
         self.dialog = open;
     }
 
-    /// Maps normalised device coordinates onto the whole display, with no culling and no depth test.
     fn set_viewport(&self) {
         let half_width = f32::from(u16::try_from(WIDTH / 2).unwrap_or(0));
         let half_height = f32::from(u16::try_from(HEIGHT / 2).unwrap_or(0));
@@ -918,7 +833,7 @@ impl Renderer {
         Ok(())
     }
 
-    /// Waits for the GPU and the display queue, then returns the last frame drawn as RGBA bytes, row-major.
+    /// The last frame drawn as RGBA bytes, row-major.
     #[must_use]
     pub fn finish(&mut self) -> Vec<u8> {
         self.wait_idle();
@@ -948,8 +863,8 @@ impl Drop for Renderer {
         }
         self.release_draw_list();
         crate::memory::give_back_texture_blocks();
-        // SAFETY: each object is destroyed once, after the GPU is idle and before the memory it uses, and
-        // GXM terminates last. Null handles are those `new` never created.
+        // SAFETY: each object is destroyed once, after the GPU is idle and before the memory it uses. Null handles are
+        // those `new` never created.
         unsafe {
             for programs in &self.programs {
                 if !programs.fragment.is_null() {
@@ -982,7 +897,6 @@ impl Drop for Renderer {
     }
 }
 
-/// A linear texture over `base`, sampled with point filtering and clamped edges.
 fn linear_texture(
     base: *mut c_void,
     format: TexelFormat,
@@ -1004,8 +918,7 @@ fn linear_texture(
     Ok(texture)
 }
 
-/// A swizzled texture over `base`, sampled with point filtering and clamped edges. `width` and `height` are powers
-/// of two.
+/// `width` and `height` are powers of two.
 fn swizzled_texture(
     base: *mut c_void,
     format: TexelFormat,
@@ -1023,15 +936,12 @@ fn swizzled_texture(
     Ok(texture)
 }
 
-/// Sets `filter` both ways and clamped edges on an initialised texture.
-/// A texture over decoder frame `frame`, sampled through the hardware's YUV-to-RGB conversion (`YVU420P2_CSC1`)
-/// with bilinear filtering, at the frame's padded size: the chroma plane follows the padded luma plane. CSC1 is BT.709
-/// video range, the PC's matrix once the installer's encode (`H264_ARGS`) has mapped the levels into video range.
+/// The chroma plane follows the padded luma plane. CSC1 is BT.709 video range, which the installer's encode produces.
 fn movie_texture(frame: &VideoFrame) -> Result<SceGxmTexture, Error> {
     // SAFETY: SceGxmTexture is plain words; sceGxmTextureInitLinear fills it before use.
     let mut texture: SceGxmTexture = unsafe { core::mem::zeroed() };
-    // SAFETY: the decoder frame is padded NV12 of this size in phycont memory mapped for GPU reads, and stays
-    // valid until the take after next (`VideoFrame`).
+    // SAFETY: the decoder frame is padded NV12 of this size, mapped for GPU reads, and stays valid until the take
+    // after next.
     check("sceGxmTextureInitLinear", unsafe {
         sceGxmTextureInitLinear(
             &raw mut texture,
@@ -1046,9 +956,8 @@ fn movie_texture(frame: &VideoFrame) -> Result<SceGxmTexture, Error> {
     Ok(texture)
 }
 
-/// Adds `eighths` of a level to the level of detail `texture` is sampled at.
+/// In eighths of a level.
 fn set_bias(texture: &mut SceGxmTexture, eighths: i8) -> Result<(), Error> {
-    /// The register's value for no bias; one step is an eighth of a level.
     const NO_BIAS: u32 = 31;
     // SAFETY: `texture` is an initialised texture borrowed mutably for the call.
     check("sceGxmTextureSetLodBias", unsafe {
@@ -1057,8 +966,7 @@ fn set_bias(texture: &mut SceGxmTexture, eighths: i8) -> Result<(), Error> {
     Ok(())
 }
 
-/// Samples `texture` between its first `levels` mip levels, which follow level 0 in its memory, each half the last's
-/// size; one level turns mip filtering off.
+/// The levels follow level 0 in the texture's memory, each half the last's size. One level turns mip filtering off.
 fn set_levels(texture: &mut SceGxmTexture, levels: u32) -> Result<(), Error> {
     let mip_filter = if levels > 1 {
         SCE_GXM_TEXTURE_MIP_FILTER_ENABLED
@@ -1116,21 +1024,16 @@ fn quad_bytes(vertices: &[[f32; 4]; 4]) -> Vec<u8> {
         .collect()
 }
 
-/// The vblank count (`sceDisplayGetVcount`) at which the last flip became visible.
 static FLIPPED_AT: AtomicI32 = AtomicI32::new(i32::MIN);
 
-/// The vblank count at which the last flip became visible: the display queue has shown every frame submitted before the
-/// last `submit`.
+/// The vblank count at which the last flip became visible.
 #[must_use]
 pub fn flipped_at() -> i32 {
     FLIPPED_AT.load(Ordering::Relaxed)
 }
 
-/// Flips the display to the buffer in `data`, a `DisplayData`, on the display queue's thread, no sooner than two vblanks
-/// after the last flip.
-///
-/// A story frame is two vblanks, and a frame may be ready one vblank sooner or later than the one before: two vblanks a
-/// flip keeps them even.
+/// Runs on the display queue's thread. A story frame is two vblanks and may be ready one vblank early or late, so
+/// flips are held two vblanks apart.
 unsafe extern "C" fn display_callback(data: *const c_void) {
     // SAFETY: GXM passes the DisplayData copied by sceGxmDisplayQueueAddEntry.
     let base = unsafe { (*data.cast::<DisplayData>()).base };
@@ -1153,7 +1056,7 @@ unsafe extern "C" fn display_callback(data: *const c_void) {
     }
 }
 
-/// Copies a GXP into 4-byte aligned words, zero-padded at the end.
+/// 4-byte aligned, zero-padded at the end.
 fn to_words(gxp: &[u8]) -> Vec<u32> {
     let (words, rest) = gxp.as_chunks::<4>();
     let mut out: Vec<u32> = words.iter().map(|word| u32::from_le_bytes(*word)).collect();
@@ -1165,7 +1068,6 @@ fn to_words(gxp: &[u8]) -> Vec<u32> {
     out
 }
 
-/// Returns the program header after sceGxmProgramCheck and a size check pass.
 fn checked_program(program: &[u32]) -> Result<*const SceGxmProgram, Error> {
     const HEADER_BYTES: usize = 0x20;
     let available = size_of_val(program);
@@ -1194,7 +1096,7 @@ fn resource_index(program: *const SceGxmProgram, name: &core::ffi::CStr) -> Resu
     u16::try_from(index).map_err(|_| Error::Invalid("resource index over 16 bits"))
 }
 
-/// Every channel written, colour = src * `src_alpha` + dst * (1 - `src_alpha`), alpha = src + dst * (1 - `src_alpha`).
+/// Colour = src * `src_alpha` + dst * (1 - `src_alpha`), alpha = src + dst * (1 - `src_alpha`).
 fn alpha_over() -> SceGxmBlendInfo {
     let nibble = |value: u32| u8::try_from(value).unwrap_or(0);
     SceGxmBlendInfo {

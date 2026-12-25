@@ -1,15 +1,11 @@
-//! A save's layout against a stored file: a change to the bytes a [`Save`] writes must come with a new
-//! [`saves::VERSION`]. The save is made up: names like `a` and `b`, no game text.
-//!
-//! Before the release, a bump re-records the file: `MARIE_RECORD_SAVE=1 cargo test -p saves --test layout`.
-//! From the release on, `docs/saves.md` holds the rule: the released file stays, and a loader reads it.
+//! A change to the bytes a [`Save`] writes needs a new [`saves::VERSION`]. `MARIE_RECORD_SAVE=1 cargo test -p saves
+//! --test layout` records the file again.
 
 use natives::{ChoiceOption, Command, Curve, LayerSource, Record};
 use saves::{LogEntry, Save};
 
 const STORED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/layout.bin");
 
-/// The scene commands that put pictures on the screen.
 fn pictures() -> Vec<(Command, u64)> {
     vec![
         (
@@ -71,7 +67,6 @@ fn pictures() -> Vec<(Command, u64)> {
     ]
 }
 
-/// The scene commands for sound, the message window and the camera.
 fn sound_and_window() -> Vec<(Command, u64)> {
     vec![
         (

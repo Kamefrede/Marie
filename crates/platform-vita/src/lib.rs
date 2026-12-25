@@ -1,4 +1,3 @@
-//! Safe wrappers over the Vita system calls and C libraries the apps need, through the `vitasdk-sys` bindings.
 #![cfg(target_os = "vita")]
 
 mod alloc;
@@ -53,14 +52,13 @@ use vitasdk_sys::{
     sceKernelGetProcessTimeWide,
 };
 
-/// Why a platform call failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
-    /// An SCE call returned this negative code, printed in hex as the SDK documents them.
+    /// The call returned the negative `code`.
     Sce { call: &'static str, code: i32 },
     /// The input or a returned object was unusable.
     Invalid(&'static str),
-    /// libshacccg rejected a shader, with its diagnostics.
+    /// libshacccg's diagnostics.
     #[cfg(feature = "shacccg")]
     Compile(String),
 }
@@ -84,34 +82,29 @@ const fn check(call: &'static str, code: c_int) -> Result<c_int, Error> {
     }
 }
 
-/// Writes one line to the system log (`sceClibPrintf`), which `Vita3K` shows as a TTY line.
 pub fn log(line: &str) {
     let len = c_int::try_from(line.len()).unwrap_or(c_int::MAX);
     // SAFETY: "%.*s\n" reads exactly `len` bytes from `line`, which outlives the call.
     unsafe { sceClibPrintf(c"%.*s\n".as_ptr(), len, line.as_ptr()) };
 }
 
-/// Blocks until the next vertical blank.
 pub fn wait_vblank() {
     // SAFETY: no arguments, no preconditions.
     unsafe { sceDisplayWaitVblankStart() };
 }
 
-/// The display's vertical blank count (`sceDisplayGetVcount`).
 #[must_use]
 pub fn vcount() -> i32 {
     // SAFETY: no arguments, no preconditions.
     unsafe { sceDisplayGetVcount() }
 }
 
-/// Microseconds since the process started (`sceKernelGetProcessTimeWide`).
 #[must_use]
 pub fn process_time_us() -> u64 {
     // SAFETY: no arguments, no preconditions.
     unsafe { sceKernelGetProcessTimeWide() }
 }
 
-/// Ends the process with exit code 0.
 pub fn exit_process() -> ! {
     // SAFETY: no preconditions; the call does not return.
     unsafe { sceKernelExitProcess(0) };

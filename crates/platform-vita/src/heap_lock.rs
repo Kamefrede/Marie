@@ -1,6 +1,5 @@
-//! newlib's `mlock.c`, whose lock becomes a [`HeapLock`]. The C libraries allocate past Rust's allocator, so the lock
-//! itself is the one place that sees every thread. All four of its functions are here: the linker then leaves
-//! newlib's object out.
+//! Replaces newlib's `mlock.c`: the C libraries allocate past Rust's allocator, so only this lock sees every thread.
+//! All four of its functions must be here, or the linker takes newlib's object too.
 
 use core::ffi::c_void;
 
@@ -40,11 +39,7 @@ impl Threads for Kernel {
     }
 }
 
-/// Places the calling thread as [`place_current_thread`] does, for as long as the app runs: one that must hold no other up,
-/// whatever outranks it on its core.
-///
-/// # Errors
-/// The first SCE call that fails, or more such threads than [`HeapLock`] has slots.
+/// For a thread that must hold no other up, whatever outranks it on its core. Lasts as long as the app runs.
 pub fn place_background_thread(affinity_mask: i32, priority: i32) -> Result<(), Error> {
     place_current_thread(affinity_mask, priority)?;
     if HEAP.add_background(Kernel.current(), priority) {
@@ -67,7 +62,7 @@ extern "C" fn _init_vita_malloc() {
             core::ptr::null(),
         )
     });
-    // As newlib's: nothing can report it this early, and every lock would then fail alike.
+    // Nothing can report a failure this early.
     drop(made);
 }
 

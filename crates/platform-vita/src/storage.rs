@@ -1,5 +1,3 @@
-//! Archive storage on sceIo: each archive opened once and again after a standby, then positioned reads (`sceIoPread`).
-
 use core::ffi::c_void;
 use std::ffi::CString;
 
@@ -9,11 +7,7 @@ use vitasdk_sys::{
 
 use crate::{Error, check};
 
-/// The size of the file at `path`. `std::fs::metadata` reports a file past 2 GiB sign-extended from 32 bits (`Vita3K`:
-/// 2,513,795,072 B as 18,446,744,071,928,379,392); `sceIoGetstat`'s size is 64-bit.
-///
-/// # Errors
-/// When `path` holds a NUL byte or `sceIoGetstat` refuses it.
+/// `std::fs::metadata` sign-extends the size of a file past 2 GiB from 32 bits. `sceIoGetstat`'s size is 64-bit.
 pub fn file_size(path: &str) -> Result<u64, Error> {
     let path = CString::new(path).map_err(|_| Error::Invalid("path holds a NUL byte"))?;
     // SAFETY: SceIoStat is plain data, valid all zero.
@@ -25,13 +19,11 @@ pub fn file_size(path: &str) -> Result<u64, Error> {
     u64::try_from(stat.st_size).map_err(|_| Error::Invalid("negative file size"))
 }
 
-/// The open archives, in mount order: one a standby killed the handle of is opened again.
+/// Opens an archive again when a standby has killed its handle.
 pub type Archives = res::reopen::Reopening<SceIo>;
 
-/// The system's files.
 pub struct SceIo;
 
-/// An open file's descriptor, closed as it drops.
 pub struct Descriptor(SceUID);
 
 impl Drop for Descriptor {

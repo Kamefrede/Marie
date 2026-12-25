@@ -1,9 +1,5 @@
-//! A save: where the script is and what the screen shows, to bytes and back. The bytes go to a [`slot::Store`]; the
-//! one that touches files is [`dir::Dir`].
-//!
-//! The format is ours, little-endian and versioned: `MRSV`, a `u32` version, then the fields in [`Save`]'s order.
-//! Strings and lists carry a `u32` length, options a `0`/`1` byte. The screen is kept as the scene commands that build
-//! it, so a load asks the platform for its pictures by name like the script does.
+//! The save format, little-endian: `MRSV`, a `u32` version, then the fields in [`Save`]'s order. Strings and lists
+//! carry a `u32` length, options a `0`/`1` byte.
 
 use natives::{ChoiceOption, Command, Curve, LayerSource, Record};
 
@@ -15,8 +11,7 @@ pub mod system;
 const MAGIC: &[u8; 4] = b"MRSV";
 pub const VERSION: u32 = 33;
 
-/// Whether `prefix`, a save's first 16 bytes or more, is a save this build loads in `script`: its magic, [`VERSION`] and
-/// [`Save::script`].
+/// `prefix` is the save's first 16 bytes or more.
 #[must_use]
 pub fn loads(prefix: &[u8], script: u64) -> bool {
     prefix.len() >= 16
@@ -25,49 +20,39 @@ pub fn loads(prefix: &[u8], script: u64) -> bool {
         && prefix[8..16] == script.to_le_bytes()
 }
 
-/// The PC's log is a ring of 32 entries: the 33rd drops the oldest (`0x653040`, `cmp $0x20`).
 pub const LOG_CAP: usize = 32;
 
-/// One backlog entry: a page as the reader passed it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LogEntry {
-    /// The page's message indices, in arrival order: the text lays out as the page did.
+    /// In arrival order.
     pub messages: Vec<u32>,
-    /// Who spoke, message 172's name.
     pub speaker: Option<String>,
-    /// The voices started since the entry before was filed, in order: the backlog replays the first.
     pub voices: Vec<String>,
-    /// The page's text flags (message 173), which lay its entry out across the backlog's column.
+    /// Message 173's text flags.
     pub flags: u8,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Save {
-    /// The script the save was made with: a hash of what `vm` and the message indices point into.
+    /// A hash of what `vm` and the message indices point into.
     pub script: u64,
     pub frame: u64,
     pub vm: vm::State,
     pub natives: natives::State,
-    /// The message indices on the window's page.
     pub page: Vec<u32>,
-    /// The page's records shown, all of them whole, and those up to the end of the segment they are in: more than the
-    /// shown ones when the page waits on a screen that cuts the segment.
+    /// The records shown, then the records up to the end of the segment they are in.
     pub reveal: [u32; 2],
     pub speaker: Option<String>,
-    /// The backlog's entries, oldest first: the PC's save holds its log and a load gives it back (backlog-11).
+    /// Oldest first.
     pub log: Vec<LogEntry>,
-    /// The voices of the page on show, filed with it, and the one the player's replay plays.
     pub voices: Vec<String>,
     pub voice: Option<String>,
-    /// `<cg>`, `<layer>`, `<char>`, `<layercamera>`, `<sound>`, messages 104, 105 and 173, `<msgframe>` and `<message color>` commands that rebuild the
-    /// screen, the music, the text block's place and the window's look, in order, each with the engine time in µs it
-    /// started at; their durations are 0 but a `<layer>` move's, which a load runs on from that start.
+    /// The commands that rebuild the screen and the music, in order, each with the engine time in µs it started at.
+    /// Durations are 0 except for a `<layer>` move, which a load continues from its start.
     pub scene: Vec<(Command, u64)>,
 }
 
 impl Save {
-    /// # Errors
-    /// When `scene` holds a command that does not build the screen.
     pub fn to_bytes(&self) -> Result<Vec<u8>, String> {
         let mut out = Writer(MAGIC.to_vec());
         out.u32(VERSION);
@@ -112,8 +97,6 @@ impl Save {
         Ok(out.0)
     }
 
-    /// # Errors
-    /// When `bytes` is not a save of this version.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
         let mut input = Reader(bytes);
         if input.take(4)? != MAGIC {
@@ -272,7 +255,7 @@ impl Writer {
                 mask,
                 ms,
                 hide,
-                // A standing `<cg>` holds no transition (`engine::save::stand`), so a save never holds a shade.
+                // A standing `<cg>` holds no transition, so a save never holds a shade.
                 shade: _,
             } => {
                 self.0.push(0);
@@ -480,7 +463,6 @@ impl<'a> Reader<'a> {
         (0..len).map(|_| self.str()).collect()
     }
 
-    /// At most [`LOG_CAP`] entries, each with a message, as the log files them.
     fn log(&mut self) -> Result<Vec<LogEntry>, String> {
         let count = self.u32()? as usize;
         if count > LOG_CAP {
