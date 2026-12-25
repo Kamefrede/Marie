@@ -237,7 +237,11 @@ impl<B> TextureMemory<B> {
     fn wait_for_room(&self, bytes: usize, given: u64, first: bool, left: Duration) -> bool {
         let mut account = self.lock();
         account.stats.waits += usize::from(first);
-        account.wanted = account.wanted.max(Pool::Main.block_bytes(bytes));
+        // A block that came back since the refusal, or is on its way to the kernel, is tried first: asking all the same
+        // would evict one picture too many.
+        if account.given == given && !account.returning() {
+            account.wanted = account.wanted.max(Pool::Main.block_bytes(bytes));
+        }
         (account, _) = self
             .freed
             .wait_timeout_while(account, left, |account| account.given == given)
@@ -396,6 +400,12 @@ impl<B> Account<B> {
         *self.held(pool) += bytes;
         self.making[pool as usize] += bytes;
         Room::Reserved
+    }
+
+    /// Whether a kept block is on its way to the kernel: counted still, and in no thread's reach.
+    fn returning(&self) -> bool {
+        let kept: usize = self.kept.iter().map(|kept| kept.bytes).sum();
+        self.stats.main_kept + self.stats.cdram_kept > kept
     }
 
     /// The kept block of the size the kernel would make for `bytes`, now a texture's: no larger one, so what a picture
