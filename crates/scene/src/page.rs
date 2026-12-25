@@ -454,7 +454,7 @@ impl Story {
                 self.page = glyphs(placed);
             } else {
                 let page = Page::new(&shown.items(exec)?);
-                self.laid_late = page.len() > 0;
+                self.laid_late = !page.is_empty();
                 self.records = page.records();
                 let letters = letters.start.min(page.len())..letters.end.min(page.len());
                 self.page = glyphs(self.fonts.place(
