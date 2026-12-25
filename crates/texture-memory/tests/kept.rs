@@ -188,6 +188,9 @@ fn kept_blocks_leave_the_floor_free() {
     keep(&memory, &kernel, 20, MIB);
     kernel.free.borrow_mut()[Pool::Main as usize] -= 6 * MIB;
     memory.tidy(&kernel);
+    assert_eq!(kernel.released.get(), 4, "a frame returns no more");
+    memory.tidy(&kernel);
+    memory.tidy(&kernel);
     assert_eq!(kernel.free(Pool::Main), MAIN_FLOOR);
     assert_eq!(kernel.released.get(), 6);
 }
@@ -197,7 +200,28 @@ fn kept_blocks_leave_more_of_cdram_free_than_textures_must() {
     let memory = TextureMemory::new(0);
     let kernel = Fake::new(250 * MIB, KEPT_FLOOR + 10 * MIB);
     keep(&memory, &kernel, 20, MIB);
-    memory.tidy(&kernel);
+    for _ in 0..3 {
+        memory.tidy(&kernel);
+    }
     assert_eq!(kernel.free(Pool::Cdram), KEPT_FLOOR);
     assert_eq!(memory.stats().cdram_kept, 10 * MIB);
+}
+
+/// Both pools short, and more kept than the bound: one frame's share, and none of it twice.
+#[test]
+fn a_frame_returns_its_share_whatever_asks_for_it() {
+    let memory = TextureMemory::new(30 * MIB);
+    let kernel = Fake::new(MAIN_FLOOR + 30 * MIB, CDRAM_FLOOR + 30 * MIB);
+    keep(&memory, &kernel, 60, MIB);
+    *kernel.free.borrow_mut() = [MAIN_FLOOR - 3 * MIB, CDRAM_FLOOR];
+    let mut frames = 0;
+    while kernel.free(Pool::Main) < KEPT_FLOOR
+        || kernel.free(Pool::Cdram) < KEPT_FLOOR
+        || memory.stats().main_kept + memory.stats().cdram_kept > KEPT
+    {
+        memory.tidy(&kernel);
+        frames += 1;
+        assert!(kernel.released.get() <= frames * RETURNED_A_FRAME / MIB);
+    }
+    assert_eq!(frames, 7);
 }

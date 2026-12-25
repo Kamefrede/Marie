@@ -217,7 +217,7 @@ pub fn texture_stats() -> texture_memory::Stats {
     TEXTURES.stats()
 }
 
-/// Returns kept blocks past their bound, or that a pool's floor needs, to the kernel. For the frame thread, once a frame.
+/// Returns kept blocks past their bound, or that a pool's floor needs, to the kernel, a few MiB a call. For the frame thread, once a frame.
 pub fn tidy_texture_blocks() {
     TEXTURES.tidy(&Gpu);
 }

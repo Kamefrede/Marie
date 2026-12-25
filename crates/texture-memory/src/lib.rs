@@ -271,16 +271,18 @@ impl<B> TextureMemory<B> {
         self.freed.notify_all();
     }
 
-    /// Returns to the kernel what is kept past [`KEPT`], [`RETURNED_A_FRAME`] of it, and at once what a pool lacks to
-    /// [`KEPT_FLOOR`]. For the frame thread, once a frame.
+    /// Returns to the kernel what a pool lacks to [`KEPT_FLOOR`], then what is kept past [`KEPT`]: [`RETURNED_A_FRAME`] in
+    /// all. A texture or another part's block that cannot wait gives back what it needs itself. For the frame thread,
+    /// once a frame.
     pub fn tidy<K: Kernel<Block = B>>(&self, kernel: &K) {
+        let mut left = RETURNED_A_FRAME;
         for pool in [Pool::Main, Pool::Cdram] {
             if *self.lock().kept_bytes(pool) > 0 {
                 let short = KEPT_FLOOR.saturating_sub(kernel.free(pool));
-                self.give_back(kernel, pool, short);
+                left = left.saturating_sub(self.give_back(kernel, pool, short.min(left)));
             }
         }
-        let spare = self.lock().take_spare_kept();
+        let spare = self.lock().take_spare_kept(left);
         self.release(kernel, spare);
     }
 
@@ -290,12 +292,12 @@ impl<B> TextureMemory<B> {
         self.release(kernel, kept);
     }
 
-    /// Returns kept blocks of `pool` until `bytes` went back: whether any did.
-    fn give_back<K: Kernel<Block = B>>(&self, kernel: &K, pool: Pool, bytes: usize) -> bool {
+    /// Returns kept blocks of `pool` until `bytes` went back: the bytes that did.
+    fn give_back<K: Kernel<Block = B>>(&self, kernel: &K, pool: Pool, bytes: usize) -> usize {
         let blocks = self.lock().take_kept(pool, bytes);
-        let any = !blocks.is_empty();
+        let returned = blocks.iter().map(|kept| kept.bytes).sum();
         self.release(kernel, blocks);
-        any
+        returned
     }
 
     /// The bytes count as kept until the kernel has them, so no other thread takes them for free before.
@@ -346,7 +348,7 @@ impl<B> TextureMemory<B> {
             let room = self.lock().reserve(kernel, pool, bytes);
             match room {
                 Room::Reserved => {}
-                Room::Behind(short) if self.give_back(kernel, pool, short) => continue,
+                Room::Behind(short) if self.give_back(kernel, pool, short) > 0 => continue,
                 Room::Behind(_) | Room::None => return Err(NoRoom(None)),
             }
             let made = kernel.allocate(pool, bytes);
@@ -365,7 +367,7 @@ impl<B> TextureMemory<B> {
             };
             *account.held(pool) -= bytes;
             drop(account);
-            if self.give_back(kernel, pool, bytes) {
+            if self.give_back(kernel, pool, bytes) > 0 {
                 continue;
             }
             if pool == Pool::Main {
@@ -458,13 +460,13 @@ impl<B> Account<B> {
         taken
     }
 
-    /// The kept blocks this frame returns: the largest first, until [`RETURNED_A_FRAME`] is reached. A picture's block
-    /// seldom fits another; the bakes' small ones do.
-    fn take_spare_kept(&mut self) -> Vec<Kept<B>> {
+    /// The kept blocks this frame returns: the largest first, until `bytes` are reached. A picture's block seldom
+    /// fits another; the bakes' small ones do.
+    fn take_spare_kept(&mut self, bytes: usize) -> Vec<Kept<B>> {
         let mut taken: Vec<Kept<B>> = Vec::new();
         let mut kept_bytes = self.stats.main_kept + self.stats.cdram_kept;
         let mut returned = 0;
-        while kept_bytes > KEPT && returned < RETURNED_A_FRAME {
+        while kept_bytes > KEPT && returned < bytes {
             let blocks = self.kept.iter().enumerate();
             let Some((at, _)) = blocks.max_by_key(|(_, kept)| kept.bytes) else {
                 break;
