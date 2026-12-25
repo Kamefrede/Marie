@@ -9,8 +9,8 @@
 # pictures.txt: every picture the run requests, from `marie`'s pictures.txt of the same run on the desktop (several
 # runs' lists may be concatenated).
 # OUT_DIR gets:
-#   common/    pushed once: the converter's folder (`tools vita-install --pictures`): game.dat, its manifest, and under
-#              data/ the picture packs and movies for the union of every run's pictures.txt; and the empty file
+#   common/    pushed once: the converter's folder (`tools vita-install --pictures`): game.dat, packs.dat with
+#              the picture packs and movies for the union of every run's pictures.txt, and their manifest; and the empty file
 #              `bench`, which makes vita-app a benchmark run
 #   runs/NAME/ each run's control files, pushed before that run by `tools/hw-session.sh stage`, which first moves the previous run's away
 #   pictures.txt the union, and manifest.sha256: SHA-256 of every file under common/ and runs/

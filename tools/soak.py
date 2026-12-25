@@ -29,7 +29,7 @@ import zlib
 from pathlib import Path
 
 SOAK = Path(os.environ.get("SOAK", Path.home() / ".cache/marie/evidence/soak"))
-GAME = Path(os.environ.get("SOAK_GAME", Path.home() / ".cache/marie/evidence/full-install/data/marie/dies-irae"))
+GAME = Path(os.environ.get("SOAK_GAME", Path.home() / ".cache/marie/evidence/one-pack/moved"))
 SEED = Path.home() / ".cache/marie/vita3k-seed/pref"
 VITA3K = Path.home() / ".cache/vita-shared/vita3k/build/bin/Release/Vita3K"
 TITLE_ID = "MARIE0001"
@@ -48,14 +48,6 @@ LOCK = threading.Lock()
 # The menu bar's buttons at 960x544.
 MENU = {"load": (212, 36), "qsave": (281, 36), "qload": (358, 36), "backlog": (634, 36), "config": (727, 36)}
 COSTS = ("vm_us", "apply_us", "ahead_us", "draw_us", "stage_us", "dialogs_us", "load_us", "text_us", "typeset_us", "submit_us")
-
-
-def stamp(folder):
-    """The install check's stamp: a run needs no check of 8,000 files, and a planted missing pack gets past it."""
-    fnv = 0xCBF29CE484222325
-    for byte in (folder / "manifest.sha256").read_bytes():
-        fnv = ((fnv ^ byte) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
-    return f"{fnv:016x} {(folder / 'game.dat').stat().st_size}\n"
 
 
 def menu_visit(rng, at, first):
@@ -134,7 +126,7 @@ def inputs(mode, seed, frames):
 
 
 def own_bytes(folder):
-    """The bytes under `folder` that are its own: the game's files are links."""
+    """The bytes under `folder` that are its own: the game's files are symbolic links."""
     total = 0
     for base, _, names in os.walk(folder):
         for name in names:
@@ -142,7 +134,7 @@ def own_bytes(folder):
                 stat = os.lstat(os.path.join(base, name))
             except FileNotFoundError:
                 continue
-            total += stat.st_blocks * 512 if stat.st_nlink == 1 else 0
+            total += stat.st_blocks * 512
     return total
 
 
@@ -171,31 +163,28 @@ def system_file(mode, seed):
     return data[:8] + struct.pack("<I", zlib.crc32(body)) + body
 
 
-def prepare(root, label, mode, seed, seconds, plant):
+def prepare(root, label, mode, seed, seconds):
     """Vita3K's folder for a run, the game linked in; returns the bench folder."""
     pref = root / "pref"
     bench = pref / "ux0/data/marie-bench"
     saves = pref / "ux0/data/marie/dies-irae/saves"
-    for folder in (pref / f"ux0/app/{TITLE_ID}", bench.parent, saves, root / "config/Vita3K", root / "cache/Vita3K", root / "data"):
+    for folder in (pref / f"ux0/app/{TITLE_ID}", bench, saves, root / "config/Vita3K", root / "cache/Vita3K", root / "data"):
         folder.mkdir(parents=True)
     for part in ("os0", "vs0", "sa0"):
         subprocess.run(["cp", "-a", SEED / part, pref], check=True)
     subprocess.run(["unzip", "-q", SOAK / "marie.vpk", "-d", pref / f"ux0/app/{TITLE_ID}"], check=True)
-    subprocess.run(["cp", "-al", GAME, bench], check=True)
-    for old in ("install-checked.txt", "log.txt", "saves"):
+    subprocess.run(["cp", "-as", f"{GAME.resolve()}/.", bench], check=True)
+    for old in ("log.txt", "saves"):
         stray = bench / old
         shutil.rmtree(stray) if stray.is_dir() else stray.unlink(missing_ok=True)
-    (bench / "install-checked.txt").write_text(stamp(bench))
     (bench / "out").mkdir()
     for name, text in {
         "bench": "", "play.txt": "", "exact.txt": "on\n", "label.txt": f"{label}\n",
         "frames.txt": f"{seconds * FPS}\n", "inputs.txt": inputs(mode, seed, seconds * FPS),
     }.items():
         (bench / name).write_text(text)
-    for missing in plant:
-        (bench / missing).unlink()  # The run's link alone.
     (saves / "system.msy").write_bytes(system_file(mode, seed))
-    (root / "run.json").write_text(json.dumps({"label": label, "mode": mode, "seed": seed, "seconds": seconds, "plant": plant}))
+    (root / "run.json").write_text(json.dumps({"label": label, "mode": mode, "seed": seed, "seconds": seconds}))
     (root / "config/Vita3K/config.yml").write_text(
         f"pref-path: {pref}/\nbackend-renderer: OpenGL\nasync-pipeline-compilation: false\ndisable-surface-sync: false\n"
         "initial-setup: true\nshow-welcome: false\ncheck-for-updates: false\nshow-compile-shaders: false\n"
@@ -373,12 +362,12 @@ def keep(root, bench, name):
     shutil.copytree(root / "pref/ux0/data/marie/dies-irae/saves", to / "saves")
 
 
-def run(name, label, mode, seed, seconds, plant, slot):
+def run(name, label, mode, seed, seconds, slot):
     """Plays one run, writes its line, and deletes its folder or keeps its fault."""
     root = SOAK / "runs" / name
     shutil.rmtree(root, ignore_errors=True)
     began = time.monotonic()
-    bench = prepare(root, label, mode, seed, seconds, plant)
+    bench = prepare(root, label, mode, seed, seconds)
     end, trace = play(root, bench, 300 + slot)
     found, faults, lines = measure(root, bench)
     if end not in ("limit", "title", "stopped"):
@@ -419,7 +408,7 @@ def done():
     return covered, count
 
 
-def worker(slot, jobs, labels, seconds, state, plants):
+def worker(slot, jobs, labels, seconds, state):
     while not (SOAK / "stop").exists():
         with LOCK:
             covered, count = done()
@@ -439,7 +428,7 @@ def worker(slot, jobs, labels, seconds, state, plants):
             state["next"] += 1
             state["playing"].add(label)
         try:
-            run(f"run-{number:04}", label, mode, number, seconds, plants.get(label, []), slot)
+            run(f"run-{number:04}", label, mode, number, seconds, slot)
         finally:
             with LOCK:
                 state["playing"].discard(label)
@@ -456,18 +445,14 @@ def main(args):
         return
     if args[:1] == ["again"]:
         spec = json.loads((SOAK / "faults" / args[1] / "run.json").read_text())
-        run(f"again-{args[1]}", spec["label"], spec["mode"], spec["seed"], spec["seconds"], spec["plant"], 9)
+        run(f"again-{args[1]}", spec["label"], spec["mode"], spec["seed"], spec["seconds"], 9)
         return
     options = dict(zip(args[::2], args[1::2]))
     jobs, seconds = int(options.get("--jobs", 2)), int(options.get("--seconds", 600))
-    labels, plants = [], {}
-    for line in Path(options.get("--labels", SOAK / "labels.txt")).read_text().splitlines():
-        label, *plant = line.split()  # A label's line may name files its run goes without.
-        labels.append(label)
-        plants[label] = plant
+    labels = Path(options.get("--labels", SOAK / "labels.txt")).read_text().split()
     shutil.rmtree(SOAK / "runs", ignore_errors=True)
     state = {"next": 0, "playing": set()}
-    workers = [threading.Thread(target=worker, args=(slot, jobs, labels, seconds, state, plants)) for slot in range(jobs)]
+    workers = [threading.Thread(target=worker, args=(slot, jobs, labels, seconds, state)) for slot in range(jobs)]
     for each in workers:
         each.start()
     for each in workers:

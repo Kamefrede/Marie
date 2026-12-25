@@ -5,8 +5,8 @@
 #
 # ROOT is created fresh: the firmware (os0, vs0, sa0) comes from the seed, the settings file is written here.
 # DATA_DIR's files are copied into ux0:data/marie-bench/, with the file `bench` that makes vita-app a benchmark run; links
-# are copied as links, and a DATA_DIR whose game.dat is not a link is refused: the one 2.5 GB game.dat every run shares
-# stays at ~/.cache/marie/evidence/vita-game/game.dat (`tools vita-install` writes it there). The run
+# are copied as links, and a DATA_DIR whose game.dat or packs.dat is not a link is refused: every run shares the converter's
+# folder, 4.7 GB (`tools vita-install` writes it). The run
 # ends when the app writes out/done.txt there or after TIMEOUT_S seconds (default 120); the app's outputs,
 # ux0:data/marie-bench/out/, are then copied to ROOT/out/.
 # MARIE_VITA3K_PLAYER=1: a player's run instead: DATA_DIR's files go into ux0:data/marie/dies-irae/, there is no `bench`
@@ -35,7 +35,9 @@ llvmpipe) gpu_pattern='^GPU = llvmpipe' ;;
 esac
 
 [[ -e "$root" ]] && { echo "$root exists; give a fresh folder" >&2; exit 2; }
-[[ -e "$data/game.dat" && ! -L "$data/game.dat" ]] && { echo "$data/game.dat is a file; link it instead" >&2; exit 2; }
+for archive in game.dat packs.dat; do
+    [[ -e "$data/$archive" && ! -L "$data/$archive" ]] && { echo "$data/$archive is a file; link it instead" >&2; exit 2; }
+done
 pref="$root/pref"
 bench="$pref/ux0/data/marie-bench"
 mkdir -p "$pref/ux0/app/$title_id" "$bench" "$root/config/Vita3K" "$root/cache/Vita3K" "$root/data"

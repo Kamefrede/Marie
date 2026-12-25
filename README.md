@@ -24,15 +24,16 @@ on a PC and copy them to the Vita.
    - With the Vita connected through VitaShell's USB, it offers to write straight to the memory card. Step 3 is then done.
    - Otherwise it asks for a folder on the PC. You can stop it at any time: the next start goes on from there.
 3. Copy the folder `data` and the file `Dies irae.vpk` it wrote to the top of the memory card (`ux0:`), with VitaShell's USB or
-   FTP connection. The game is then in `ux0:data/marie/dies-irae/`. The copy takes from 4 to 16 minutes.
+   FTP connection. The game is then three files in `ux0:data/marie/dies-irae/`:
+   `game.dat`, `packs.dat` and `manifest.sha256`. The copy takes from 4 to 16 minutes.
 4. On the Vita, open `ux0:` in VitaShell and press X on `Dies irae.vpk` to install it. You can delete that file afterwards.
 5. Start Dies irae from the home screen. Its pictures there are made from your own game files.
 
 On Linux the converter needs a desktop and the program zenity to ask for folders. `marie-converter --help` lists the options
 that run it without windows.
 
-When a file is missing or cut short, Marie says so at start and asks you to run the converter again. That run writes only
-what is missing or cut short. Then copy the folder `data` again.
+When one of the three files is missing or its copy did not finish, Marie says so at start. Copy the folder `data` again. When
+that does not help, run the converter again first: it writes only what is missing or cut short.
 
 ## Controls
 

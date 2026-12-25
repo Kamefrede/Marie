@@ -2,7 +2,7 @@
 # Drives a hardware session on the owner's Vita through vita-agent, from WSL.
 #
 #   tools/hw-session.sh check                  serve up, server status, console snapshot, ux0 free space, existing bench
-#                                              folder and data*.dat and game.dat files (read-only)
+#                                              folder and data*.dat, game.dat and packs.dat files (read-only)
 #   tools/hw-session.sh push DATA_DIR          copies DATA_DIR's files into ux0:data/marie-bench/, skipping files the
 #                                              Vita already holds with the same size and SHA-256, and adds the empty
 #                                              file `bench` that makes vita-app a benchmark run (job)
@@ -12,8 +12,8 @@
 #                                              every run keeps its saves (job)
 #   tools/hw-session.sh install VPK            uploads VPK to ux0:data/marie-bench-pkg/ and installs it (job)
 #   tools/hw-session.sh run TITLE_ID TIMEOUT_S launches TITLE_ID (art-bench ARTB*, needing plan.txt, vita-app LCHK*,
-#                                              needing game.dat, or the release MARIE0001, needing bench and game.dat),
-#                                              waits for ux0:data/marie-bench/out/done.txt or TIMEOUT_S, records
+#                                              needing game.dat and packs.dat, or the release MARIE0001, needing bench
+#                                              too), waits for ux0:data/marie-bench/out/done.txt or TIMEOUT_S, records
 #                                              performance samples and events, then pulls the out/ folder, and
 #                                              MARIE0001's log.txt and saves/ (job)
 #   tools/hw-session.sh status [JOB_DIR]       the newest (or given) job's state and log tail
@@ -428,8 +428,8 @@ cmd_run() {
     require_no_app
     case "$title" in
     ARTB*) needed=(plan.txt) ;;
-    LCHK*) needed=(game.dat) ;;
-    "$release_title") needed=(bench game.dat) ;;
+    LCHK*) needed=(game.dat packs.dat) ;;
+    "$release_title") needed=(bench game.dat packs.dat) ;;
     *) die "$title is neither art-bench (ARTB*), vita-app (LCHK*) nor the release ($release_title)" ;;
     esac
     for file in "${needed[@]}"; do
@@ -457,10 +457,10 @@ cmd_check() {
     else
         echo "$bench does not exist"
     fi
-    echo "data*.dat and game.dat on ux0 (ux0:, ux0:data and its subfolders, one level):"
+    echo "data*.dat, game.dat and packs.dat on ux0 (ux0:, ux0:data and its subfolders, one level):"
     for dir in ux0: ux0:data $(vita_entries ux0:data | awk -F '\t' '$1 == "directory" { print "ux0:data/" $2 }'); do
         while IFS=$'\t' read -r kind name bytes modified; do
-            [[ "$kind" != directory && ("${name,,}" == data*.dat || "${name,,}" == game.dat) ]] && printf '  %s/%s %s B %s\n' "${dir%/}" "$name" "$bytes" "$modified"
+            [[ "$kind" != directory && ("${name,,}" == data*.dat || "${name,,}" == game.dat || "${name,,}" == packs.dat) ]] && printf '  %s/%s %s B %s\n' "${dir%/}" "$name" "$bytes" "$modified"
         done < <(vita_entries "$dir")
     done | tee "$out/data-dat.txt"
     echo "saved to $out"

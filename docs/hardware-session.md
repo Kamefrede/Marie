@@ -18,7 +18,7 @@ The Vita's earlier sessions: hw1 (2026-12-18/19, `art-bench`), the prototype and
 | Smoothing of shrunken pictures | 74 | one screenshot of the title at rest, `tools frame-compare` against the desktop's frame | within 2 of 255: the GPU blends the tiles' second level. Vita3K's GL backend never does (row 102: up to 59 off at edges), so only a Vita can say |
 | Sharpness in 4:3 | A24 | a screenshot of a still, detailed picture in 4:3, `tools frame-compare` against the desktop's frame | within 2 of 255: the GPU takes the -3/8 level bias. Vita3K ignores levels, so only a Vita can say |
 | Exact pictures | 101, 102 | `frames.csv`, resident bytes | the app's own fallback never runs, or runs only where the frame would pass 33.3 ms |
-| Opening a screen | 5, 42, 51 | `frames.csv` from the button press | its 21-44 picture files are in before its fade starts; Load/Save (2.69 MB, 38 files) is the largest, predicted at 254 ms of reading plus the opens |
+| Opening a screen | 5, 42, 51 | `frames.csv` from the button press | its 21-44 packs are in before its fade starts; Load/Save (2.69 MB, 38 packs) is the largest, predicted at 254 ms of reading; `packs.dat` is open already, where a file for each pack took 12 ms each to open |
 | Mixer | 46, 77 | `underruns.csv` | 0 underruns, with a track fading under a new one, a voice and four effects at once |
 | Movies | 60, 98 | `movies.csv`, `frame-pace-14/scripts/movie_frames.py` and `loop.py` | file time leads the clock by 0-34 ms after the first second; a movie played once holds its last packet; `mv_11` loops every 6,033 ms, one frame either way; a second take waits on the GPU a handful of times a movie, not once a frame |
 | First draw of new pictures | 55 | `frames.csv` `submit_gpu_wait_us` on the frame after a load and after Save's open | under 33.3 ms; Vita3K waits 78 ms and 89 ms there (vita-checks-5 v2, frames 355 and 418), likely its host's first use of the textures |
@@ -29,8 +29,8 @@ The Vita's earlier sessions: hw1 (2026-12-18/19, `art-bench`), the prototype and
 | Suspend | 98 | `frames.csv`, `tty.txt` | below |
 | The PS button in a movie and in the story | 60, 98 | press it, wait 10 s, come back; `frames.csv`, `tty.txt` | the movie or the page goes on where it stood, its sound with it, no error; nothing has ever run this, Vita3K included |
 | A system overlay | 98 | the volume bar, a notification or the battery warning over a page with a running fade | the game goes on under it, no frame passes 33.3 ms, no input leaks through |
-| The first check of a new copy | R10 | the message past 1 s, `log.txt` | the busy message shows and closes, the title follows |
-| The copy to the card | R8 | a clock | the time of 4.8 GB, for the README |
+| The start check | R10 | `tty.txt`, `install check` | a few ms: two sizes and two reads of 1 KiB, no message, the title follows |
+| The copy to the card | R8 | a clock | the time of 4.8 GB in three files, for the README |
 
 Scripts are in `~/.cache/marie/evidence/`.
 
@@ -46,10 +46,10 @@ VitaShell.
 2. Keep old saves. If `ux0:data/marie/saves` exists, move it to `ux0:data/marie/dies-irae/saves`. A save of another format version
    does not load ([saves.md](saves.md)), so an old one may show no slot.
 3. Free the space: delete what earlier builds left in `ux0:data/marie/`, that is `data1.dat` to `data4.dat`, `install/`, `game.dat`,
-   `manifest.sha256` and `log.txt`. Leave `dies-irae/`. Do the same in `ux0:data/marie-bench/`, except `out/` and `prev/`.
+   `manifest.sha256` and `log.txt`. In `dies-irae/`, delete `data/` and `install-checked.txt`, and leave the rest. Do the same in `ux0:data/marie-bench/`, except `out/` and `prev/`.
 4. Copy the PC's `data` folder and `Dies irae.vpk` to the top of `ux0:` over USB. Time the copy: it is row R8's number.
 5. Install the VPK. Delete the old `lang-check` bubble. Look at the new bubble and its LiveArea page, which no emulator run has shown.
-6. For the first chapter, measured: move `game.dat`, `data/` and `manifest.sha256` from `ux0:data/marie/dies-irae/` into
+6. For the first chapter, measured: move `game.dat`, `packs.dat` and `manifest.sha256` from `ux0:data/marie/dies-irae/` into
    `ux0:data/marie-bench/`, and add there an empty file `bench` and a `frames.txt` that holds a large number,
    such as 100000. Without `frames.txt` the run ends after 3,000 frames. Pull `out/` afterwards.
 7. For the rest, as a player: move the three back and delete `bench`. The first start checks the folder and shows the title.
