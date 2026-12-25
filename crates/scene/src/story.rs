@@ -1,10 +1,5 @@
-//! The story text laid out for the display itself.
-//!
-//! Literata at 24 px, unrounded advances with the font's own kerning,
-//! ragged lines 35 px apart, and a page that does not fit its box split onto more screens.
-//!
-//! Positions are display pixels. A glyph stands at a quarter pixel across and a whole pixel down, so its bitmap
-//! ([`glyph::story::bake`]) is drawn one texel to a pixel.
+//! The story text laid out for the display in Literata, in display pixels. A glyph stands at a quarter pixel across
+//! and a whole pixel down, so its bitmap is drawn one texel to a pixel.
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -15,24 +10,15 @@ use glyph::story::{Baked, ITALIC, PLACES, UPRIGHT};
 use crate::hash::Map;
 use crate::text::{Align, FONT_SIZE, Item, Picture};
 
-/// The text's size at the script's own [`FONT_SIZE`], and its line pitch.
 const PPEM: u32 = 24;
 pub const PITCH: u32 = 35;
-/// The baseline below its line's top, over [`PPEM`].
 const BASELINE: u32 = 27;
-/// [`BASELINE`] in pixels at the script's own size.
 pub(crate) const BASELINE_Y: i32 = BASELINE.cast_signed();
-/// A reading's size, and its baseline above its base's, over [`PPEM`]: the largest whose letters stand clear of the base's
-/// ascenders below and the last line's descenders above.
+/// The largest size whose letters stand clear of the base's ascenders and the last line's descenders.
 const READING: u32 = 11;
 const READING_RISE: u32 = 21;
-/// An inline picture's top above the baseline, over [`PPEM`]: the PC hangs it off its 25 px font's ascent, 22.
 const PICTURE_RISE: u32 = 21;
 
-/// Where the text stands on the display.
-///
-/// The width is the message box of the frame's SVG; the height is as many lines
-/// as the panel's solid art holds clear of the name plate above and the close button (y 511) below.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Column {
     pub left: f32,
@@ -41,7 +27,6 @@ pub struct Column {
     pub height: i32,
 }
 
-/// The `normal` frame's box, 4 lines, and the `novel` frame's, 13.
 pub const SHORT: Column = Column {
     left: 152.25,
     top: 366,
@@ -55,18 +40,13 @@ pub const TALL: Column = Column {
     height: 455,
 };
 
-/// The speaker's name, one line centred across the `normal` frame's name box, the SVG's 203 and 288 wide.
-///
-/// Its capitals, rows 345 to 360, stand in the middle of the plate: under its line, rows 338 to 341, down to the end of the
-/// panel's, row 363.
 pub const NAME: Column = Column {
     left: 152.25,
     top: 334,
     width: 216.0,
     height: 35,
 };
-/// The backlog's text and name columns, from an entry's top. The text is as wide as a page's, so an entry breaks its lines
-/// where its page did, on the glyphs its page baked.
+/// As wide as a page, so an entry breaks its lines where its page did and reuses its glyphs.
 pub const BACKLOG: Column = Column {
     left: 206.25,
     top: 0,
@@ -79,34 +59,29 @@ pub const BACKLOG_NAME: Column = Column {
     width: 117.75,
     height: PITCH.cast_signed(),
 };
-/// A name's size in the backlog: at 16 px every speaker's name stays on one line.
+/// The largest size that keeps every speaker's name on one line.
 pub const BACKLOG_NAME_STYLE: Style = Style {
     ppem: 16,
     pitch: PITCH,
 };
 
-/// A choice option's size: the owner's pick. `tools text-fit` holds every option of the script to one line on its button.
+/// Every option of the script fits its button on one line at this size.
 pub const OPTION_STYLE: Style = Style {
     ppem: 22,
     pitch: PITCH,
 };
 
-/// How far below the middle of its button's hit box an option's line stands. The box's middle is 7 px above the drawn
-/// button's, and the picture the owner picked has the baseline 12 px below that one.
 const OPTION_DROP: i32 = 12;
 
-/// A choice option's text, one line centred on its button.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OptionText {
     pub text: String,
-    /// The button in display pixels: left, top, right, bottom.
+    /// Left, top, right, bottom in display pixels.
     pub button: [f32; 4],
-    /// The letters' fill, red, green and blue 0 to 1.
     pub colour: [f32; 3],
     pub opacity: f32,
 }
 
-/// The text's size and line pitch in pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Style {
     pub ppem: u32,
@@ -114,7 +89,6 @@ pub struct Style {
 }
 
 impl Style {
-    /// The sizes for the script's `FontSize` `size` (message 105), [`FONT_SIZE`] when it sets none.
     #[must_use]
     pub const fn new(size: Option<u32>) -> Self {
         let size = match size {
@@ -140,16 +114,12 @@ const fn scaled(value: u32, size: u32) -> u32 {
     (value * size + FONT_SIZE / 2) / FONT_SIZE
 }
 
-/// A drawn character of a page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Letter {
     code: u32,
     italic: bool,
-    /// An inline picture: `code` is its number.
     picture: bool,
-    /// The ruby group whose base it is in.
     group: Option<usize>,
-    /// Its place among the page's letters and readings, in the script's order: what a reveal counts.
     record: usize,
 }
 
@@ -167,32 +137,22 @@ impl Letter {
     }
 }
 
-/// A page's characters with their marks, positions counting letters.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Page {
     letters: Vec<Letter>,
-    /// Each ruby group's reading.
     readings: Vec<Vec<Letter>>,
-    /// The letters a click pause stands before.
     pauses: Vec<usize>,
-    /// The letters a paragraph starts at.
     paragraphs: Vec<usize>,
 }
 
-/// Why a screen ends before its page does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Cut {
-    /// At a click pause of the page.
     Pause,
-    /// After a sentence or a paragraph.
     Sentence,
-    /// Between two words.
     Word,
-    /// No space fits: where the line itself breaks.
     Line,
 }
 
-/// One screen of a page: its letters, and why it ends there, `None` for the page's last.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Screen {
     pub letters: Range<usize>,
@@ -201,10 +161,8 @@ pub struct Screen {
 
 const CLOSERS: &str = "\u{201d}\u{2019}\"')]\u{300d}\u{300f}\u{ff09}\u{3011}";
 const OPENERS: &str = "\u{201c}\u{2018}\"'([\u{300c}\u{300e}\u{ff08}\u{3010}";
-/// Characters no line starts with, besides [`CLOSERS`].
 const NO_HEAD: &str = ".,:;!?%\u{2026}\u{3001}\u{3002}\u{ff01}\u{ff1f}\u{ff9f}";
 const DASHES: &str = "-\u{2013}\u{2014}\u{2015}\u{2026}";
-/// Words whose full stop ends no sentence. A lone capital's does not either.
 const ABBREVIATIONS: [&str; 7] = ["Mr", "Mrs", "Ms", "Dr", "St", "Prof", "vs"];
 
 impl Page {
@@ -242,7 +200,7 @@ impl Page {
                 }
                 Item::Code => {}
             }
-            // A reading ends at its group's end, which no item marks: what is not a reading after one is past it.
+            // No item marks the end of a reading.
             if !matches!(item, Item::Char(_) | Item::Picture(_) | Item::Ruby) {
                 in_base = false;
             }
@@ -250,20 +208,17 @@ impl Page {
         page
     }
 
-    /// A page of `text` alone.
     #[must_use]
     pub fn line(text: &str) -> Self {
         let items: Vec<Item> = text.chars().map(|c| Item::Char(c.into())).collect();
         Self::new(&items)
     }
 
-    /// The page's letters and readings, as [`crate::text::Reveal`] counts them.
     #[must_use]
     pub fn records(&self) -> usize {
         self.letters.len() + self.readings.iter().map(Vec::len).sum::<usize>()
     }
 
-    /// Each record's character, in the order [`crate::text::Reveal`] counts them.
     #[must_use]
     pub fn codes(&self) -> Vec<u32> {
         let mut letters: Vec<&Letter> = self
@@ -275,7 +230,6 @@ impl Page {
         letters.into_iter().map(|letter| letter.code).collect()
     }
 
-    /// Letters in the page.
     #[must_use]
     pub const fn len(&self) -> usize {
         self.letters.len()
@@ -286,7 +240,6 @@ impl Page {
         self.letters.is_empty()
     }
 
-    /// Whether `letters` hold anything but spaces.
     #[must_use]
     pub fn shows(&self, letters: Range<usize>) -> bool {
         self.letters[letters]
@@ -299,7 +252,6 @@ impl Page {
         at > 0 && group(at).is_some() && group(at) == group(at - 1)
     }
 
-    /// Whether a line may break before letter `at` of its paragraph.
     fn may_break(&self, at: usize) -> bool {
         let (before, after) = (self.letters[at - 1], self.letters[at]);
         if after.is_space() {
@@ -313,11 +265,10 @@ impl Page {
             return false;
         }
         if one_of(before, DASHES) {
-            // Before the walk back: a page of dashes would walk its whole run at each one.
+            // Before the walk back, which would be quadratic on a run of dashes.
             if one_of(after, DASHES) {
                 return false;
             }
-            // A dash after a word ends it; one that starts a word, or runs on, does not.
             let word = self.letters[..at]
                 .iter()
                 .rev()
@@ -329,7 +280,6 @@ impl Page {
         alone(before) || alone(after)
     }
 
-    /// Whether a sentence ends before letter `at`, the first of a word or a paragraph.
     fn ends_sentence(&self, at: usize) -> bool {
         if self.paragraphs.contains(&at) {
             return true;
@@ -364,8 +314,8 @@ impl Page {
         mark != '.' || !(initial || ABBREVIATIONS.contains(&stem))
     }
 
-    /// Where a screen from letter `from` ends when letter `end` is the first that does not fit: at the last click pause,
-    /// else the last sentence's end, else between two words, never inside a ruby.
+    /// Where a screen ends when letter `end` is the first that does not fit: the last click pause, else the last
+    /// sentence's end, else between two words. Never inside a ruby.
     fn cut(&self, from: usize, end: usize) -> (usize, Cut) {
         let last = |good: &dyn Fn(usize) -> bool| {
             (from + 1..=end)
@@ -387,18 +337,14 @@ impl Page {
     }
 }
 
-/// Which font a glyph is of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Source {
     Upright,
     Italic,
-    /// The player's own message font, for the symbols Literata lacks.
     Symbols,
-    /// Inline picture `index`, drawn at its own size.
     Picture,
 }
 
-/// A glyph as it is baked: its font, its index there, its size and its place in quarter pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Key {
     pub source: Source,
@@ -407,20 +353,15 @@ pub struct Key {
     pub quarter: i32,
 }
 
-/// One glyph on the display.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Placed {
     pub code: u32,
     pub key: Key,
-    /// The whole pixel its origin stands at, and its baseline.
     pub origin: [i32; 2],
     pub line: usize,
     pub reading: bool,
-    /// Its place among the page's letters and readings, as [`crate::text::Reveal`] counts them.
     pub record: usize,
-    /// The whole pixels its pen starts and ends at.
     pub pen: [i32; 2],
-    /// Its font has no such character: `.notdef` stands for it.
     pub missing: bool,
 }
 
@@ -441,8 +382,6 @@ impl Placed {
     }
 }
 
-/// Where the pen stands after the last letter of `placed` before record `to`, and its baseline: past that line's readings
-/// too, as one may hang over its base's end. None when only spaces show.
 pub fn pen_end<'a>(
     placed: impl Iterator<Item = &'a Placed> + Clone,
     to: usize,
@@ -456,7 +395,6 @@ pub fn pen_end<'a>(
     Some([end, last.baseline()])
 }
 
-/// A glyph's font, index and advance at a size.
 #[derive(Clone, Copy)]
 struct Metrics {
     source: Source,
@@ -468,7 +406,6 @@ struct Metrics {
 struct Font {
     face: glyph::Face,
     spacing: Spacing,
-    /// Font units in an em.
     em: f32,
 }
 
@@ -486,7 +423,6 @@ impl Font {
         Some(self.spacing.variant(index))
     }
 
-    /// `units` font units in pixels at `ppem`.
     fn pixels(&self, units: f32, ppem: u32) -> f32 {
         #[expect(clippy::cast_precision_loss, reason = "a small whole number")]
         let ppem = ppem as f32;
@@ -494,23 +430,18 @@ impl Font {
     }
 }
 
-/// The layout work done so far.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Work {
-    /// Runs of letters measured: a page's, a name's or a reading's, once each time it is split or placed.
     pub layouts: usize,
-    /// The letters in them.
     pub letters: usize,
 }
 
-/// The story's fonts, and what they were asked for so far.
 pub struct Fonts {
     upright: Font,
     italic: Font,
     symbols: Font,
     metrics: Map<(u32, bool, u32), Metrics>,
-    /// What a glyph's advance changes by before another, in font units: `GPOS` names a pair after a search of each of its
-    /// tables, and a page's pairs come again and again.
+    /// In font units. A `GPOS` lookup searches each of its tables, and a page's pairs repeat.
     kerns: Map<(Source, u32, u32), f32>,
     baked: Map<Key, Baked>,
     pictures: Arc<[Option<Picture>]>,
@@ -518,8 +449,6 @@ pub struct Fonts {
 }
 
 impl Fonts {
-    /// # Errors
-    /// When FreeType rejects a font.
     pub fn new(
         symbols: impl Into<glyph::Font>,
         pictures: Arc<[Option<Picture>]>,
@@ -584,7 +513,6 @@ impl Fonts {
         self.pictures.get(usize::try_from(n).ok()?)?.as_ref()
     }
 
-    /// Pixels `left`'s advance changes by before `right`, at `ppem`.
     fn kern(&mut self, left: Metrics, right: Metrics, ppem: u32) -> f32 {
         if left.source != right.source || !matches!(left.source, Source::Upright | Source::Italic) {
             return 0.0;
@@ -600,10 +528,6 @@ impl Fonts {
         pixels
     }
 
-    /// The bitmaps of glyph `key`, drawn once.
-    ///
-    /// # Errors
-    /// When the glyph fails to load or rasterise.
     pub fn bake(&mut self, key: Key) -> Result<&Baked, glyph::Error> {
         if !self.baked.contains_key(&key) {
             let baked = self.draw(key)?;
@@ -612,10 +536,6 @@ impl Fonts {
         Ok(&self.baked[&key])
     }
 
-    /// The bitmaps of glyph `key`, drawn anew: for a caller that keeps them itself.
-    ///
-    /// # Errors
-    /// When the glyph fails to load or rasterise.
     pub fn draw(&mut self, key: Key) -> Result<Baked, glyph::Error> {
         let face = match key.source {
             Source::Upright => &mut self.upright.face,
@@ -630,21 +550,17 @@ impl Fonts {
         glyph::story::bake(face, key.index, key.quarter)
     }
 
-    /// The upright letters, figures and marks of plain English at the text's size, at each place across a pixel.
     pub(crate) fn stock(&mut self) -> Vec<Key> {
         let characters = "QZXJ#$%&*+/<=>@[]^_`{|}~\\0123456789()KVUqzjxNLRFDGPOCEYBMSHAWIT:;!?\"-\u{2014}\u{2018}\u{2026}\u{201d}\u{201c}\u{2019}'kvbpgywcfmuldhrsinoat,.e ";
         self.each_place(characters, PPEM, false)
     }
 
-    /// The characters the script's options use at their size, at each place across a pixel. A character past them bakes on
-    /// the frame that shows its choice: `tools frame-work` fails on one.
     pub(crate) fn option_stock(&mut self) -> Vec<Key> {
         let characters = " !&\u{2019}',.?ACDEGHIKLMNRSTWYZabcdefghijklmnoprstuvwxy";
         self.each_place(characters, OPTION_STYLE.ppem, false)
     }
 
-    /// The small letters in italics and at the readings' size, which the pages past [`Self::stock`] take most of. No more:
-    /// both whole alphabets fill the sheet, and a sheet started over bakes a page's 100 glyphs in one frame.
+    /// The small letters in italics and at the readings' size. Both whole alphabets would fill the sheet.
     pub(crate) fn spare(&mut self) -> Vec<Key> {
         let characters = "etaoinshrdlcumwfgypbvk,.'x ";
         let mut keys = self.each_place(characters, PPEM, true);
@@ -671,7 +587,6 @@ impl Fonts {
             .collect()
     }
 
-    /// Each letter's pen place from the first, and one past the last's end, `letters` set on one line.
     fn pens(&mut self, letters: &[Letter], ppem: u32) -> (Vec<Metrics>, Vec<f32>) {
         self.work.layouts += 1;
         self.work.letters += letters.len();
@@ -691,7 +606,6 @@ impl Fonts {
         (metrics, pens)
     }
 
-    /// The letters on each line of `letters`, broken at `width`: the first `most` lines at least.
     fn lines(
         page: &Page,
         letters: Range<usize>,
@@ -708,11 +622,10 @@ impl Fonts {
             }
             let starts = page.paragraphs.contains(&at);
             if starts && at > first {
-                // `at > first`: an empty paragraph leaves no blank line, as on the PC.
+                // An empty paragraph leaves no blank line, as on the PC.
                 lines.push(first..at);
                 (first, may) = (at, None);
             }
-            // The spaces a later screen starts with are not drawn.
             let resumed = first == letters.start && letters.start > 0 && !page.shows(first..at);
             if resumed && page.letters[at].is_space() {
                 continue;
@@ -736,13 +649,11 @@ impl Fonts {
         lines
     }
 
-    /// Splits `page` into the screens it takes at `style` in `column`.
     pub fn split(&mut self, page: &Page, column: Column, style: Style) -> Vec<Screen> {
         let (_, pens) = self.pens(&page.letters, style.ppem);
         Self::screens(page, column, style, &pens)
     }
 
-    /// Splits `page` as [`Self::split`] and places each screen as [`Self::place`], its letters measured once for all.
     pub fn lay(
         &mut self,
         page: &Page,
@@ -761,7 +672,6 @@ impl Fonts {
             .collect()
     }
 
-    /// Places a choice option's `text` in the middle of its `button`.
     pub fn place_option(
         &mut self,
         text: &str,
@@ -804,7 +714,6 @@ impl Fonts {
         }
     }
 
-    /// Places `letters` of `page`, one screen of it, in `column`, the block of lines and each line by `align`.
     pub fn place(
         &mut self,
         page: &Page,
@@ -817,7 +726,6 @@ impl Fonts {
         self.place_measured(page, letters, column, style, align, &measured)
     }
 
-    /// [`Self::place`] with the whole page's letters measured.
     fn place_measured(
         &mut self,
         page: &Page,
@@ -897,10 +805,8 @@ impl Fonts {
         out
     }
 
-    /// Places `reading` over its base's `spans`, as the PC does (`scene::text`'s `place_reading`): a word goes on a line
-    /// while its share of the reading's width is no more than the base's so far, and the words of a line spread over the
-    /// base. A part wider than its base is centred on it, inside the column; a reading with a part wider than the column is
-    /// set smaller, until it fits.
+    /// Spreads the reading's words over its base's `spans` as the PC does. A part wider than its base is centred on
+    /// it, inside the column. A part wider than the column makes the whole reading smaller.
     fn place_reading(
         &mut self,
         reading: &[Letter],
@@ -948,14 +854,12 @@ impl Fonts {
     }
 }
 
-/// The words of a reading over one part of its base: each word's first letter and one past the last's end.
 struct Part {
     span: Span,
     words: Vec<usize>,
     width: f32,
 }
 
-/// Shares `reading`'s words out over its base's `spans`.
 fn reading_parts(reading: &[Letter], spans: &[Span], pens: &[f32]) -> Vec<Part> {
     let base_width: f32 = spans.iter().map(|span| span.right - span.left).sum();
     let ends = (1..=reading.len()).filter(|&at| {
@@ -988,7 +892,6 @@ fn reading_parts(reading: &[Letter], spans: &[Span], pens: &[f32]) -> Vec<Part> 
     parts
 }
 
-/// The part of a ruby's base on one line, in display pixels.
 #[derive(Clone, Copy)]
 struct Span {
     left: f32,
@@ -997,7 +900,6 @@ struct Span {
     line: usize,
 }
 
-/// The first letter a line shows from: a later screen's first line passes its leading spaces.
 fn line_start(page: &Page, line: usize, screen: usize) -> usize {
     if line != screen || screen == 0 {
         return line;
@@ -1050,7 +952,7 @@ mod tests {
     use crate::text::{Align, Item, Picture};
     use std::sync::Arc;
 
-    /// `|` is a click pause; `{base/reading}` a ruby.
+    /// `|` is a click pause and `{base/reading}` a ruby.
     fn page(text: &str) -> Page {
         let mut reading = false;
         let mut items = Vec::new();
@@ -1070,7 +972,7 @@ mod tests {
         Page::new(&items)
     }
 
-    /// The widths `HarfBuzz` gives this line at 24 px, `kern` on and ligatures off.
+    /// The widths are `HarfBuzz`'s at 24 px, with `kern` on and ligatures off.
     #[test]
     fn a_line_is_as_wide_as_harfbuzz_sets_it() {
         let mut fonts = Fonts::new(glyph::story::UPRIGHT, Arc::new([])).expect("the fonts open");
@@ -1088,7 +990,6 @@ mod tests {
         Fonts::new(glyph::story::UPRIGHT, pictures.into()).expect("the fonts open")
     }
 
-    /// Each base line's text, the readings aside, and where its ink starts and ends.
     fn lines(fonts: &mut Fonts, placed: &[Placed]) -> Vec<(String, [i32; 2])> {
         let mut lines: Vec<(String, [i32; 2])> = Vec::new();
         for one in placed.iter().filter(|one| !one.reading) {
@@ -1219,7 +1120,6 @@ mod tests {
         assert_eq!(placed[8].origin[1] - placed[0].origin[1], 26);
     }
 
-    /// The symbols the script holds that Literata lacks (`tools text-fit` lists them).
     #[test]
     fn the_message_font_has_every_symbol_literata_lacks() {
         let Some(font) = std::env::var_os("MARIE_GLYPH_FONT") else {

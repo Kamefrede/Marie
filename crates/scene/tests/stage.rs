@@ -1,12 +1,9 @@
-//! The 4:3 stage: the whole page at 0.9 between two bars, a mask over it alone, and the 16:9 stage left as it is.
-
 use format::tf::Aspect;
 use gfx::{CaptureSlot, Program, Quad, Target, TextureId};
 use scene::{Content, Crossfade, Layer, Mask, Micros, Reframe, Scene, Tile, Tween};
 
 const MS: Micros = 1000;
 
-/// A page-sized fill as the 16:9 stage places the 800x600 page: 1.2 times, its top 88 px above the display.
 const fn page() -> Layer {
     Layer {
         content: Content::Fill {
@@ -66,7 +63,6 @@ fn the_whole_page_shows_between_two_bars_in_4_3_and_16_9_is_untouched() {
     assert_boxes(&display(&standard, 0), &[PAGE, LEFT_BAR, RIGHT_BAR]);
 }
 
-/// The page's window and a screen keep their place and draw after the bars.
 #[test]
 fn the_bars_cover_the_stage_and_nothing_above_it() {
     let mut scene = staged(vec![page()], Aspect::Standard);
@@ -80,8 +76,6 @@ fn the_bars_cover_the_stage_and_nothing_above_it() {
     assert_boxes(&quads, &[PAGE, LEFT_BAR, RIGHT_BAR, WIDE_PAGE, WIDE_PAGE]);
 }
 
-/// The stage's pictures, alone, inside a crossfade and in a change's capture, read a quarter of their full-size level in
-/// 4:3; the window's and a screen's do not, and none does in 16:9.
 #[test]
 fn the_4_3_stage_alone_leans_on_the_full_size_level() {
     let picture = || Layer {
@@ -132,7 +126,6 @@ fn the_4_3_stage_alone_leans_on_the_full_size_level() {
     }
 }
 
-/// A picture whose `.tf` lines differ takes the other one at once, under the turn and the zoom it had.
 #[test]
 fn a_picture_takes_its_4_3_line_under_the_place_it_has() {
     let turned = |(scale, offset): ([f32; 2], [f32; 2])| Layer {
@@ -164,7 +157,6 @@ fn a_picture_takes_its_4_3_line_under_the_place_it_has() {
     );
 }
 
-/// Mid-change, a switch takes the capture again in the new shape on its own frame: no later frame samples the old one.
 #[test]
 fn a_switch_inside_a_change_captures_the_old_picture_again() {
     for aspect in [Aspect::Standard, Aspect::Wide] {
@@ -195,8 +187,8 @@ fn a_switch_inside_a_change_captures_the_old_picture_again() {
     }
 }
 
-/// The blur mixes the captured bars and the stage, so the bars go over it again, last. Its left bar holds the stage's
-/// edge column at every step, so no tap at that edge takes black in; its right one stays black, as the PC's texture is.
+/// The left bar holds the stage's edge column at every step, so no tap at that edge takes black in. The right one
+/// stays black, as the PC's texture is.
 #[test]
 fn a_shade_repeats_the_stages_left_edge_and_leaves_the_bars_black() {
     let shade = |aspect| {
@@ -234,8 +226,6 @@ fn a_shade_repeats_the_stages_left_edge_and_leaves_the_bars_black() {
     assert_eq!(filled, 3);
 }
 
-/// The mask's own left and right edges fall on the stage's, 120 px inside the display's; a screen's sweep covers the
-/// display in both.
 #[test]
 fn a_mask_covers_the_4_3_stage_as_it_covers_the_16_9_one() {
     let uv = |aspect, sweep: bool| {

@@ -1,9 +1,7 @@
-//! The Malie VM, opcode for opcode as `malie_fabula.exe`'s step function (`0x6843a0`, handler table `0x684ae0`) runs
-//! them. The VM stack is byte addressed and grows down; values are 32-bit. Variables live in one byte-addressed memory
-//! block. A native that has to wait returns a wait, and the VM yields it to the caller after that instruction.
+//! The Malie VM, opcode for opcode. Its stack is byte addressed and grows down, and values are 32-bit.
 //!
-//! The PC pushes host pointers for `VM_DATA` constants and for `0x2B`/`0x30` addresses. Marie pushes the same values
-//! offset into fixed ranges ([`DATA_BASE`], [`VAR_BASE`], [`STACK_BASE`]), so natives can tell them apart.
+//! The PC pushes host pointers for constants and addresses. Marie pushes the same values offset into fixed ranges
+//! ([`DATA_BASE`], [`VAR_BASE`], [`STACK_BASE`]), so natives can tell them apart.
 
 use std::fmt;
 
@@ -14,31 +12,26 @@ pub const DATA_BASE: u32 = 0x1000_0000;
 pub const VAR_BASE: u32 = 0x2000_0000;
 pub const STACK_BASE: u32 = 0x3000_0000;
 const STACK_BYTES: u32 = 64 * 1024;
-/// The return address a run starts with; returning to it ends the run.
 const END: u32 = u32::MAX;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
-    /// The code ends inside an instruction, or IP left `VM_CODE`.
     CodeEnd {
         ip: u32,
     },
-    /// An opcode the PC step function treats as invalid or as a debug dump.
     BadOpcode {
         ip: u32,
         opcode: u8,
     },
-    /// A stack access fell outside the stack or off a 4-byte slot.
+    /// Outside the stack or off a 4-byte slot.
     Stack {
         ip: u32,
         address: u32,
     },
-    /// A variable access fell outside variable memory.
     Memory {
         ip: u32,
         address: u32,
     },
-    /// A call names an id the function table lacks, or `0x2D` names a native.
     BadFunction {
         ip: u32,
         id: u32,
@@ -47,7 +40,6 @@ pub enum Error {
         ip: u32,
     },
     UnknownLabel,
-    /// A saved state's memory or stack size is not this script's.
     BadState,
 }
 
@@ -59,7 +51,7 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// What a native returns: its value, which replaces the arguments on the stack, and a wait to yield, if any.
+/// `value` replaces the arguments on the stack.
 pub struct Outcome<W> {
     pub value: u32,
     pub wait: Option<W>,
@@ -68,21 +60,19 @@ pub struct Outcome<W> {
 pub trait Natives<S: Sink> {
     type Wait;
 
-    /// `args[0]` is the argument pushed last, at the top of the VM stack, as the PC dispatcher receives them.
+    /// `args[0]` is the argument pushed last.
     fn call(&mut self, function: &Function, args: &[u32], sink: &mut S) -> Outcome<Self::Wait>;
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Stop<W> {
     Wait(W),
-    /// The step budget ran out; call [`Vm::run`] again next frame.
     Budget,
-    /// The run returned past its first frame, or hit opcode `0x05`.
     End,
 }
 
-/// Where a run stood: registers and stack, not variable memory. The engine keeps one at `main@title` and returns to
-/// it when a scenario ends (`research/title-flow.md`).
+/// Registers and stack without variable memory. The engine keeps one at `main@title` and returns to it when a scenario
+/// ends.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResumePoint {
     stack: Vec<u32>,
@@ -91,7 +81,6 @@ pub struct ResumePoint {
     fp: u32,
 }
 
-/// Everything a save needs to continue the script: variable memory and the call stack with its registers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct State {
     pub memory: Vec<u8>,
@@ -119,9 +108,9 @@ fn call_ips(stack: &[u32], ip: u32, fp: u32) -> impl Iterator<Item = u32> + '_ {
 #[derive(Clone)]
 pub struct Vm<'a> {
     exec: &'a Exec,
-    /// Function-table positions by function id.
     by_id: Vec<Option<usize>>,
-    /// Named label offsets, sorted, with the label's table position; function entries and `$L` jump targets excluded.
+    /// Named label offsets, sorted, with the label's table position. Function entries and `$L` jump targets are left
+    /// out.
     anchors: Vec<(u32, usize)>,
     message_id: Option<u32>,
     memory: Vec<u8>,
@@ -165,10 +154,6 @@ impl<'a> Vm<'a> {
         }
     }
 
-    /// Starts running at a label with an empty stack, as the engine does when it runs a label by name.
-    ///
-    /// # Errors
-    /// When the script has no label of that name.
     pub fn start_label(&mut self, name: &str) -> Result<(), Error> {
         let label = self
             .exec
@@ -193,13 +178,11 @@ impl<'a> Vm<'a> {
         }
     }
 
-    /// Where the script runs.
     #[must_use]
     pub const fn ip(&self) -> u32 {
         self.ip
     }
 
-    /// [`State::call_ips`] of the running script.
     pub fn call_ips(&self) -> impl Iterator<Item = u32> + '_ {
         call_ips(&self.stack, self.ip, self.fp)
     }
@@ -215,10 +198,6 @@ impl<'a> Vm<'a> {
         }
     }
 
-    /// Continues from a saved state.
-    ///
-    /// # Errors
-    /// When the state's memory or stack size is not this script's.
     pub fn restore(&mut self, state: &State) -> Result<(), Error> {
         if state.memory.len() != self.memory.len() || state.stack.len() != self.stack.len() {
             return Err(Error::BadState);
@@ -231,7 +210,7 @@ impl<'a> Vm<'a> {
         Ok(())
     }
 
-    /// Continues from a resume point; variable memory keeps its current values.
+    /// Variable memory keeps its current values.
     pub fn resume(&mut self, point: &ResumePoint) {
         self.stack.clone_from(&point.stack);
         self.ip = point.ip;
@@ -239,15 +218,10 @@ impl<'a> Vm<'a> {
         self.fp = point.fp;
     }
 
-    /// Replaces the value the native the VM waits after returned: the pick of a choice the player answers later.
-    ///
-    /// # Errors
-    /// When the stack pointer lies outside the stack.
     pub fn set_result(&mut self, value: u32) -> Result<(), Error> {
         self.set_top(value)
     }
 
-    /// Reads a variable's 32-bit value at a byte address.
     #[must_use]
     pub fn variable(&self, address: u32) -> Option<u32> {
         let at = address as usize;
@@ -255,25 +229,16 @@ impl<'a> Vm<'a> {
         Some(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
     }
 
-    /// The `len` bytes of variable memory from `address`.
     #[must_use]
     pub fn memory(&self, address: u32, len: u32) -> Option<&[u8]> {
         let at = address as usize;
         self.memory.get(at..at + len as usize)
     }
 
-    /// Writes a variable's 32-bit value at a byte address, as a loaded save or global file would.
-    ///
-    /// # Errors
-    /// When the address lies outside variable memory.
     pub fn set_variable(&mut self, address: u32, value: u32) -> Result<(), Error> {
         self.store(address, value)
     }
 
-    /// Writes `bytes` into variable memory from `address`, as the global save's load does.
-    ///
-    /// # Errors
-    /// When the bytes run past variable memory.
     pub fn set_memory(&mut self, address: u32, bytes: &[u8]) -> Result<(), Error> {
         let at = address as usize;
         let target = self
@@ -287,10 +252,8 @@ impl<'a> Vm<'a> {
         Ok(())
     }
 
-    /// Runs until a native waits, the run ends, or `budget` instructions have run.
-    ///
-    /// # Errors
-    /// On a malformed instruction or an access outside the stack or variable memory; the VM state is then undefined.
+    /// Runs until a native waits, the run ends, or `budget` instructions have run. After an error the VM state is
+    /// undefined.
     pub fn run<S: Sink, N: Natives<S>>(
         &mut self,
         natives: &mut N,
@@ -366,7 +329,7 @@ impl<'a> Vm<'a> {
                 let value = self.top()?;
                 self.store(address, value)?;
             }
-            // The PC reads 0x08 with the 0x0D handler; neither script reaches its one 0x08.
+            // The PC reads 0x08 with the 0x0D handler.
             0x08 | 0x0D => {
                 let value = self.u32()?;
                 self.push(value)?;
@@ -577,7 +540,6 @@ impl<'a> Vm<'a> {
         self.set_top(value)
     }
 
-    /// `a op b`, where `b` is popped from the top and `a` below it is replaced.
     fn binary(&mut self, op: impl FnOnce(u32, u32) -> u32) -> Result<(), Error> {
         let b = self.pop()?;
         let a = self.top()?;
@@ -609,7 +571,7 @@ mod tests {
 
     use super::*;
 
-    /// Function ids in the test script: 0 the native `nat`, 1 the native `wait`, 2 `_ms_message`, 3 a script function.
+    /// Function ids: 0 the native `nat`, 1 the native `wait`, 2 `_ms_message`, 3 a script function.
     fn exec(code: Vec<u8>, function_offset: u32) -> Exec {
         let function = |name: &str, id, offset| Function {
             name: name.into(),
@@ -651,7 +613,6 @@ mod tests {
         }
     }
 
-    /// `nat` returns the sum of its arguments and records them; `wait` returns 9 and yields.
     #[derive(Default)]
     struct Recorder(Vec<Vec<u32>>);
 
@@ -673,7 +634,6 @@ mod tests {
         }
     }
 
-    /// Runs `code` from label `start` until it ends; returns the variable at address 0 and the native calls.
     fn run(code: Vec<u8>, function_offset: u32) -> (u32, Vec<Vec<u32>>, Vec<String>) {
         let exec = exec(code, function_offset);
         let mut vm = Vm::new(&exec);

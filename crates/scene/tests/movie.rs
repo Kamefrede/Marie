@@ -1,11 +1,7 @@
-//! A `<cg>` movie: one texture drawn like a one-tile picture, its clock running from the layer's start, and still
-//! running while an overlap fades it out as the old picture.
-
 use gfx::{CaptureSlot, Source, TextureId};
 use scene::{Content, Layer, Scene, Tile, Tween};
 
 const FRAME: u64 = 1_000_000 / 30;
-/// How far a movie's clock runs ahead for packet times rounded to the ms.
 const HALF_MS: u64 = 500;
 const MOVIE: TextureId = TextureId(4);
 
@@ -113,8 +109,6 @@ fn a_movie_played_once_stops_its_clock_a_period_before_its_end() {
     );
 }
 
-/// `mv_03` started on a frame whose time rounds down, and each third packet's time rounds up: one picture in three was
-/// passed over (Vita, 2026-12-25).
 #[test]
 fn each_packet_of_a_30_fps_film_is_due_on_a_frame_of_its_own_whatever_frame_it_starts_on() {
     let frame_time = |frame: u64| frame * 1_000_000 / 30;
@@ -136,14 +130,12 @@ fn each_packet_of_a_30_fps_film_is_due_on_a_frame_of_its_own_whatever_frame_it_s
                 let (_, clock, once) = scene.movie_clocks(frame_time(start + frame))[0];
                 scene::movie_packet(&packets, 6_000_000, clock, once)
             });
-            // The film of `movie` lasts 60 frames, and its clock stops one before the end.
             let expected = (1..60).chain([59]);
             assert!(due.eq(expected), "from frame {start}");
         }
     }
 }
 
-/// A movie's packet table from `tests/packets`: its duration and its packet times, in us.
 fn packets(name: &str) -> (u64, Vec<u64>) {
     let path = format!("{}/tests/packets/{name}.txt", env!("CARGO_MANIFEST_DIR"));
     let text = std::fs::read_to_string(path).unwrap();
@@ -155,8 +147,6 @@ fn packets(name: &str) -> (u64, Vec<u64>) {
     (length, ms.collect())
 }
 
-/// Row 66: on `mv_01e` (8,280 packets on the rounded 30 a second grid from 3 ms) each packet shows from the time of
-/// the one before, as the PC's uploads at 3, 36, 70 and 103 ms showed; played once, it holds its last packet.
 #[test]
 fn mv_01e_shows_each_packet_from_the_time_of_the_one_before() {
     let (length, times) = packets("mv_01e");
@@ -170,8 +160,6 @@ fn mv_01e_shows_each_packet_from_the_time_of_the_one_before() {
     assert_eq!(shown(10 * length), 8_279);
 }
 
-/// Row 66: `mv_11` (180 packets, an empty 33 ms slot, 6,033 ms long) shows what the PC's never-restarting stream shows:
-/// packet j of loop n at n x 6,033 ms + its time, each from the time of the one before.
 #[test]
 fn mv_11_loops_on_its_own_packet_times_as_the_pc_does() {
     let (length, times) = packets("mv_11");
@@ -195,8 +183,6 @@ fn mv_11_loops_on_its_own_packet_times_as_the_pc_does() {
     );
 }
 
-/// Row 98: a frame stamped behind the shown packet counts a new loop only when it falls back by more than half the
-/// file; one packet early stays in the loop, so the picture does not stall a round.
 #[test]
 fn mv_11_counts_a_loop_only_on_a_fall_back_past_half_the_file() {
     let (_, times) = packets("mv_11");
@@ -214,10 +200,8 @@ fn mv_11_counts_a_loop_only_on_a_fall_back_past_half_the_file() {
     assert_eq!(scene::movie_shown(&times, 80, at(0)), 0);
 }
 
-/// A player handing out `mv_11`'s packets in order, up to `ahead` packets past the last the layer's clock has reached
-/// (negative: behind it), and the last one again after that, as the emulator does. Plays `frames` engine frames from a
-/// first take that `stalls`, and gives the second takes that came back with no new packet (each a GPU wait for
-/// nothing) and the frames that end behind the clock.
+/// A player that hands out packets up to `ahead` past the clock, then repeats the last. Gives the second takes that
+/// found no new packet, and the frames that end behind the clock.
 fn play(ahead: isize, stalls: bool, frames: u64) -> (u32, u64) {
     let (length, times) = packets("mv_11");
     let (mut shown, mut empty_gap, mut next) = (0, 0, 1);
@@ -238,9 +222,6 @@ fn play(ahead: isize, stalls: bool, frames: u64) -> (u32, u64) {
     (waits, behind)
 }
 
-/// Row 98: a level player never has the packet one ahead, so after one empty second take no frame waits for the GPU
-/// again while the picture trails by one packet; nor does one whose clock lags a few packets, as `mv_11`'s in the emulator.
-/// A player a packet ahead whose first take stalls, as `mv_03`'s from a late save, still catches up with a second take.
 #[test]
 fn an_empty_second_take_is_tried_again_only_one_packet_further_behind() {
     assert_eq!(play(0, true, 150).0, 1);
@@ -251,8 +232,6 @@ fn an_empty_second_take_is_tried_again_only_one_packet_further_behind() {
     assert_eq!(play(1, true, 150), (0, 1));
 }
 
-/// The pictures shown of a film whose player hands out two packets every second frame, as the Vita's does for one with no
-/// sound track.
 fn shown_of_pairs(trail: u64) -> usize {
     let (_, times) = packets("mv_01e");
     let (mut shown, mut empty_gap, mut next) = (0, 0, 1);
@@ -279,10 +258,6 @@ fn a_film_with_no_sound_shows_every_picture_its_player_hands_out_in_pairs() {
     assert_eq!(shown_of_pairs(1), 100);
 }
 
-/// A short looping movie's frame at each 30 fps engine frame across its loop's seam: packet times of the installed
-/// `mv_54` (a 67 ms first step, then 33 ms in whole ms; 49 packets, 1,666 ms long). The frame after the last is frame
-/// 0 of the next loop, and the frames file has one frame per packet, so no frame repeats or vanishes at the seam
-/// beyond the PC's own rule within a loop.
 #[test]
 fn a_short_movies_frame_wraps_to_frame_0_at_the_loops_seam() {
     let mut times = vec![0];
@@ -297,7 +272,7 @@ fn a_short_movies_frame_wraps_to_frame_0_at_the_loops_seam() {
     let shown: Vec<usize> = (45..55u64)
         .map(|frame| frame_at(frame * 1_000_000 / 30))
         .collect();
-    // 46 twice and no 47 are the PC's rule on whole-ms times against a 33,333 us frame, within the loop.
+    // 46 twice and no 47 is the PC's rule on whole-ms times.
     assert_eq!(shown, [45, 46, 46, 48, 0, 1, 1, 2, 3, 4]);
     assert_eq!(
         scene::movie_packet_index(&times, length, 10 * length, true),
@@ -305,11 +280,6 @@ fn a_short_movies_frame_wraps_to_frame_0_at_the_loops_seam() {
     );
 }
 
-/// `mv_54`'s loop seams as the PC drew them (movies-4, a Wine trace from `ma_13_13_r2`): the drawn packet's time runs
-/// on across loops, `k * 1,666 ms` plus the packet's own time, so a loop is the file's 1,666 ms with no drift over four
-/// loops. Over the second seam it drew 1,567, 1,600, 1,633, then 3,332 (packet 0 of loop 2, 33 ms after the last
-/// packet) and 3,399 (packet 1, 67 ms later); the fourth loop's packet 1 came at 6,731. Each drawn packet is the one
-/// ours shows from the moment the clock reaches the packet before it, the PC's one-early upload.
 #[test]
 fn a_short_movies_seam_follows_the_pcs_drawn_packets() {
     let mut times = vec![0];
@@ -340,11 +310,7 @@ fn a_short_movies_seam_follows_the_pcs_drawn_packets() {
     }
 }
 
-/// Row 8: `mv_12` (24 packets, 833 ms), `mv_25` and `mv_54` (49 packets, 1,666 ms) all start 0, 67, 100 ms: no packet
-/// at 33 ms. The PC's decode thread uploads packet 0, sleeps until its time, which has come, and uploads the 67 ms
-/// packet at once (research/drawlist.md, "Movie upload"), so its first drawn packet is the 67 ms one in 3 of 3 runs
-/// (reader-18, leftovers-19 i6), held until its clock reaches 67 ms. Ours shows it from clock 0, and again at each
-/// loop's start.
+/// The PC uploads one packet early, so a film whose first step is 67 ms never shows packet 0.
 #[test]
 fn a_short_movie_draws_its_67_ms_packet_first_and_at_each_loops_start() {
     for (count, length) in [(24u64, 833_000), (49, 1_666_000)] {

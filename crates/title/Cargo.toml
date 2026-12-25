@@ -4,6 +4,5 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
-# Dies irae's title screen, native Rust ported from data4's screen/title/title.nut.
 [lints]
 workspace = true

@@ -1,5 +1,3 @@
-//! Splits a tag string such as `<cg src='a' time='500ms'>` into its name and attributes, quotes removed.
-
 pub fn parse(text: &str) -> (&str, Vec<(&str, &str)>) {
     let inner = text.trim().trim_start_matches('<').trim_end_matches('>');
     let (name, mut rest) = inner.split_once(char::is_whitespace).unwrap_or((inner, ""));
@@ -18,8 +16,7 @@ pub fn parse(text: &str) -> (&str, Vec<(&str, &str)>) {
     (name, attrs)
 }
 
-/// A `time=` value in milliseconds: `700ms`, `7s` or `0.35s`, or a bare number, read as milliseconds (architecture
-/// §3.4). Anything else reads as 0, a cut.
+/// `700ms`, `7s` or `0.35s`, or a bare number of milliseconds. Anything else reads as 0.
 pub fn millis(value: &str) -> u32 {
     let value = value.trim();
     if let Some(ms) = value.strip_suffix("ms") {
@@ -32,8 +29,7 @@ pub fn millis(value: &str) -> u32 {
     value.parse().unwrap_or(0)
 }
 
-/// A time the PC reads as seconds and multiplies by 1000 (`<wait>` at `0x64bbaf`, `<sestop>` at `0x64d000`, both
-/// through `0x655dd0`): `0.2` is 200 ms. A `ms` or `s` suffix reads as [`millis`] does.
+/// As [`millis`], but a bare number is in seconds.
 pub fn seconds(value: &str) -> u32 {
     let value = value.trim();
     if value.ends_with('s') {
@@ -44,7 +40,6 @@ pub fn seconds(value: &str) -> u32 {
         .map_or(0, |seconds| to_millis(seconds * 1000.0))
 }
 
-/// The `key=value` pairs after `?` in a picture-like `src` such as `shake?amp=20&time=0.2`.
 pub fn query(src: &str) -> Vec<(&str, &str)> {
     src.split_once('?')
         .map_or("", |(_, query)| query)
@@ -69,7 +64,7 @@ pub fn attr<'a>(attrs: &[(&str, &'a str)], key: &str) -> Option<&'a str> {
         .map(|&(_, value)| value)
 }
 
-/// `x,y` or `x y`; a third (depth) value is ignored.
+/// `x,y` or `x y`. A third value, the depth, is ignored.
 pub fn point(value: &str) -> Option<[f32; 2]> {
     let mut numbers = value
         .split(|c: char| c == ',' || c.is_whitespace())
@@ -78,7 +73,6 @@ pub fn point(value: &str) -> Option<[f32; 2]> {
     Some([numbers.next()?.ok()?, numbers.next()?.ok()?])
 }
 
-/// The first number of a vector attribute, as the PC's vector reader (`0x655960`) reads `rotate='180'`.
 pub fn first_number(value: &str) -> Option<f32> {
     value
         .split(|c: char| c == ',' || c.is_whitespace())
@@ -87,9 +81,7 @@ pub fn first_number(value: &str) -> Option<f32> {
         .ok()
 }
 
-/// A `<char pl=…>` place as the page x the PC expands it to (`title-start` reference trace: `c` 400, `l` 200,
-/// `r` 600). The PC finds the name case-blind (`0x6a0a4c`) among its 15 slots (`0x7bd5f0`), whose x (`0x65e48f`) puts
-/// the outer pair `lo` and `ro` off the page at -400 and 1200.
+/// The page x of a `<char pl>` place. The PC ignores case.
 pub fn char_place(place: &str) -> Option<f32> {
     match place.to_ascii_lowercase().as_str() {
         "lo" => Some(-400.0),

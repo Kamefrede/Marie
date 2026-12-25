@@ -1,35 +1,24 @@
-//! What a message's text holds once its control codes are read, how it reveals, and the screens' labels in the player's
-//! font. [`crate::story`] lays the story text out.
-//!
-//! Labels are placed in the PC's 1280x720 widget units, whatever the back buffer.
+//! A message's text once its control codes are read, its reveal, and the screens' labels. Labels are placed in the
+//! PC's 1280x720 widget units.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use gfx::{Blend, Program, Quad, Source, TextureId};
 
-/// The PC's configured `FontSize` (`0x65f840`'s default), which message 105 overrides.
 pub const FONT_SIZE: u32 = 20;
-/// The PC's layout font size, its pixel size before any back-buffer scale (architecture, Text).
 const LAYOUT_PPEM: u32 = 25;
-/// The message font.
 pub const FONT: &str = "data/font/anticcezannepro.otf";
-/// Display pixels per PC widget unit: the PC lays out at 1280 wide, the display is 960.
+/// Display pixels per PC widget unit.
 pub const DISPLAY_SCALE: f32 = 0.75;
-/// The glyph atlas's side in texels. Its RGBA bytes, 256 KiB, are the text's texture budget.
 const ATLAS_SIZE: u32 = 256;
-/// The baseline below a line's top. The PC's ink boxes hang off it.
 const BASELINE: i32 = 22;
-/// The PC's text speeds, ms per glyph by `MessageSpeed` index (`0x7bd39c`, read by `0x65f8a0`).
+/// The PC's milliseconds per glyph by `MessageSpeed` index.
 pub const MESSAGE_SPEEDS: [u32; 10] = [0, 110, 95, 80, 65, 50, 37, 24, 5, 0];
-/// The `MessageSpeed` index a fresh install reads (`0x62ad91`, recorder-wine-6).
 pub const DEFAULT_MESSAGE_SPEED: usize = 5;
-/// The fade's softness, `0x6600e0`'s default (read from the PC's code): each glyph fades over `1 / softness` glyph
-/// slots, so a glyph is half faded when the next one starts.
+/// Each glyph fades over `1 / softness` glyph slots, as on the PC.
 const REVEAL_SOFTNESS: f32 = 0.5;
 
-/// How long the reveal of `records` records lasts at `speed` ms per glyph, in engine ms: the PC's
-/// `trunc(speed x (1 + (1 - softness) x (records - 1)))` (`0x650150`).
 #[must_use]
 pub fn reveal_ms(records: usize, speed: u32) -> u64 {
     let slots = (1.0 - f64::from(REVEAL_SOFTNESS)).mul_add(to_f64_count(records) - 1.0, 1.0);
@@ -43,14 +32,11 @@ pub fn reveal_ms(records: usize, speed: u32) -> u64 {
     truncated
 }
 
-/// The alpha of record `index` of a segment of `records` records at reveal `progress` (0 to 1).
-///
-/// As the PC's draw computes it (`0x62e2cd`-`0x62e35e`): the glyph's fade spans `[index * w, index * w + 1] / ((records - 1) * w + 1)`
-/// of the progress, `w` being one minus the softness.
 #[must_use]
 pub fn reveal_alpha(index: usize, records: usize, progress: f32) -> f32 {
     let w = 1.0 - REVEAL_SOFTNESS;
-    // A half of a small whole number is exact, so a plain sum rounds as a fused one, a libm call on the Vita, would.
+    // Half of a small whole number is exact, so a plain sum rounds as a fused one. A fused one is a libm call on the
+    // Vita.
     let past_first = to_f32_count(records.saturating_sub(1)) * w;
     let span = past_first + 1.0;
     let start = to_f32_count(index) * w / span;
@@ -64,8 +50,7 @@ pub fn reveal_alpha(index: usize, records: usize, progress: f32) -> f32 {
     (progress - start) / (end - start)
 }
 
-/// The window's reveal: records before `from` show whole, records from `to` on are not drawn yet, and the ones between
-/// fade in by `progress`.
+/// Records before `from` show whole, those from `to` on are not drawn, and those between fade in by `progress`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Reveal {
     pub from: usize,
@@ -74,7 +59,6 @@ pub struct Reveal {
 }
 
 impl Reveal {
-    /// The alpha of record `index`.
     #[must_use]
     pub fn alpha(&self, index: usize) -> f32 {
         if index < self.from {
@@ -87,10 +71,8 @@ impl Reveal {
     }
 }
 
-/// The container the PC places a page's text block in (`0x670be0`'s first rect), and its wrap width and line height.
-///
-/// A line is `line_height + line_height / 2` high, `A + (A + D) / 2 + D` with ascent A and descent D, and a glyph's pen
-/// top sits `line_height / 2` below its line's top (`0x6724d0`, message-text-10).
+/// The PC's container of a text block, with its wrap width and line height. A line is `line_height + line_height / 2`
+/// high.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Frame {
     pub left: i32,
@@ -101,9 +83,7 @@ pub struct Frame {
 }
 
 impl Frame {
-    /// The container in a message frame's `ui:custom` box `[x, y, width, height]`, with 25 px lines: the PC's
-    /// container is the box less 2 px on the right and bottom, **measured** on all three boxes recorder-wine-6 and
-    /// -14 placed text in (`novel` `message`, `normal` `message` and `name`), not read from the exe.
+    /// The PC's container is the box less 2 px on the right and the bottom.
     #[must_use]
     pub const fn from_box([x, y, width, height]: [i32; 4]) -> Self {
         Self {
@@ -116,28 +96,21 @@ impl Frame {
     }
 }
 
-/// Where the window lays out text: the message frame's `message` box, and its `name` box when it has one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Boxes {
     pub message: Frame,
     pub name: Option<Frame>,
 }
 
-/// The `novel` frame's message box, 203, 58, 868x609: container `[203, 58, 1069, 665]` (recorder-wine-6
-/// `text_place`), wrap 866, 25 px lines 37 apart. It holds text before a frame SVG is read.
 pub const MESSAGE: Frame = Frame::from_box([203, 58, 868, 609]);
 
-/// Where the text block sits in its container, message 173's flags byte as `0x650fb0` stores it.
-///
-/// The high nibble places the block in the container's height: the line placer `0x672430` passes it to `0x670be0`
-/// with the low nibble forced to 0xf, so the block itself never moves sideways. The whole byte is the default line
-/// mode `0x670ed0` takes (`0x892798`): its low nibble places each line across the wrap width (`0x6725a3`).
+/// Message 173's flags byte. The high nibble places the block in its container's height, the low one each line across
+/// the wrap width.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Align(u8);
 
 impl Align {
     pub const TOP: Self = Self(0x00);
-    /// Each line in the middle of its box, the block at its top.
     pub const CENTRED: Self = Self(0x01);
 
     #[must_use]
@@ -150,7 +123,7 @@ impl Align {
         self.0
     }
 
-    /// The top of a block `height` high in `room` px from `top`, as `0x670be0` places it: the centring halves with C's truncation.
+    /// Centring halves with C's truncation, as on the PC.
     pub(crate) const fn block_top(self, top: i32, room: i32, height: i32) -> i32 {
         match self.0 >> 4 {
             1 => top + (room - height) / 2,
@@ -160,32 +133,27 @@ impl Align {
     }
 }
 
-/// What a message holds once its control codes are read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Item {
     Char(u32),
-    /// `\n` or `07 04`: the paragraph ends.
+    /// A line feed or `07 04`: the paragraph ends.
     Newline,
     /// `07 06`: a click pause, where a reveal segment ends.
     Pause,
-    /// `07 0F` (true) or `07 10` (false): the characters after it are italic, or upright again.
+    /// `07 0F` (true) or `07 10` (false).
     Italic(bool),
-    /// `07 01`: a ruby group starts. Its base is the characters up to its first [`Item::Reading`].
+    /// `07 01`. The base is the characters up to the first [`Item::Reading`].
     Ruby,
-    /// A character of the reading drawn over the latest [`Item::Ruby`]'s base.
     Reading(u32),
-    /// `06 n`: picture `n`, `screen/char/NN.png`, set in the line as a character (research/inline-images.md).
+    /// `06 n`: picture `n`, `screen/char/NN.png`, set in the line as a character.
     Picture(u32),
-    /// Any other control code: a voice's start or end, `07 02 n`, a code below `0x20`. It draws nothing, but like every
-    /// control code it ends the token it follows (the PC's lexer `0x671d70`).
+    /// Any other control code. It draws nothing but ends the token it follows, as on the PC.
     Code,
 }
 
-/// An inline picture as the PC's `@font` load leaves it (`0x50b2d0`): white, its green channel the coverage, so a glyph
-/// like any other.
+/// White, with the picture's green channel as its coverage, as the PC loads it.
 pub type Picture = glyph::raster::Bitmap;
 
-/// The [`Picture`] of `width` x `height` RGBA texels, row by row.
 #[must_use]
 pub fn picture(width: u32, height: u32, rgba: &[u8]) -> Picture {
     Picture {
@@ -201,22 +169,16 @@ pub fn picture(width: u32, height: u32, rgba: &[u8]) -> Picture {
     }
 }
 
-/// The pictures `06 n` draws, by `n`: the PC loads `char\NN.png` for n = 0 to 99 once at start (`0x62bbc0`). `load`
-/// reads and decodes one screen path, `None` when it is missing.
 pub fn pictures(mut load: impl FnMut(&str) -> Option<Picture>) -> Arc<[Option<Picture>]> {
     (0..100)
         .map(|n| load(&format!("screen/char/{n:02}.png")))
         .collect()
 }
 
-/// The edge colour of message text, the name plate and choice labels: `[0x7e59bc]`, black on every page
-/// recorder-wine-15 logged.
 const EDGE_COLOUR: [f32; 3] = [0.0, 0.0, 0.0];
 
-/// The fill and edge colours of text filled in `fill` at `alpha`: the PC's vertex colour carries one alpha for both
-/// (recorder-wine-15: the fill and edge alpha move together), as the byte truncated from it (window-fade-12: a reveal
-/// 19 ms into a 50 ms glyph fade draws 0x60, 96.9 truncated). None when that byte is 0: the PC draws no such glyph
-/// (layer-camera-15: no quad at byte 0 in `r_6_6_i`'s or `re_9_9_f`'s trace, where the plate fades in from 0).
+/// Fill and edge share one alpha, truncated to a byte as on the PC. `None` when that byte is 0, since the PC draws no
+/// such glyph.
 fn colours(fill: [f32; 3], alpha: f32) -> Option<([f32; 4], [f32; 4])> {
     let alpha = crate::pc_alpha(alpha);
     if alpha == 0.0 {
@@ -278,8 +240,6 @@ pub(crate) fn in_marks_order(
         .collect()
 }
 
-/// Puts the page's quads, from `page`, and every other mark's quads of `texts`, in order, into `list` at their
-/// `marks`.
 pub fn splice(
     list: &mut gfx::DrawList,
     marks: &[crate::Mark],
@@ -287,7 +247,6 @@ pub fn splice(
     texts: &[Vec<Quad>],
 ) {
     let mut drawn = texts.iter();
-    // Back to front, so each insert leaves the places before it where they were.
     for mark in marks.iter().rev() {
         let Some(pass) = list.passes.get_mut(mark.pass) else {
             continue;
@@ -303,14 +262,10 @@ pub fn splice(
     }
 }
 
-/// A choice option's font size in PC widget units: `select.svg`'s richtext `fontsize` 24 in its `scale(0.8)` art on
-/// the 1024-wide page, 24 x 0.8 x 1280 / 1024.
+/// In PC widget units: `select.svg`'s `fontsize` 24 in `scale(0.8)` art on a 1024-wide page.
 const LABEL_PPEM: u32 = 24;
-/// Its bitmaps at the display's scale, 24 x 0.75.
 const LABEL_DRAW_PPEM: u32 = 18;
 
-/// The copies of a glyph `FUN_00513c20` draws in the edge colour, in its order, then the fill's place, in the glyph
-/// rect's units from its top-left (flags mode 0, every copy; research/system-screens.md, "Text edge").
 const EDGE: [[f32; 2]; 8] = [
     [0.0, 1.0],
     [0.25, 0.25],
@@ -323,8 +278,8 @@ const EDGE: [[f32; 2]; 8] = [
 ];
 const FILL: [f32; 2] = [1.0, 1.0];
 
-/// Each glyph of `glyphs` as the PC draws an edged glyph: its eight [`EDGE`] copies in `edge`, then itself in `fill`
-/// moved to [`FILL`], one glyph after the other. `unit` is display pixels per glyph rect unit.
+/// Each glyph as the PC draws it: its eight [`EDGE`] copies, then itself moved to [`FILL`]. `unit` is display pixels
+/// per glyph rect unit.
 #[must_use]
 pub fn edged(glyphs: &[Quad], fill: [f32; 4], edge: [f32; 4], unit: f32) -> Vec<Quad> {
     let mut out = Vec::with_capacity(glyphs.len() * (EDGE.len() + 1));
@@ -334,20 +289,18 @@ pub fn edged(glyphs: &[Quad], fill: [f32; 4], edge: [f32; 4], unit: f32) -> Vec<
     out
 }
 
-/// Pushes `glyph` [`edged`] onto `out`.
 fn push_edged(out: &mut Vec<Quad>, glyph: &Quad, fill: [f32; 4], edge: [f32; 4], unit: f32) {
     let copies = EDGE
         .iter()
         .map(|&offset| (offset, edge))
         .chain([(FILL, fill)]);
-    // The Vita's VFPv3 has no fused multiply-add, so `mul_add` is a libm call per coordinate (text-gpu). The offsets
-    // are quarter units and `unit` is 0.75, so the product is exact and a plain add rounds as the fused one did.
+    // `mul_add` is a libm call on the Vita. The offsets are quarter units and `unit` is 0.75, so a plain add rounds
+    // the same.
     for (offset, colour) in copies {
         out.push(shifted(glyph, offset, colour, unit));
     }
 }
 
-/// `glyph` in `colour`, moved by `offset` glyph rect units of `unit` display pixels.
 fn shifted(glyph: &Quad, offset: [f32; 2], colour: [f32; 4], unit: f32) -> Quad {
     let shift = [offset[0] * unit, offset[1] * unit];
     Quad {
@@ -357,39 +310,26 @@ fn shifted(glyph: &Quad, offset: [f32; 2], colour: [f32; 4], unit: f32) -> Quad 
     }
 }
 
-/// A line of text centred in a box with a black edge: a screen's richtext.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Label {
     pub text: String,
-    /// The richtext's `fontsize`: the layout font's pixels in PC widget units, as [`LABEL_PPEM`] is.
     pub size: u32,
-    /// Left, top, right, bottom of the box in display pixels.
+    /// Left, top, right, bottom in display pixels.
     pub rect: [f32; 4],
-    /// How far a moving screen has moved the box, in display pixels: the glyphs move without a new layout.
     pub shift: [f32; 2],
-    /// How far the letters lean right for each pixel up from the box's bottom, 0 for upright ones.
     pub slant: f32,
-    /// The fill colour, each channel 0 to 1.
     pub colour: [f32; 4],
     pub opacity: f32,
-    /// Whether the line is centred in its box, as a richtext's is; otherwise its pen stands at the box's top-left, as
-    /// the file screen's slot texts do (files-9: the PC's glyph boxes 0 px from ours both ways).
     pub centred: bool,
-    /// A text field's caret, drawn this frame: the caller blinks it.
     pub caret: Option<Caret>,
 }
 
-/// A white bar at a label's pen end, as the PC's `ui:textedit` draws its caret: `scrollbar.png` stretched to 2x41 at the
-/// field's top, its left at the text's pen end (saves-4 `pc/caret.txt`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Caret {
-    /// The bar's top in display pixels, before the label's shift.
     pub top: f32,
-    /// Its width and height in display pixels.
     pub size: [f32; 2],
 }
 
-/// A label's sizes: its font's and its glyph bitmaps' in pixels, and the baseline below a pen box's top.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Sizes {
     layout_ppem: u32,
@@ -397,17 +337,15 @@ struct Sizes {
     baseline: i32,
 }
 
-/// A label's character on its line: its atlas key and its ink box in widget units.
 struct Letter {
     key: glyph::Key,
     ink: [i32; 4],
 }
 
-/// Sets labels a line each and draws them from a glyph atlas whose bitmaps are rasterised at the draw size.
 struct Typesetter {
     face: glyph::Face,
-    /// Pen width and ink box `[left, top, right, bottom]` from the pen origin on the baseline, per layout size and
-    /// code point.
+    /// Pen width and ink box `[left, top, right, bottom]` from the baseline's pen origin, by layout size and code
+    /// point.
     metrics: HashMap<(u32, u32), (i32, [i32; 4])>,
     atlas: glyph::Atlas,
 }
@@ -421,7 +359,7 @@ impl Typesetter {
         })
     }
 
-    /// The code point's pen width and ink box; the PC rounds each advance up.
+    /// The PC rounds each advance up.
     fn metrics(&mut self, code: u32, layout_ppem: u32) -> Result<(i32, [i32; 4]), glyph::Error> {
         if let Some(&metrics) = self.metrics.get(&(layout_ppem, code)) {
             return Ok(metrics);
@@ -440,8 +378,8 @@ impl Typesetter {
         Ok(metrics)
     }
 
-    /// `text`'s inked letters on one line, half the text size below 0, and the line's width. The PC lays a label out a
-    /// UTF-16 unit at a time: a character past the BMP is two `.notdef` boxes.
+    /// The inked letters, half the text size below 0, and the line's width. The PC lays a label out by UTF-16 unit, so
+    /// a character past the BMP is two `.notdef` boxes.
     fn line(&mut self, text: &str, sizes: Sizes) -> Result<(Vec<Letter>, i32), glyph::Error> {
         let origin = sizes.layout_ppem.cast_signed() / 2 + sizes.baseline;
         let mut letters = Vec::new();
@@ -463,8 +401,6 @@ impl Typesetter {
         Ok((letters, pen))
     }
 
-    /// One quad per letter, sampling `texture`, the atlas's texture, and placing the glyph over its ink box at the
-    /// display's scale, moved by `offset` display pixels. A glyph missing from the atlas is rasterised into it.
     fn quads(
         &mut self,
         letters: &[Letter],
@@ -501,7 +437,6 @@ impl Typesetter {
             .collect()
     }
 
-    /// `key`'s place in the atlas, rasterised into it when it is not there yet.
     fn slot(&mut self, key: glyph::Key) -> Result<glyph::Slot, String> {
         if let Some(slot) = self.atlas.get(key) {
             return Ok(slot);
@@ -517,32 +452,24 @@ impl Typesetter {
     }
 }
 
-/// The open screen's richtexts, typeset at their sizes into their own atlas.
 pub struct Labels {
     typesetter: Typesetter,
-    /// The one the glyphs sample, and the one the next layout writes: the GPU may still read the first when the texts
-    /// change, and a write there would wait for it.
+    /// The glyphs sample `texture` and the next layout writes `spare`: writing one the GPU still reads would wait for
+    /// it.
     texture: TextureId,
     spare: TextureId,
-    /// The labels the glyphs were placed for: their text, size, box and centring.
     placed: Vec<(String, u32, [f32; 4], bool)>,
-    /// Each placed label's glyph quads, before colour and edge.
     glyphs: Vec<Vec<Quad>>,
-    /// Each placed label's pen end, where its caret stands, in display pixels.
     ends: Vec<f32>,
-    /// The uv of [`WHITE`]'s centre texel, which a caret samples.
     white: [f32; 2],
 }
 
-/// The atlas key of the white cell [`Labels`] packs for carets: no glyph has this code.
 const WHITE: glyph::Key = glyph::Key {
     code: u32::MAX,
     ppem: 0,
 };
 
 impl Labels {
-    /// # Errors
-    /// When FreeType rejects the font, or `renderer` cannot hold the atlas texture.
     pub fn new<R: gfx::Renderer>(font: Arc<[u8]>, renderer: &mut R) -> Result<Self, String>
     where
         R::Error: core::fmt::Debug,
@@ -565,17 +492,13 @@ impl Labels {
         })
     }
 
-    /// The labels' atlas texture and the atlas packed into it.
     #[must_use]
     pub const fn atlas(&self) -> (TextureId, &glyph::Atlas) {
         (self.texture, &self.typesetter.atlas)
     }
 
-    /// The quads of each group of `groups`, typesetting them onto the other texture when their texts or boxes changed.
-    /// Called once a submitted frame, so no frame in flight reads that texture.
-    ///
-    /// # Errors
-    /// When a glyph fails to rasterise, the labels overflow the atlas, or `renderer` fails to update it.
+    /// Typesets onto the other texture when a text or a box changed. Call it once a submitted frame, so no frame in
+    /// flight reads that texture.
     pub fn draw<R: gfx::Renderer>(
         &mut self,
         groups: &[&[Label]],
@@ -605,9 +528,6 @@ impl Labels {
         Ok(drawn)
     }
 
-    /// The quads of each group of `groups` from the last [`Labels::draw`]'s layout, each label at its own shift and
-    /// colour: a time inside the frame moves a sliding screen's texts without a new layout. None when a text or a box
-    /// differs from the layout's.
     #[must_use]
     pub fn quads(&self, groups: &[&[Label]]) -> Option<Vec<Vec<Quad>>> {
         let same = groups
@@ -651,8 +571,6 @@ impl Labels {
         Some(drawn)
     }
 
-    /// `caret`'s bar at pen end `end`, moved by `shift`: white, inverting what lies under it, as the PC's `0x52cc80`
-    /// fills it (`0xffffffff` with `0x62dac0`'s `INVDESTCOLOR`, `ZERO`).
     fn caret(&self, caret: Caret, end: f32, shift: [f32; 2]) -> Quad {
         let [width, height] = caret.size;
         let [left, top] = [end + shift[0], caret.top + shift[1]];
@@ -668,9 +586,8 @@ impl Labels {
         }
     }
 
-    /// Lays each label out on one line, its pen boxes where [`label_pen`] puts them in its box when centred.
     fn typeset(&mut self, placed: &[(String, u32, [f32; 4], bool)]) -> Result<(), String> {
-        // A screen's labels share the atlas, so a later label must not evict an earlier one's glyphs.
+        // A screen's labels share the atlas, so a later one must not evict an earlier one's glyphs.
         self.typesetter.atlas.clear();
         self.glyphs.clear();
         self.ends.clear();
@@ -697,7 +614,8 @@ impl Labels {
             self.ends
                 .push(to_f32_signed(width).mul_add(DISPLAY_SCALE, offset[0]));
         }
-        // Packed last, so no label's overflow clears it. Three texels a side: the centre one's samples are all white.
+        // Packed last, so no label's overflow clears it. At three texels a side the centre one's samples are all
+        // white.
         let cell = glyph::raster::Bitmap {
             left: 0,
             top: 0,
@@ -716,17 +634,13 @@ impl Labels {
     }
 }
 
-/// The top-left of a line `width` wide at font size `size`, centred in a richtext `widget`, in the widget's pixels.
-///
-/// The PC centres a block half a size taller than the line, the room for ruby that [`Typesetter::line`] too leaves
-/// above it, in the widget less 2 px a side, truncated (`text_place` in screens-6 and choice-4 run 1).
+/// The top-left of a centred line in the widget's pixels. The PC centres a block half a size taller, the room for
+/// ruby, in the widget less 2 px a side, truncated.
 fn label_pen(widget: [f32; 2], width: f32, size: f32) -> [f32; 2] {
     let block = [width, size + (size / 2.0).trunc()];
     [0, 1].map(|axis| ((widget[axis].round() - 2.0 - block[axis]) / 2.0).trunc())
 }
 
-/// A label's sizes at `size`: its bitmaps at the display's scale, and the page's [`BASELINE`] scaled from its
-/// [`LAYOUT_PPEM`]: 21 at 24, the PC's (screens-6, choice-4 run 1); **assumed** for the other sizes.
 const fn label_sizes(size: u32) -> Sizes {
     Sizes {
         layout_ppem: size,
@@ -745,23 +659,18 @@ const fn to_f32_signed(value: i32) -> f32 {
     value as f32
 }
 
-/// Reads a message's UTF-16 text into items: printable characters, paragraph breaks, italic runs and ruby readings.
-///
-/// Voice names and other codes are skipped; their count is returned so a caller can log what the layout does not draw.
 #[must_use]
 pub fn items(units: &[u16]) -> (Vec<Item>, usize) {
     let (out, skipped, _, _) = items_and_voices(units);
     (out, skipped)
 }
 
-/// [`items`]' items, and the item each voice starts at.
 #[must_use]
 pub fn voiced_items(units: &[u16]) -> (Vec<Item>, Vec<usize>) {
     let (items, _, voices, _) = items_and_voices(units);
     (items, voices)
 }
 
-/// [`items`], and where each voice code and each `0A` (not `07 04`) stands: the count of items before it.
 fn items_and_voices(units: &[u16]) -> (Vec<Item>, usize, Vec<usize>, Vec<usize>) {
     let mut out = Vec::new();
     let mut skipped = 0;
@@ -791,7 +700,7 @@ fn items_and_voices(units: &[u16]) -> (Vec<Item>, usize, Vec<usize>, Vec<usize>)
                         }
                     }
                 }
-                // Ruby: base text up to `\n`, then the reading up to NUL.
+                // Ruby: base text up to a line feed, then the reading up to NUL.
                 Some(0x01) => {
                     out.push(Item::Ruby);
                     let mut reading = false;
@@ -829,29 +738,23 @@ fn items_and_voices(units: &[u16]) -> (Vec<Item>, usize, Vec<usize>, Vec<usize>)
     (out, skipped, voices, breaks)
 }
 
-/// One backlog entry's text as the page laid it out: its items and its speaker.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BacklogText {
     pub items: Vec<Item>,
     pub name: Option<String>,
-    /// How each line sits across the column: the page's text flags' low nibble, as the PC's backlog lays an entry out
-    /// (`0x652a0b`-`0x652a1c`: the entry's message 173 value through `0x65ffa0`, `& 0xf`, to `0x670ed0`), each line by
-    /// itself (`0x671a8e`).
+    /// The low nibble of the page's text flags. The PC aligns each line by itself.
     pub align: Align,
-    /// The backlog's items, each its letters (first, one past the last) and the voice sounding at its start, as the PC's
-    /// ranges (`0x69ab50` counts them, `0x69aa80` gives each): a range ends at a `0A` and at a voice code (`07 08`),
-    /// neither `07 04` nor a click pause, and one holding no letter but U+3000 is none (walker `0x69a720` in mode 5).
+    /// As the PC splits them: a range ends at a `0A` and at a voice code, not at `07 04` or a click pause. One with no
+    /// letter but U+3000 is dropped.
     pub ranges: Vec<BacklogRange>,
 }
 
-/// One item of a backlog entry: its letters, first and one past the last, and the entry's voice sounding at its start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BacklogRange {
     pub letters: [usize; 2],
     pub voice: Option<usize>,
 }
 
-/// One item of a laid-out backlog entry: the first and last of its lines, and its voice.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BacklogItem {
     pub lines: [usize; 2],
@@ -859,10 +762,6 @@ pub struct BacklogItem {
 }
 
 impl BacklogText {
-    /// The page of `messages`, said by `name`, its text flags `flags`.
-    ///
-    /// # Errors
-    /// When a message is not in the table.
     pub fn page(
         exec: &format::exec::Exec,
         messages: &[u32],
@@ -887,7 +786,6 @@ impl BacklogText {
         })
     }
 
-    /// The page of `page` items with voice codes before the items `voices` and `0A`s at the items `breaks`.
     #[must_use]
     pub fn of_page(
         page: Vec<Item>,
@@ -941,10 +839,9 @@ impl BacklogText {
     }
 }
 
-/// Each range's first and last line, the letters on the lines `line_of`.
 pub(crate) fn backlog_items(line_of: &[usize], ranges: &[BacklogRange]) -> Vec<BacklogItem> {
     let last_line = line_of.iter().copied().max().unwrap_or(0);
-    // A reading may follow letters of the line under its own, so an item's lines are the least and the greatest.
+    // A reading may follow letters of the line under its own, so take the least and the greatest.
     let lines = |[from, to]: [usize; 2]| {
         let on = line_of.get(from..to.max(from + 1)).unwrap_or_default();
         let least = on.iter().copied().min().unwrap_or(last_line);
@@ -969,7 +866,6 @@ mod tests {
 
     #[test]
     fn a_label_stands_where_the_pc_placed_its_richtexts() {
-        // `text_place`'s `placed`: two options of choice-4 run 1, then screens-6's title and prompt.
         for (widget, width, pen) in [
             ([931.0, 69.0], 43.0, [443.0, 15.0]),
             ([931.0, 69.0], 115.0, [407.0, 15.0]),
@@ -1064,8 +960,6 @@ mod tests {
         );
     }
 
-    /// The page at 47.32 s (window-fade-11 run 1, frame 1578): glyph 0 of an 11-record segment 19 ms in, 96.9 / 255,
-    /// draws 0x60 on the PC, fill and edge.
     #[test]
     fn message_text_alpha_is_the_byte_the_pc_truncates() {
         let progress = 19.0 / 300.0;
@@ -1076,7 +970,6 @@ mod tests {
         );
     }
 
-    /// `07 01 base \n reading \0` around made-up text.
     fn ruby(base: &str, reading: &str) -> Vec<Item> {
         let mut items = vec![Item::Ruby];
         items.extend(chars(base));
@@ -1110,11 +1003,9 @@ mod tests {
     fn a_segment_lasts_the_pcs_truncated_slots_at_each_speed() {
         let default = MESSAGE_SPEEDS[DEFAULT_MESSAGE_SPEED];
         assert_eq!(default, 50);
-        // recorder-wine-6: 32 of 32 segments last 25 x (n + 1) ms at the default speed, n from 8 to 209.
         for (records, ms) in [(1, 50), (8, 225), (29, 750), (209, 5250)] {
             assert_eq!(reveal_ms(records, default), ms);
         }
-        // 37 ms x (1 + 0.5 x 9) = 203.5, truncated.
         assert_eq!(reveal_ms(10, 37), 203);
         assert_eq!(reveal_ms(10, 110), 605);
         assert_eq!(reveal_ms(10, 0), 0);

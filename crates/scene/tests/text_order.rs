@@ -1,5 +1,3 @@
-//! Where a frame's text goes among its screens: a screen's layers, then its labels, then the next screen over both.
-
 use gfx::{CaptureSlot, DrawList, Quad, Source, TextureId};
 use scene::text::{Label, splice};
 use scene::{Content, Layer, Mark, Mask, Scene, Text, Tween};
@@ -20,7 +18,6 @@ const fn layer(content: Content) -> Layer {
     }
 }
 
-/// A full-screen fill whose colour's red names it.
 fn fill(name: u8) -> Layer {
     layer(Content::fill([name, 0, 0, 255]))
 }
@@ -40,7 +37,6 @@ fn labels(count: usize) -> Layer {
     layer(Content::Labels(vec![label; count]))
 }
 
-/// A text quad whose texture names it.
 fn text(name: u32) -> Vec<Quad> {
     let quad = Quad {
         source: Source::Texture(TextureId(name)),
@@ -54,7 +50,6 @@ fn text(name: u32) -> Vec<Quad> {
     vec![quad]
 }
 
-/// Each quad of `list`'s pass `pass`: a fill's red, or 1000 plus a text's texture.
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
@@ -72,8 +67,7 @@ fn names(list: &DrawList, pass: usize) -> Vec<u32> {
         .collect()
 }
 
-/// The story (1), the window (2), the menu (3), the Save screen (4) and its labels, a box (5) and its prompt, the
-/// closing black (6).
+/// The story (1), the window (2), the menu (3), the Save screen (4), a box (5) and the closing black (6).
 fn screens() -> Scene {
     Scene {
         white: TextureId(0),
@@ -95,7 +89,7 @@ fn screens() -> Scene {
     }
 }
 
-/// The frame with the page drawn as texture 1, the Save screen's labels as 2 and the prompt as 3.
+/// The page is texture 1, the Save screen's labels 2 and the prompt 3.
 fn placed(scene: &Scene, time: u64) -> (DrawList, Vec<Mark>) {
     let (mut list, marks) = scene.marked_frame(time);
     let groups = marks
@@ -134,10 +128,7 @@ fn sweeps_a_screens_labels_away_with_it() {
     scene.layers = vec![fill(1), layer(Content::Window)];
     let (list, _) = placed(&scene, FRAME);
     assert_eq!(list.passes.len(), 2);
-    // The capture holds the closing screens with their texts, the page they cover left out, then the mask into its
-    // alpha.
     assert_eq!(names(&list, 0), [1, 2, 3, 4, 1002, 5, 1003, 6, 1009]);
-    // The story under the sweep: its window and page draw under it, as the story they belong to.
     assert_eq!(names(&list, 1), [1, 2, 1001, 999, 999]);
 }
 
@@ -156,18 +147,15 @@ fn sweeps_the_page_and_its_window_away_as_the_last_frame_showed_them() {
     scene.layers = vec![layer(Content::Window), fill(4), labels(1)];
     scene.window.clear();
     let (list, marks) = placed(&scene, FRAME);
-    // The capture: the story, its window as last shown and its page, then the mask.
     assert_eq!(names(&list, 0), [1, 2, 1001, 1009]);
     assert!(
         marks
             .iter()
             .any(|mark| mark.pass == 0 && mark.text == Text::Page)
     );
-    // The screen under the sweep, no page under it.
     assert_eq!(names(&list, 1), [4, 1002, 999, 999]);
 }
 
-/// A shade blurs the page as read; an ordinary change keeps it over the sweep.
 #[test]
 fn a_shade_takes_the_page_into_its_capture() {
     let story = || Scene {

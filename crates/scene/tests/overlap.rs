@@ -1,5 +1,3 @@
-//! A picture change through the overlap transition, as the replay drives it: black, then a tiled picture over 700 ms.
-
 use gfx::{Blend, CaptureSlot, Program, Quad, Source, Target, TextureId};
 use scene::{Content, Layer, Mask, Scene, Tween};
 
@@ -138,7 +136,6 @@ fn shows_the_old_picture_then_captures_it_once_sweeps_the_mask_and_ends() {
         middle.passes[0].quads[3].program,
         Program::Mask { sweep: 0 }
     );
-    // A quarter through, |2p - 1| x 255 = 127.5: the PC cuts the sweep byte to 127, not 128.
     let quarter = scene.frame(FRAME + 21 * FRAME / 4);
     assert_eq!(
         quarter.passes[0].quads[3].program,
@@ -164,8 +161,6 @@ fn without_a_mask_the_old_picture_fades_evenly() {
     assert!((quad.colour[3] - 2.0 / 3.0).abs() < 0.01);
 }
 
-/// The PC truncates the fade's alpha byte from 255 x (1 - elapsed / time) on the mask's clock (layer-camera-13, 119 of
-/// 119 frames of an unmasked 1000 ms change): 51 ms in, 241.995 draws as 241.
 #[test]
 fn without_a_mask_the_old_picture_s_alpha_is_the_pc_s_truncated_byte() {
     let mut scene = change();
@@ -177,7 +172,6 @@ fn without_a_mask_the_old_picture_s_alpha_is_the_pc_s_truncated_byte() {
     assert_eq!(quad.colour[3], 241.0 / 255.0);
 }
 
-/// The texel a PC pixel's centre samples along one axis of the picture area, from a quad's uv edges.
 fn texel(uv: [f32; 2], texels: f32, pc_pixels: f32, pixel: f32) -> f32 {
     let at = (pixel + 0.5) / pc_pixels;
     (uv[1] - uv[0]).mul_add(at, uv[0]) * texels
@@ -187,8 +181,7 @@ fn texel(uv: [f32; 2], texels: f32, pc_pixels: f32, pixel: f32) -> f32 {
 fn the_mask_is_sampled_where_the_pc_samples_it() {
     let scene = change();
     let mask = scene.frame(FRAME).passes[0].quads[1];
-    // mask-fix-13 run 1, frame 681: the PC's overlap quad spans its 1280x720 back buffer with uv 0.5/1024..640.5/1024
-    // x 0.5/512..480.5/512 on a 640x480 mask, and D3D9 samples pixel j at j.
+    // Direct3D 9 samples pixel j at j, and the PC's quad starts half a texel into the mask.
     let pc = |pixel: f32, pc_pixels: f32, size: f32| 0.5 + pixel * size / pc_pixels;
     for (uv, texels, pc_pixels, size) in [
         ([mask.uv[0], mask.uv[2]], 641.0, 1280.0, 640.0),

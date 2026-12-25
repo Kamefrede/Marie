@@ -1,10 +1,5 @@
-//! A backlog entry's items, as the PC counts them.
-
 use scene::text::{BacklogRange, BacklogText, Item};
 
-/// An entry's items are the PC's ranges (reader-2, walker `0x69a720` in mode 5): a range ends at a `0A` and at a voice
-/// code, not at a `07 04` line break or a click pause, one holding only U+3000 is none, and each replays the voice
-/// sounding at its start.
 #[test]
 fn an_entrys_items_end_at_a_0a_and_at_a_voice() {
     let chars = |c: char, n| (0..n).map(move |_| Item::Char(u32::from(c)));

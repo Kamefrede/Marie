@@ -1,7 +1,7 @@
-//! The saves' folder behind a thread of its own: no write, and no read a screen can wait for, runs on the caller's.
+//! The saves' folder behind a thread of its own, so no caller waits for the card.
 //!
-//! The thread takes the card's work strictly in order, so a read asked for after a write sees it. A write counts as done
-//! only once [`Store::writing`] says so: the player is told of a save after that, never before.
+//! The thread works strictly in order, so a read after a write sees it. A write counts as done only once
+//! [`Store::writing`] says so.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -11,9 +11,7 @@ use crate::dir::Dir;
 use crate::slot::{RANKED, Slot, Store, Thumbnail};
 
 enum Job {
-    /// Lists the folder and reads each slot's rank.
     Scan,
-    /// Reads these files whole.
     Fetch(Vec<String>),
     Write {
         name: String,
@@ -22,7 +20,6 @@ enum Job {
     },
 }
 
-/// What is known of a file: all of it, or its first [`RANKED`] bytes.
 struct Known {
     read: Result<Vec<u8>, String>,
     whole: bool,
@@ -40,16 +37,13 @@ impl Known {
 #[derive(Default)]
 struct State {
     waiting: VecDeque<Job>,
-    /// The thread works on a job it took off `waiting`; whether that is a write.
     working: Option<bool>,
-    /// The folder's files as they stand once every waiting write is done; `None` until the first scan ends.
     files: Option<BTreeMap<String, Known>>,
     failed: Vec<String>,
     closing: bool,
 }
 
 impl State {
-    /// Takes `files` as read from the card, with the writes still waiting laid over them.
     fn lay_waiting_over(&mut self) {
         let Some(files) = &mut self.files else {
             return;
@@ -138,7 +132,6 @@ impl Shared {
                 if let Err(error) = written {
                     let mut state = self.lock();
                     state.failed.push(error);
-                    // What the write replaced stands again: the folder is read anew before anything else asks.
                     state.files = None;
                     state.waiting.push_front(Job::Scan);
                 }
@@ -147,8 +140,7 @@ impl Shared {
     }
 }
 
-/// The folder's files with each slot's rank read. A folder that cannot be listed holds none: [`Behind::list`] asks it
-/// again for the error.
+/// A folder that cannot be listed holds none. [`Behind::list`] asks it again for the error.
 fn scan(dir: &Dir) -> BTreeMap<String, Known> {
     dir.list()
         .unwrap_or_default()
@@ -164,14 +156,12 @@ fn scan(dir: &Dir) -> BTreeMap<String, Known> {
 }
 
 pub struct Behind {
-    /// The platform's side of the store: its clock and the thumbnail.
     pub dir: Dir,
     shared: Arc<Shared>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Behind {
-    /// Starts the thread over `dir`. It runs `before_each` before each job.
     pub fn start(dir: Dir, before_each: impl FnMut() + Send + 'static) -> Self {
         let shared = Arc::new(Shared::default());
         shared.push(Job::Scan);
@@ -204,7 +194,6 @@ impl Behind {
 }
 
 impl Drop for Behind {
-    /// Writes what still waits.
     fn drop(&mut self) {
         self.shared.lock().closing = true;
         self.shared.changed.notify_all();
@@ -252,7 +241,7 @@ impl Store for Behind {
         Ok(())
     }
 
-    /// A write of `name` that still waits is dropped for this one, which holds all it held.
+    /// Drops a waiting write of `name`, since this one holds all it held.
     fn write_over(&mut self, name: &str, previous: &str, bytes: &[u8]) -> Result<(), String> {
         self.enqueue(name, Some(previous), bytes);
         Ok(())
@@ -284,7 +273,6 @@ impl Store for Behind {
         let asked = state.waiting.iter().any(|job| matches!(job, Job::Fetch(_)))
             || state.working == Some(false);
         if !asked {
-            // Only what the screen shows stays whole: a slot is some hundred KB.
             for (name, known) in state.files.iter_mut().flatten() {
                 if known.whole
                     && !names.contains(name)
@@ -333,12 +321,10 @@ mod tests {
     use super::*;
     use crate::system::{FILE_NAME, PREVIOUS_NAME};
 
-    /// A store whose thread takes a job, the first scan included, each time the sender gives it one.
     fn held(name: &str) -> (Behind, Sender<()>) {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join(format!("../../target/behind-{name}-{}", std::process::id()));
         let (go, gate): (Sender<()>, Receiver<()>) = mpsc::channel();
-        // A dropped sender lets every job through.
         let behind = Behind::start(Dir::new(path, || 0), move || {
             let _ = gate.recv();
         });
@@ -358,7 +344,6 @@ mod tests {
         std::fs::remove_dir_all(path).unwrap();
     }
 
-    /// The card stands still: a write and every question a frame asks return, and nothing counts as saved.
     #[test]
     fn a_frame_never_waits_for_the_card() {
         let (mut behind, go) = held("still");
@@ -374,7 +359,6 @@ mod tests {
         remove(behind);
     }
 
-    /// A screen that asks right after a write gets the written file, though the same file's older read was under way.
     #[test]
     fn a_read_after_a_write_sees_it() {
         let (mut behind, go) = held("order");
@@ -395,8 +379,6 @@ mod tests {
         remove(behind);
     }
 
-    /// The newest system file replaces one still waiting, behind the save asked for between them, and the file on the
-    /// card is the one kept as the previous.
     #[test]
     fn a_system_file_replaces_one_still_waiting() {
         let (mut behind, go) = held("system");
@@ -408,7 +390,6 @@ mod tests {
         while behind.writing() {
             std::thread::yield_now();
         }
-        // The thread stands in this one, so what follows waits.
         behind.write("save-02.msv", b"before").unwrap();
         while !behind.shared.lock().waiting.is_empty() {
             std::thread::yield_now();
@@ -429,7 +410,6 @@ mod tests {
         remove(behind);
     }
 
-    /// A failed write is told once, the old file is read again, and the writes after it still land.
     #[test]
     fn a_failed_write_is_told_and_the_old_file_stands() {
         let (mut behind, go) = held("failed");
@@ -451,7 +431,6 @@ mod tests {
         remove(behind);
     }
 
-    /// The app's end: what still waits is written before the store is gone.
     #[test]
     fn the_end_writes_what_waits() {
         let (mut behind, go) = held("end");

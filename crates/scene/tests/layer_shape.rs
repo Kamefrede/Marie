@@ -164,7 +164,6 @@ fn alpha_is_truncated_to_the_byte_the_pc_draws() {
     assert!(alpha.mul_add(255.0, -2.0).abs() < 1e-4, "{alpha}");
 }
 
-/// A picture with a hole draws each tile's parts around it, each with the texels that lay there.
 #[test]
 fn a_holed_picture_draws_nothing_inside_its_hole() {
     let tile = |texture, x| Tile {
@@ -222,7 +221,6 @@ fn a_holed_picture_draws_nothing_inside_its_hole() {
     );
 }
 
-/// A part of a picture draws the texels inside it alone, across the tiles it covers.
 #[test]
 fn a_part_of_a_picture_draws_nothing_outside_it() {
     let tile = |texture, x| Tile {

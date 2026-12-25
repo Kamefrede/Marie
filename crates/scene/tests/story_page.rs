@@ -1,5 +1,3 @@
-//! The story text as [`Story`] draws it, on made-up pages: which quads, in what order, how opaque, and what is baked when.
-
 use std::sync::Arc;
 
 use format::exec::Exec;
@@ -79,7 +77,6 @@ fn shown(name: Option<&str>) -> Shown {
     }
 }
 
-/// A page at a size the drawer's stock of glyphs does not hold.
 fn shown_large(name: Option<&str>) -> Shown {
     Shown {
         style: Style::new(Some(FONT_SIZE + 5)),
@@ -95,7 +92,6 @@ fn story() -> (Story, Labels) {
     )
 }
 
-/// The quads `text` draws on a frame.
 fn draw((story, labels): &mut (Story, Labels), text: Text, reveal: Reveal) -> Vec<Quad> {
     let mut list = DrawList {
         passes: vec![Pass {
@@ -171,7 +167,6 @@ fn a_glyph_is_drawn_one_texel_to_a_pixel_on_whole_pixels() {
     }
 }
 
-/// The cursor goes over the page after its last letter shown, at the window's opacity, and moves none of the page's quads.
 #[test]
 fn a_cursor_stands_after_the_last_letter_shown() {
     let exec = exec(&["one two"]);
@@ -192,7 +187,6 @@ fn a_cursor_stands_after_the_last_letter_shown() {
         let quads = draw(&mut text, Text::Page, reveal);
         let (letters, cursor) = quads.split_at(quads.len() - 2);
         assert_eq!(letters, page);
-        // The page's letters come after every shadow, the name's after them.
         let end = page[page.len() / 2 + last - 1].corners[3][0];
         let gap = cursor[0].corners[0][0] - end;
         assert!(
@@ -244,7 +238,6 @@ fn the_reveal_fades_the_page_and_not_the_name() {
     let expected = [page, vec![1.0; NAME.len()]].concat().repeat(2);
     assert_eq!(quads.len(), expected.len());
     for (quad, alpha) in quads.iter().zip(expected) {
-        // The PC's alpha is a byte.
         assert!((quad.colour[3] - alpha).abs() <= 1.0 / 255.0);
     }
 }
@@ -277,7 +270,6 @@ fn a_page_prepared_ahead_bakes_nothing_on_the_frame_that_shows_it() {
     assert_eq!(text.0.bakes.late, 0);
 }
 
-/// A turn drops the page read and keeps the others: nothing is laid out again, not even to show the next page.
 #[test]
 fn a_turned_page_leaves_the_pages_after_it_laid_out() {
     let exec = exec(&["one two", "Three four.", "Five, six!"]);
@@ -312,7 +304,6 @@ fn a_turned_page_leaves_the_pages_after_it_laid_out() {
     assert_eq!(text.0.bakes.late, 0);
 }
 
-/// A skip turns pages faster than the frames ahead of them bake, so idle frames bake the italics' letters beforehand.
 #[test]
 fn a_page_of_italics_skipped_to_after_idle_frames_bakes_nothing() {
     let exec = exec(&["\u{7}\u{f}slanted words"]);
@@ -337,7 +328,6 @@ fn a_page_of_italics_skipped_to_after_idle_frames_bakes_nothing() {
     assert_eq!(text.0.bakes.late, 0);
 }
 
-/// A page the turn finds half baked goes on from there.
 #[test]
 fn a_turn_keeps_what_a_coming_page_still_has_to_bake() {
     let exec = exec(&["abcdefghijkl"]);
@@ -375,8 +365,6 @@ fn option(text: &str, colour: [f32; 3]) -> OptionText {
     }
 }
 
-/// A choice's options stand as the page's glyphs do: one texel to a pixel, on whole pixels, one line in the middle of the
-/// button, each in its own colour over the shadow, which `OpenFace` does not take away.
 #[test]
 fn a_choices_options_are_drawn_with_the_story_texts_glyphs() {
     let purple = [0.75, 0.5, 1.0];
@@ -413,7 +401,6 @@ fn a_choices_options_are_drawn_with_the_story_texts_glyphs() {
     assert!((middle - 450.5).abs() <= 1.5, "{middle}");
 }
 
-/// A held skip shows a choice whole on a frame nothing prepared.
 #[test]
 fn a_choice_on_the_first_frame_bakes_nothing() {
     let mut text = story();
@@ -488,7 +475,6 @@ fn the_backlog_stacks_its_entries_by_their_lines() {
     let second = draw(&mut text, view(1..2), WHOLE);
 
     assert_eq!(quads.len(), 2 * ("onetwo".len() + NAME.len()));
-    // Where the second entry alone starts at the shift, it stands the first one's height, a line and the gap, lower here.
     let lower = quads.last().unwrap().corners[0][1] - second.last().unwrap().corners[0][1];
     assert_eq!(lower.to_bits(), 55.0f32.to_bits());
 }
@@ -543,7 +529,6 @@ fn a_page_names_its_characters_in_the_reveals_order() {
     assert_eq!(page.records(), codes.len());
 }
 
-/// A skip's frame, which typesets a page no frame before had, leaves the backlog's entry to a frame that shows it again.
 #[test]
 fn a_backlog_entry_waits_while_a_new_page_is_laid_out() {
     let exec = exec(&["ab", "cd"]);

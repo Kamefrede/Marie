@@ -1,5 +1,3 @@
-//! A `<cg wipe='shade'>` over 1 s: the old screen captured, blurred once each 60 Hz step, faded linearly over the new.
-
 use gfx::{Blend, CaptureSlot, Program, Source, Target, TextureId};
 use scene::{Content, Layer, Scene, Tween};
 
@@ -35,7 +33,6 @@ fn shade() -> Scene {
     scene
 }
 
-/// The blur passes of a frame, as (target, source) slots.
 fn blurs(scene: &Scene, frame: u64) -> Vec<(CaptureSlot, CaptureSlot)> {
     scene
         .frame(frame * FRAME)
@@ -54,7 +51,6 @@ fn blurs(scene: &Scene, frame: u64) -> Vec<(CaptureSlot, CaptureSlot)> {
         .collect()
 }
 
-/// The display's last quad: the old screen over the new.
 fn old(scene: &Scene, frame: u64) -> (Source, f32) {
     let list = scene.frame(frame * FRAME);
     let display = list.passes.last().expect("a display pass");

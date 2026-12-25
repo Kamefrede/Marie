@@ -1,4 +1,4 @@
-//! No text is written over texels the last submitted frame reads: on the Vita such a write waits for the GPU.
+//! No text is written over texels the last submitted frame reads. On the Vita such a write waits for the GPU.
 
 use std::sync::Arc;
 
@@ -9,7 +9,6 @@ use scene::story::{OptionText, SHORT, Style};
 use scene::text::{Align, Label, Labels, Reveal};
 use scene::{Mark, Text};
 
-/// Holds each texture's size and counts the writes that meet the last frame.
 #[derive(Default)]
 struct Gpu {
     sides: Vec<[u32; 2]>,
@@ -55,7 +54,6 @@ impl gfx::Renderer for Gpu {
     }
 }
 
-/// What a run draws its texts with.
 struct Run {
     exec: Exec,
     story: Story,
@@ -75,7 +73,6 @@ impl Run {
         }
     }
 
-    /// Draws and submits a frame showing `text`.
     fn frame(&mut self, text: Text) {
         let mut list = DrawList {
             passes: vec![Pass {
@@ -137,8 +134,6 @@ const fn label(text: String) -> Label {
     }
 }
 
-/// A list's page turned, a menu closed, a comment typed: the labels change on a frame right after one that drew them, here
-/// on every frame, the worst case.
 #[test]
 fn labels_that_change_each_frame_are_written_where_no_frame_reads() {
     let mut run = Run::new(&[]);
@@ -148,8 +143,6 @@ fn labels_that_change_each_frame_are_written_where_no_frame_reads() {
     assert_eq!(run.gpu.in_flight.writes, []);
 }
 
-/// Pages of a new size each, so each bakes glyphs of its own and the sheet starts over many times, on frames that follow
-/// each other.
 #[test]
 fn a_story_sheet_that_starts_over_is_written_where_no_frame_reads() {
     let letters: String = ('!'..='~').filter(|letter| *letter != '\\').collect();
@@ -174,7 +167,6 @@ fn a_story_sheet_that_starts_over_is_written_where_no_frame_reads() {
     assert_eq!(run.gpu.in_flight.writes, []);
 }
 
-/// Options and backlog entries with letters of their own on each frame bake them beside those the last frame reads.
 #[test]
 fn options_and_the_backlog_bake_where_no_frame_reads() {
     let letters: Vec<String> = ('¡'..='ÿ').map(String::from).collect();
@@ -209,12 +201,9 @@ fn options_and_the_backlog_bake_where_no_frame_reads() {
     assert_eq!(run.gpu.in_flight.writes, []);
 }
 
-/// A skip's page of letters no page before had: a frame bakes one of them, and once all are baked the page draws as it
-/// does at reading speed, which bakes them all on its first frame.
 #[test]
 fn a_skips_new_letters_bake_over_frames_and_end_as_a_readers() {
     let letters: String = ('À'..='Ï').collect();
-    // The same letters at other places across their pixel, which stand in once the first page is baked.
     let moved = format!("i{letters}");
     let whole = Reveal {
         from: 0,
@@ -247,7 +236,7 @@ fn a_skips_new_letters_bake_over_frames_and_end_as_a_readers() {
                     assert_eq!(quads.len(), 2 * 17, "every letter shows on every frame");
                 }
                 if baked == 0 {
-                    // The sheet holds the glyphs in the order they were baked, so where each stands counts, not its texels.
+                    // The sheet holds glyphs in the order they were baked, so only the corners compare.
                     let corners: Vec<_> = quads.iter().map(|quad| quad.corners).collect();
                     drawn.push(corners);
                     break;

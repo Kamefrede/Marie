@@ -1,9 +1,5 @@
-//! A screen SVG resolved to what one frame shows.
-//!
-//! The result lists each picture with its place in the screen's root units, its
-//! opacity and blend, bottom first. Each `ui:button` shows the group its current state names (`off` when the state has
-//! no group of its own). The groups a button's states name sit in the page, not in `<defs>`, in `title.svg`; they draw
-//! only through their button, as a slider's knobs leave the page (`research/system-screens.md`, "Knobs"). Drawing the pictures is the platform's: they are DZIs it loads like any other.
+//! A screen SVG resolved to the pictures one frame shows, bottom first. The groups a button's states name draw only
+//! through their button.
 
 use format::screen::{Animate, Calc, Kind, Node, Screen, find};
 use format::tf::Transform;
@@ -16,28 +12,21 @@ pub struct Placed<'a> {
     /// Left, top, right, bottom in the root's units; a mirrored picture has right before left or bottom above top.
     pub rect: [f32; 4],
     pub opacity: f32,
-    /// The `Add` filter: a screen blend over what lies below.
     pub add: bool,
-    /// The id of the `<ui:button>` whose state drew it, if any.
     pub button: Option<&'a str>,
 }
 
-/// What a placed rectangle shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Paint<'a> {
-    /// The picture's href as written, `./name.png` for `name.dzi`.
     Picture(&'a str),
     Fill([u8; 4]),
-    /// A `ui:richtext` box for the engine's text: its colour, `None` when the file gives none, and its `fontsize`.
     Text {
         colour: Option<[u8; 4]>,
         size: u32,
-        /// A `ui:textedit`: the player's text.
         edit: bool,
     },
 }
 
-/// What story picture `screen` shows `seconds` after it showed.
 #[must_use]
 pub fn play(screen: &Screen, seconds: f32) -> Vec<Placed<'_>> {
     let state = |_: &str| ("off", 0.0);
@@ -54,20 +43,13 @@ pub fn play(screen: &Screen, seconds: f32) -> Vec<Placed<'_>> {
     walk.placed
 }
 
-/// What `screen` shows with each button in `state(button id)`.
-///
-/// The state is an attribute name such as `off_focus`, with the seconds since the button entered it. A state's `<animate>`s run from that entry (**assumed**: the SVG's `begin='0'`
-/// read as the moment the state group shows; not traced on the PC).
 #[must_use]
 pub fn resolve(screen: &Screen, state: impl Fn(&str) -> (&'static str, f32)) -> Vec<Placed<'_>> {
     resolve_sliders(screen, state, |_| None)
 }
 
-/// What `screen` shows as [`resolve`] does, each `ui:scrollbar` with a knob at its value.
-///
-/// The knob is the one `state(slider id)` names (`slider-normal`, `slider-focus` or `slider-over`; another name draws
-/// `slider-normal`), centred at the place of `value(slider id)`, held in the slider's range. A slider with no value
-/// draws no knob.
+/// `state` names a slider's knob: `slider-normal`, `slider-focus` or `slider-over`. A slider with no `value` draws no
+/// knob.
 #[must_use]
 pub fn resolve_sliders(
     screen: &Screen,
@@ -89,9 +71,7 @@ pub fn resolve_sliders(
     walk.placed
 }
 
-/// A screen's nodes by id, and the ids its buttons' and sliders' states name.
-///
-/// A big page asks for hundreds of ids in one walk, each a search of the whole tree without this.
+/// Spares a search of the whole tree for each id: a big page asks for hundreds.
 struct Index<'a> {
     nodes: BTreeMap<&'a str, &'a Node>,
     states: BTreeSet<&'a str>,
@@ -99,7 +79,6 @@ struct Index<'a> {
 
 impl<'a> Index<'a> {
     fn new(nodes: &'a [Node]) -> Self {
-        /// Adds what [`find`] would find: the first node of an id, a group before what it holds.
         fn add<'a>(nodes: &'a [Node], found: &mut BTreeMap<&'a str, &'a Node>) {
             for node in nodes {
                 if let Some(id) = &node.id {
@@ -120,35 +99,26 @@ impl<'a> Index<'a> {
     }
 }
 
-/// What [`resolve_sliders`] last gave for a screen, kept with the state each button and slider drew in.
-///
-/// [`Kept::resolve`] walks again only the buttons and sliders whose state, seconds or value changed: a focus pulse
-/// re-places its own button's pictures and nothing else. Seconds past the end of every animate in a button's states
-/// draw the same, so a settled button walks no more.
 #[derive(Clone)]
 pub struct Kept<'a> {
     screen: &'a Screen,
     index: Arc<Index<'a>>,
     slots: Vec<Slot<'a>>,
     placed: Vec<Placed<'a>>,
-    /// A button drawn inside another's state: walked whole each time.
     nested: bool,
 }
 
-/// A button or slider as the walk met it, with what it drew.
 #[derive(Clone)]
 struct Slot<'a> {
     node: &'a Node,
     at: Transform,
     opacity: f32,
     clock: f32,
-    /// The seconds from which none of its states' animates changes any more; infinite with a repeating one.
     settle: f32,
     key: Key,
     placed: std::ops::Range<usize>,
 }
 
-/// What a button or slider draws from: its state's name, its seconds until it settles and a slider's value.
 #[derive(Clone, Copy, PartialEq)]
 struct Key {
     state: &'static str,
@@ -168,7 +138,6 @@ impl<'a> Kept<'a> {
         }
     }
 
-    /// What [`resolve_sliders`] gives, walking only what changed since the last call.
     pub fn resolve(
         &mut self,
         state: impl Fn(&str) -> (&'static str, f32),
@@ -261,8 +230,7 @@ fn key(
     }
 }
 
-/// The seconds after which no animate under `node`, through its `use`s and its button's or slider's states, changes:
-/// infinite under a repeating one. A margin keeps a settled clock's progress at or past 1 in `f32`.
+/// The margin keeps a settled clock's progress at or past 1 in `f32`.
 fn settle<'a>(find: &dyn Fn(&str) -> Option<&'a Node>, node: &Node, depth: u32) -> f32 {
     const MARGIN: f32 = 0.001;
     let animate = |animate: &Animate| {
@@ -303,10 +271,8 @@ fn settle<'a>(find: &dyn Fn(&str) -> Option<&'a Node>, node: &Node, depth: u32) 
     }
 }
 
-/// Each `ui:button`, `ui:scrollbar` and `ui:textedit` of `screen` drawn in place, in document order.
-///
-/// Each comes with its id, its hit box (left, top, right, bottom in the root's units, through its groups' own
-/// transforms) and whether it is a tab stop.
+/// Each `ui:button`, `ui:scrollbar` and `ui:textedit` in document order: its id, its hit box (left, top, right, bottom
+/// in the root's units) and whether it is a tab stop.
 #[must_use]
 pub fn buttons(screen: &Screen) -> Vec<(&str, [f32; 4], bool)> {
     fn walk<'a>(nodes: &'a [Node], at: Transform, found: &mut Vec<(&'a str, [f32; 4], bool)>) {
@@ -350,9 +316,7 @@ pub fn buttons(screen: &Screen) -> Vec<(&str, [f32; 4], bool)> {
     found
 }
 
-/// The `<image>`, `<rect>` or `ui:custom` `id`'s place through its groups' transforms, in `<defs>` or not.
-///
-/// Left, top, right, bottom in the root's units: a template's place, such as the save slots' `item_*` rects.
+/// The place of an `<image>`, `<rect>` or `ui:custom`, in `<defs>` too: left, top, right, bottom in the root's units.
 #[must_use]
 pub fn rect(screen: &Screen, id: &str) -> Option<[f32; 4]> {
     fn walk(nodes: &[Node], at: Transform, id: &str) -> Option<[f32; 4]> {
@@ -383,7 +347,6 @@ pub fn rect(screen: &Screen, id: &str) -> Option<[f32; 4]> {
     walk(&screen.nodes, Transform::IDENTITY, id)
 }
 
-/// Adds the ids the buttons and sliders under `nodes` show in their states.
 fn collect_states<'a>(nodes: &'a [Node], found: &mut BTreeSet<&'a str>) {
     for node in nodes {
         match &node.kind {
@@ -400,23 +363,16 @@ fn collect_states<'a>(nodes: &'a [Node], found: &mut BTreeSet<&'a str>) {
 }
 
 struct Walk<'s, 'a, F> {
-    /// The node of an id.
     find: &'s dyn Fn(&str) -> Option<&'a Node>,
-    /// The ids a button state names: drawn only by their button.
     states: &'s BTreeSet<&'a str>,
     state: &'s F,
-    /// A slider's value by its id.
     value: &'s dyn Fn(&str) -> Option<f32>,
     placed: Vec<Placed<'a>>,
-    /// While a [`Kept`] walks the whole screen: each button and slider met outside another's state, and whether one
-    /// was met inside.
     slots: Option<(Vec<Slot<'a>>, bool)>,
-    /// How many buttons' or sliders' states the walk is in.
     inside: u32,
 }
 
 impl<'a, F: Fn(&str) -> (&'static str, f32)> Walk<'_, 'a, F> {
-    /// Walks button or slider `node` as [`Self::node`] does, kept as a slot when a [`Kept`] walks.
     fn slot(&mut self, node: &'a Node, at: Transform, opacity: f32, clock: f32) {
         if self.slots.is_none() {
             self.drawn(node, at, opacity, clock);
@@ -458,7 +414,6 @@ impl<'a, F: Fn(&str) -> (&'static str, f32)> Walk<'_, 'a, F> {
         }
     }
 
-    /// Places a richtext's `paint` over page rect `x`, `y`, `width`, `height` under `at`.
     fn text(
         &mut self,
         at: Transform,
@@ -477,7 +432,6 @@ impl<'a, F: Fn(&str) -> (&'static str, f32)> Walk<'_, 'a, F> {
         });
     }
 
-    /// Slider `node`'s knob in its state, centred on 0,0 in the file, centred on its value's place under `at`.
     fn knob(&mut self, node: &'a Node, at: Transform, opacity: f32, clock: f32) {
         let Kind::Scrollbar {
             rect: [x, y, width, height],
@@ -510,7 +464,7 @@ impl<'a, F: Fn(&str) -> (&'static str, f32)> Walk<'_, 'a, F> {
         } else {
             0.0
         };
-        // The PC truncates the knob's travel to whole SVG px (dialog-19's run: the text and sound pages' ten knobs).
+        // The PC truncates the knob's travel to whole SVG px.
         let travel = (along * (width - bar)).floor();
         let centre = Transform {
             scale: [1.0; 2],
@@ -605,7 +559,6 @@ impl<'a, F: Fn(&str) -> (&'static str, f32)> Walk<'_, 'a, F> {
         }
     }
 
-    /// Button or slider `node` in its state.
     fn drawn(&mut self, node: &'a Node, at: Transform, opacity: f32, clock: f32) {
         let find = self.find;
         let target = |href: &str| href.strip_prefix('#').and_then(find);
@@ -630,8 +583,6 @@ impl<'a, F: Fn(&str) -> (&'static str, f32)> Walk<'_, 'a, F> {
     }
 }
 
-/// A group's transform and opacity at `clock`, its children's animations applied: a translate after (`sum`) or in
-/// place of its own transform, then a scale; its last opacity animate in place of its own opacity.
 fn animated(children: &[Node], own: Transform, opacity: f32, clock: f32) -> (Transform, f32) {
     let mut transform = own;
     let mut opacity = opacity;
@@ -648,8 +599,7 @@ fn animated(children: &[Node], own: Transform, opacity: f32, clock: f32) -> (Tra
         };
         transform = if *sum { then(own, moved) } else { moved };
     }
-    // Of an element's opacity animates the PC runs only its last: a story rect's 72 ms flash before a later fade is
-    // never drawn (pictures-5, r_1_1_j, six rects at the PC's frame times).
+    // The PC runs only the last of an element's opacity animates.
     let fade = children.iter().rev().find_map(|child| match &child.kind {
         Kind::Opacity(animate) => Some(animate),
         _ => None,
@@ -668,7 +618,6 @@ fn animated(children: &[Node], own: Transform, opacity: f32, clock: f32) -> (Tra
     (then(transform, scale), opacity)
 }
 
-/// `animate`'s value `seconds` after its parent showed; `None` before its `begin`.
 fn value(animate: &Animate, seconds: f32) -> Option<f32> {
     let seconds = seconds - animate.begin;
     if seconds < 0.0 {
@@ -687,11 +636,9 @@ fn value(animate: &Animate, seconds: f32) -> Option<f32> {
     Some(between(animate, progress))
 }
 
-/// Half a unit of the sixth decimal the SVGs write keyTimes to: `0.666667` stands for 2/3, which a frame
-/// reaches exactly (main-27: the `noise` SVG's third cell).
+/// The SVGs write keyTimes to six decimals, so `0.666667` must count as 2/3.
 const KEY_ROUNDING: f32 = 5e-7;
 
-/// `animate`'s value at `progress`, a fraction of its duration below 1.
 fn between(animate: &Animate, progress: f32) -> f32 {
     let last = animate.values.last().copied().unwrap_or(1.0);
     if animate.calc == Calc::Discrete {
@@ -726,7 +673,6 @@ fn between(animate: &Animate, progress: f32) -> f32 {
     last
 }
 
-/// The cubic Bezier easing `[x1, y1, x2, y2]` (from 0,0 to 1,1) at time fraction `x`, its parameter found by bisection.
 fn ease([x1, y1, x2, y2]: [f32; 4], x: f32) -> f32 {
     let curve = |a: f32, b: f32, t: f32| {
         let u = 1.0 - t;
@@ -744,7 +690,6 @@ fn ease([x1, y1, x2, y2]: [f32; 4], x: f32) -> f32 {
     curve(y1, y2, f32::midpoint(low, high))
 }
 
-/// `outer` applied after `inner`.
 const fn then(outer: Transform, inner: Transform) -> Transform {
     Transform {
         scale: [
@@ -796,8 +741,6 @@ mod tests {
         </g>
         </svg>";
 
-    /// A slider's knob, loose in the page and centred on 0,0, leaves the page's corner and centres on the value's place:
-    /// the knob's centre runs from half a knob inside the left end to half a knob inside the right, in whole SVG px.
     #[test]
     fn a_slider_draws_its_knob_at_its_value_and_never_at_the_corner() {
         let screen = format::screen::parse(
@@ -896,8 +839,6 @@ mod tests {
         assert_eq!(glow("off_over", 3.0), Some(1.0));
     }
 
-    /// A kept screen gives what a whole walk gives, frame after frame, as buttons pulse, fade in, settle and change
-    /// state and a slider moves.
     #[test]
     fn a_kept_screen_draws_as_a_whole_walk_does() {
         let text = ANIMATED.replace(
@@ -957,8 +898,7 @@ mod tests {
         <a:audio xlink:href='./s.wav'/>
         </svg>";
 
-    /// A cell group's `m:fps` steps nothing: the PC reads no `m:plugin` or `m:fps` (format `group`), so a linear
-    /// `<animate>` inside runs between its keys.
+    /// The PC ignores `m:plugin` and `m:fps`.
     #[test]
     fn a_cell_group_runs_its_animates_on_the_screen_clock() {
         let screen = format::screen::parse(
@@ -1034,8 +974,6 @@ mod tests {
         assert_eq!(cell(0.25), 1.0);
     }
 
-    /// The `<ef src='effect2'>` file's shape and numbers: a capture (`$`) shaken by its `<use>`, and drawn again with
-    /// the `Add` filter, fading while it grows about the centre.
     const EFFECT: &str = "<svg width='800' height='600' xmlns:m='' m:expand='true'>
         <?
         $a0 = $amp*0.75;
@@ -1097,8 +1035,6 @@ mod tests {
         );
     }
 
-    /// main-27: discrete keyTimes written to six decimals (`0.666667`, a hair past 2/3) switch on the frame that lands
-    /// on them: each of the `noise` SVG's three cells shows for two frames of a 0.2 s cycle.
     #[test]
     fn a_discrete_key_written_to_six_decimals_switches_on_its_step() {
         let cell = |id: &str, transform: &str| {

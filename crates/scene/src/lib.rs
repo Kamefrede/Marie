@@ -1,6 +1,4 @@
-//! The scene model, v0: layers of solid fills and tiled pictures, tweens over frame time, and the overlap transition.
-//! [`Scene::frame`] builds the [`DrawList`] for one frame time; the same scene and time give the same list on every
-//! platform.
+//! The scene model: layers, tweens and transitions, turned into a [`DrawList`] for one frame time.
 
 pub mod filter;
 mod hash;
@@ -17,14 +15,11 @@ use gfx::{
     Target, TextureId, WIDTH,
 };
 
-/// Frame time in microseconds.
 pub type Micros = u64;
 
-/// The display's picture area: 540 px tall, 2 px below the top (architecture §2.5, an assumption). It is the PC's
-/// 1280x720 back buffer, so a full-screen PC quad covers this area, not the whole display.
+/// The picture area in display pixels. It stands for the PC's 1280x720 back buffer.
 pub const AREA_TOP: f32 = 2.0;
 pub const AREA_HEIGHT: f32 = 540.0;
-/// The picture area within a display-sized capture, as a quad's uv rectangle.
 const AREA_UV: [f32; 4] = [
     0.0,
     AREA_TOP / to_f32(HEIGHT as u64),
@@ -32,21 +27,14 @@ const AREA_UV: [f32; 4] = [
     (AREA_TOP + AREA_HEIGHT) / to_f32(HEIGHT as u64),
 ];
 
-/// The part of the picture area's width the 4:3 stage takes: 720 of 960 px, all 540 px of the height.
 const STANDARD: f32 = 0.75;
 
-/// The 4:3 stage's bias to the level of detail, in eighths of a level: log2 of 0.75, to the nearest eighth. The PC's 4:3
-/// view is 960x720, ours 720x540, so a picture has 4/3 the texels a pixel here and would read its half-size level alone
-/// where the PC blends in a quarter of the full one. The blend is also the sharper and steadier on our grid
-/// (evidence/both-switches/shim.txt).
+/// The 4:3 stage's level-of-detail bias, log2(0.75) to the nearest eighth. Its pictures have 4/3 the texels a pixel of
+/// the PC's 4:3 view.
 const STANDARD_BIAS_EIGHTHS: i8 = -3;
 
-/// Fits the first `staged` of `layers`, the stage's own, placed for the 16:9 stage, to the 4:3 one. The rest, the page's
-/// window and the screens, stay.
-///
-/// The 4:3 stage shows the whole 800x600 page at 0.9 where the 16:9 one cuts 800x450 from it at 1.2, both about the
-/// picture area's centre, so every place scales by [`STANDARD`] about it. Bars drawn last cover what the camera or a
-/// wide picture puts beside the stage, as the edge of the PC's 4:3 view does.
+/// The first `staged` layers are placed for the 16:9 stage. The PC shows 800x450 of the page at 1.2 there and 800x600
+/// at 0.9 in 4:3, about the same centre.
 fn fit_stage(layers: &mut Vec<Layer>, staged: usize) {
     let staged = staged.min(layers.len());
     if staged == 0 {
@@ -77,12 +65,10 @@ fn shrink(layer: &mut Layer) {
         [0, 1].map(|axis| STANDARD.mul_add(layer.offset[axis] - centre[axis], centre[axis]));
 }
 
-/// The width of each bar beside the 4:3 stage.
 const fn bar_width() -> f32 {
     to_f32(WIDTH as u64) * (1.0 - STANDARD) / 2.0
 }
 
-/// The black bars beside the 4:3 stage.
 fn bars() -> impl Iterator<Item = Layer> {
     let [width, height] = [WIDTH, HEIGHT].map(|extent| to_f32(extent.into()));
     let bar = bar_width();
@@ -102,25 +88,17 @@ fn bars() -> impl Iterator<Item = Layer> {
     })
 }
 
-/// How a tween's progress runs from 0 to 1 over its duration.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ease {
     Linear,
-    /// A `<layer>`'s `accel='-1'`: `sin(progress * pi/2)`, fast then slowing. Measured on the PC's `250_a` pan
-    /// (tall-pc-2): within 2.4 page units of easeOutSine over 2 s, where linear misses by 68 and easeOutQuad by 19.
     OutSine,
-    /// Tweener's default transition, `easeOutExpo`, in the caurina form the PC runs: `1 - 2^(-10 progress)`, scaled by
-    /// 1.001 (each logged logo alpha solves to a whole-ms time only with it) until the end, which lands on `to`.
+    /// Tweener's `easeOutExpo`, scaled by 1.001 until the end as the PC runs it.
     OutExpo,
-    /// Tweener's `easeInSine`: `1 - cos(progress * pi/2)`, slow then fast.
     InSine,
-    /// Tweener's `easeInOutSine`: `(1 - cos(progress * pi)) / 2`.
     InOutSine,
-    /// Tweener's `easeOutCubic`: `1 - (1 - progress)^3`, the yes/no box's opening (screens-6).
     OutCubic,
 }
 
-/// A tween: `from` until `start`, then `ease` to `to` over `duration`, then `to`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tween {
     pub start: Micros,
@@ -163,72 +141,61 @@ impl Tween {
     }
 }
 
-/// One tile of a picture: its texture, where it lies in the picture's pixels, and the part of it drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Tile {
     pub texture: TextureId,
     pub x: u32,
     pub y: u32,
-    /// The texture's size.
     pub width: u32,
     pub height: u32,
-    /// The width and height drawn from the texture's top-left: less than its size where a tile padded to the DZI
-    /// grid crosses the picture's edge, so the quad covers the image alone, as the PC's does.
+    /// The size drawn from the texture's top-left, less than the whole where a padded tile crosses the picture's edge.
     pub shown: [u32; 2],
-    /// Texels of the picture's neighbours around the shown texels on each side: the shown texels start this far in
-    /// (design B: `codec::tiles::BORDER`), 0 for a tile cut on the DZI grid.
+    /// Texels of the neighbouring tiles around the shown ones, on each side.
     pub border: u32,
 }
 
-/// What a layer draws.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Content {
-    /// One colour over `rect` (left, top, right, bottom in layer units).
-    Fill { colour: Rgba, rect: [f32; 4] },
-    /// Tiles of one DZI level, in picture pixels.
+    /// `rect` is left, top, right, bottom in layer units.
+    Fill {
+        colour: Rgba,
+        rect: [f32; 4],
+    },
     Picture(Vec<Tile>),
-    /// A picture's tiles with nothing drawn inside `hole` (left, top, right, bottom in picture pixels): what lies below
-    /// shows there.
-    Holed { tiles: Vec<Tile>, hole: [f32; 4] },
-    /// The part of a picture's tiles inside `part` (left, top, right, bottom in picture pixels), at its own place.
-    Part { tiles: Vec<Tile>, part: [f32; 4] },
-    /// A movie in one texture the platform rewrites each frame with the packet its clock ([`Scene::movie_clocks`])
-    /// names ([`movie_packet`]), counted from `start`. A movie `length` long loops, or plays `once` and holds its last
-    /// frame.
+    /// `hole` is left, top, right, bottom in picture pixels.
+    Holed {
+        tiles: Vec<Tile>,
+        hole: [f32; 4],
+    },
+    /// `part` is left, top, right, bottom in picture pixels.
+    Part {
+        tiles: Vec<Tile>,
+        part: [f32; 4],
+    },
     Movie {
         tile: Tile,
         start: Micros,
         length: Micros,
         once: bool,
     },
-    /// The picture area of a capture slot's display, over the unit square.
     Capture(CaptureSlot),
-    /// A character's picture change: see [`Crossfade`]. Drawn over the display, moved by the layer's offset.
     Crossfade(Crossfade),
-    /// Where the message window's frame art and then the page text draw: over the layers below and under the screens
-    /// above. Without one they draw over every layer.
+    /// The message window's art and the page text. Without this layer they draw over every layer.
     Window,
-    /// A screen's richtexts, which the platform draws at this place ([`Mark`]): over the screen's own layers, under the
-    /// next screen's, and inside a sweep's capture with the screen they belong to.
     Labels(Vec<text::Label>),
-    /// A choice's option texts, drawn as the story text is.
     Options(Vec<story::OptionText>),
-    /// The backlog's entries `entries`, laid out by the platform ([`text::Backlog`]), the first one's top at display y
-    /// `shift`.
+    /// `shift` is the display y of the first entry's top.
     Backlog {
         entries: core::ops::Range<usize>,
         shift: f32,
     },
 }
 
-/// Text the platform typesets and draws at a [`Mark`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum Text {
-    /// The page and the speaker's name.
     Page,
     Labels(Vec<text::Label>),
     Options(Vec<story::OptionText>),
-    /// [`Content::Backlog`] at its layer's opacity `alpha`.
     Backlog {
         entries: core::ops::Range<usize>,
         shift: f32,
@@ -236,7 +203,6 @@ pub enum Text {
     },
 }
 
-/// Where a frame's [`Text`] goes: before quad `index` of pass `pass` of the frame's draw list.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Mark {
     pub pass: usize,
@@ -244,11 +210,7 @@ pub struct Mark {
     pub text: Text,
 }
 
-/// The PC's `OL3D` change of one character's pictures (research/layers-and-characters.md).
-///
-/// The screen shows (1 - p) x (under + `old`) + p x (under + `new`) for p at `progress`. That equals `under` with, over it, the sum of
-/// the premultiplied `old` weighted 1 - p and `new` weighted p, so both are summed into `slot`, cleared to transparent,
-/// before the display's pass, and the slot is drawn over the display as one premultiplied quad.
+/// `old` and `new` are summed premultiplied into `slot`, weighted `1 - progress` and `progress`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Crossfade {
     pub slot: CaptureSlot,
@@ -260,32 +222,20 @@ pub struct Crossfade {
 
 /// A change through a rule picture (`mask-src`).
 ///
-/// The screen shows (1 - w') x (under + old) + w' x (under + new), w' `clamp(m - sweep)` of mask byte m, 0 at the
-/// start and 1 at the end (research/layers-and-characters.md). For an opaque new picture that is the old drawn as it stands, then the new over the new's bounds through w' with
-/// the overlap's two draws. Those weigh by `255 - a + sweep` of the sampled alpha a, so the crossfade's slot holds
-/// the new pictures with `255 - m` in its alpha, and the sweep is negated. `slot` builds that alpha without a second
-/// sampler: cleared to opaque white, the mask's red drawn as alpha over it leaves `255 - m` in its red.
-/// The slot starts from the layers under the change, drawn again into it, as the PC starts its capture from a copy of
-/// the back buffer: a translucent texel of the new picture shows what lies under both.
+/// The slot starts from the layers under the change, as on the PC, so a translucent new texel shows them. Its alpha
+/// holds `255 - m` of mask byte `m`, because the draw weighs by `255 - alpha + sweep`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rule {
     pub mask: Mask,
     pub slot: CaptureSlot,
 }
 
-/// The most a packet's time is rounded by.
 const HALF_MS: Micros = 500;
 
-/// Every game movie runs at 30 frames a second (research/movie-backend.md, movie inventory).
 pub const MOVIE_FPS: u64 = 30;
 
-/// The movie packet the PC shows `elapsed` after a movie starts, counted without restarting across loops.
-///
-/// The count names packet `count % packets.len()` of the file's `packets` (each packet's time, ascending), which loop
-/// every `length`. A movie that plays `once` holds its last packet once its end comes.
-/// The PC's decoder uploads packet k + 1 as soon as its clock reaches packet k's time, one packet early, and loops on
-/// the packets' own times, adding the file's duration per loop (research/drawlist.md, "Movie upload"; `mv_11` has a
-/// 67 ms step, so no 30 a second grid fits it). So it shows as many packets as have times at or before `elapsed`.
+/// The packet the PC shows `elapsed` after a movie starts, counted on across loops. Its decoder uploads packet k + 1
+/// at packet k's time, one packet early.
 #[must_use]
 pub fn movie_packet(packets: &[Micros], length: Micros, elapsed: Micros, once: bool) -> u64 {
     if length == 0 {
@@ -302,9 +252,6 @@ pub fn movie_packet(packets: &[Micros], length: Micros, elapsed: Micros, once: b
     }
 }
 
-/// The packet of `packets` a movie shows `elapsed` after it starts: [`movie_packet`]'s count within the file.
-///
-/// A short movie's frames (`format::frames`) are one per packet, so a looping one starts over at frame 0 with no seam.
 #[must_use]
 pub fn movie_packet_index(
     packets: &[Micros],
@@ -317,11 +264,8 @@ pub fn movie_packet_index(
     usize::try_from(index).unwrap_or(0)
 }
 
-/// The shown count after a frame stamped `since` past the first packet.
-///
-/// That is the packet nearest `since`, in the loop of count `shown` ([`movie_packet`]'s count), or in the next loop when
-/// it falls back by more than half the file. A frame that comes one packet early is no new loop: counting one would
-/// stall the picture for a whole round.
+/// The shown count after a frame stamped `since` past the first packet. Only a fall of more than half the file is a
+/// new loop, since a frame can come one packet early.
 #[must_use]
 pub fn movie_shown(packets: &[Micros], shown: u64, since: Micros) -> u64 {
     let count = packets.len() as u64;
@@ -337,21 +281,11 @@ pub fn movie_shown(packets: &[Micros], shown: u64, since: Micros) -> u64 {
     (loops + u64::from(looped)) * count + index
 }
 
-/// Takes a movie's decoded frames in one engine frame until the shown count reaches `count`, and returns the takes.
+/// Takes decoded frames until the shown count reaches `count`, and returns the takes. A second take waits for the GPU,
+/// so `empty_gap` remembers when one found nothing.
 ///
-/// `take(second)` takes the player's next frame and gives its time past the first packet, or `None` when the player
-/// has none; a second take hands back the frame the last draw list samples, so `take` waits for the GPU first. A
-/// second take follows only a first that moved the picture. Once a second take came back with no new packet,
-/// `empty_gap` holds how many packets the picture trailed by then, and a second take is tried again only one packet
-/// further behind: a player level with the clock has no packet one ahead, and one whose own clock lags has none
-/// either, and either would make every frame wait for the GPU for nothing. `empty_gap` follows the gap down as the
-/// player catches up, and clears when the picture does.
-///
-/// `trail` packets behind are left as they are. With no sound to set its clock, the Vita's player can fall into handing
-/// out two packets every second frame. Taking both showed only half of a film's pictures; one a frame shows them all.
-///
-/// # Errors
-/// What `take` returns.
+/// `trail` packets behind are left alone. Without sound the Vita's player can hand out two packets every second frame,
+/// and taking both would drop half the pictures.
 pub fn take_movie_frames<E>(
     packets: &[Micros],
     count: u64,
@@ -396,7 +330,6 @@ pub fn take_movie_frames<E>(
 }
 
 impl Layer {
-    /// The textures this layer draws from, none for a fill.
     #[must_use]
     pub fn tiles(&self) -> &[Tile] {
         match &self.content {
@@ -414,28 +347,24 @@ impl Layer {
         }
     }
 
-    /// Starts a movie layer's clock at `time`; any other layer is unchanged.
     pub const fn start_movie(&mut self, time: Micros) {
         if let Content::Movie { start, .. } = &mut self.content {
             *start = time;
         }
     }
 
-    /// Makes a movie layer play once from its start and hold its last frame; any other layer is unchanged.
     pub const fn play_once(&mut self) {
         if let Content::Movie { once, .. } = &mut self.content {
             *once = true;
         }
     }
 
-    /// Ends a movie layer that plays once at `time`, holding the frame it shows then; any other layer is unchanged.
     pub const fn end_movie(&mut self, time: Micros) {
         if let Content::Movie { start, length, .. } = &mut self.content {
             *length = time.saturating_sub(*start);
         }
     }
 
-    /// When a movie layer that plays once ends; `None` for any other layer.
     #[must_use]
     pub const fn movie_end(&self) -> Option<Micros> {
         match self.content {
@@ -451,7 +380,6 @@ impl Layer {
 }
 
 impl Content {
-    /// The whole display in one colour.
     #[must_use]
     pub fn fill(colour: Rgba) -> Self {
         Self::Fill {
@@ -461,10 +389,8 @@ impl Content {
     }
 }
 
-/// A layer: its content scaled, turned, then moved, drawn at `opacity` and combined by `blend`.
-///
-/// `scale` is per axis, negative to mirror; `turn` is radians clockwise on the display about the content's origin;
-/// `offset` is in display pixels.
+/// `scale` is per axis, negative to mirror. `turn` is in radians clockwise about the content's origin. `offset` is in
+/// display pixels.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Layer {
     pub content: Content,
@@ -472,17 +398,13 @@ pub struct Layer {
     pub turn: f32,
     pub offset: [f32; 2],
     pub opacity: Tween,
-    /// [`Blend::Alpha`], or [`Blend::Screen`] for a screen's `Add` pictures.
     pub blend: Blend,
-    /// The filter a [`Content::Picture`] is drawn through: `MALIE_CGFILTER`'s or `MALIE_CHARFILTER`'s.
     pub filter: Option<Filter>,
-    /// What its picture's `4:3` line changes on the 4:3 stage; `scale` and `offset` place it by the `16:9` one.
     pub standard: Option<Reframe>,
 }
 
-/// How a picture's `4:3` line places it against its `16:9` one, in the content's own units.
-///
-/// Content point `c` goes where the 16:9 place puts `scale * c + offset`. So it holds under every slide, zoom and turn applied over that place.
+/// How a picture's `4:3` line places it against its `16:9` one, in content units. Point `c` goes where the 16:9 place
+/// puts `scale * c + offset`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Reframe {
     scale: [f32; 2],
@@ -490,7 +412,6 @@ pub struct Reframe {
 }
 
 impl Reframe {
-    /// From the 16:9 place to the 4:3 one, each `(scale, offset)`; `None` when they are the same.
     #[must_use]
     pub fn between(wide: ([f32; 2], [f32; 2]), standard: ([f32; 2], [f32; 2])) -> Option<Self> {
         (wide != standard).then(|| Self {
@@ -508,23 +429,18 @@ impl Reframe {
     }
 }
 
-/// The PC's back buffer, in its own pixels: the picture area.
 const PC_SIZE: [f32; 2] = [1280.0, 720.0];
 
-/// A transition mask: `texture` holds the `size` mask picture as [`pad_mask`] pads it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Mask {
     pub texture: TextureId,
     pub size: [u32; 2],
-    /// The stage it covers: the platform gives 16:9, and [`Scene::marked_frame`] fits a story's mask to the 4:3 one.
     pub aspect: Aspect,
 }
 
 impl Mask {
-    /// The uv rectangle of the picture area, sampled as the PC samples its mask texture over its back buffer. D3D9
-    /// samples PC pixel j at j, not j + 0.5, and the PC's uv starts half a texel in, so the mask is read half a texel
-    /// minus half a PC pixel further on than a centre mapping, and the last PC row and column read past the mask
-    /// (mask-fix-13 run 1, frame 681: uv 0.5/1024..640.5/1024 x 0.5/512..480.5/512 for a 640x480 mask).
+    /// Direct3D 9 samples pixel j at j instead of j + 0.5, and the PC's uv starts half a texel in. The last PC row and
+    /// column read past the mask.
     fn uv(self) -> [f32; 4] {
         let [u, v] = [0, 1].map(|axis| {
             let size = to_f32(self.size[axis].into());
@@ -532,7 +448,6 @@ impl Mask {
             let texture = size + 1.0;
             [start / texture, (start + size) / texture]
         });
-        // The quad spans the display's width, so on the 4:3 stage the mask runs on past its sides, under the bars.
         let past = match self.aspect {
             Aspect::Wide => 0.0,
             Aspect::Standard => (u[1] - u[0]) * (1.0 / STANDARD - 1.0) / 2.0,
@@ -541,11 +456,8 @@ impl Mask {
     }
 }
 
-/// Pads `size` mask texels with what the PC's mask texture holds past them: its last column again, and a
-/// transparent row below.
-///
-/// `texels` holds `size[1] + 1` rows `pitch` bytes apart of at least `size[0] + 1` texels. Measured, not traced: PC frames 677-681 match to a channel step of 4 with both, and miss by 32 or more on the
-/// last row or column with an edge or a transparent pad in their place (evidence/mask-fix-18).
+/// Pads the mask with what the PC's texture holds past it: the last column again, and a transparent row below.
+/// `texels` holds `size[1] + 1` rows, `pitch` bytes apart.
 pub fn pad_mask(texels: &mut [u8], pitch: usize, size: [u32; 2]) {
     let [width, height] = size.map(|extent| extent as usize);
     for row in texels.chunks_exact_mut(pitch).take(height) {
@@ -554,14 +466,10 @@ pub fn pad_mask(texels: &mut [u8], pitch: usize, size: [u32; 2]) {
     texels[height * pitch..height * pitch + (width + 1) * 4].fill(0);
 }
 
-/// The overlap transition: the old screen, captured into `slot` at `captured`, faded out over the new one.
+/// The old screen, captured at `captured` and faded out over the new one.
 ///
-/// The capture holds the old layers and the window as it stands then. From `captured` it is drawn over the new layers
-/// and the window, faded by `progress` through `mask`, or evenly without one. Before the progress starts it covers
-/// the screen whole: the PC captures at the `<cg>`'s apply and fades the hiding window under it (mask-fix-13 run 1,
-/// frames 659-675).
-///
-/// The capture keeps the mask's red channel in its alpha, so the fade samples one texture.
+/// It covers the screen whole until the progress starts, as on the PC. The capture's alpha holds the mask's red, so the
+/// fade samples one texture.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Overlap {
     pub slot: CaptureSlot,
@@ -569,43 +477,33 @@ pub struct Overlap {
     pub mask: Option<Mask>,
     pub progress: Tween,
     pub old: Vec<Layer>,
-    /// `shade`: the capture blurs once each 60 Hz step from the fade's start, ping-ponging between `slot` and this slot, and
-    /// shows evenly faded, unmasked (research/scoreboard row 85).
     pub blur: Option<CaptureSlot>,
-    /// How many of `old`'s first layers are the stage's ([`Scene::staged`]).
     pub staged: usize,
-    /// A screen's sweep: the page and its message window go with the pictures both ways, the old as the last frame
-    /// showed them, this window included. `None` for a story change, which sweeps the pictures under the page.
+    /// The old window of a screen's sweep. `None` for a story change, which sweeps the pictures under the page.
     pub window: Option<Vec<Layer>>,
 }
 
-/// An `<ef>` effect: the display, captured into `slot` on the frame at `start`, drawn by `layers` over everything else.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Effect {
     pub slot: CaptureSlot,
     pub start: Micros,
-    /// Bottom first; [`Content::Capture`] layers sample the capture.
     pub layers: Vec<Layer>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Scene {
-    /// A white texture, tinted to draw [`Content::Fill`].
     pub white: TextureId,
     /// Bottom first.
     pub layers: Vec<Layer>,
-    /// The message window's frame art, bottom first, drawn over `layers` and under the overlap.
     pub window: Vec<Layer>,
     pub overlap: Option<Overlap>,
     pub effect: Option<Effect>,
-    /// The stage's shape on the next frame drawn. Every layer is placed for the 16:9 one, whatever this is.
+    /// Layers are placed for 16:9 whatever this is.
     pub aspect: Aspect,
-    /// How many of the first `layers` are the stage's: the rest, the window and the screens, are the same on both.
     pub staged: usize,
 }
 
 impl Scene {
-    /// A scene with nothing in it, drawing fills with `white`.
     #[must_use]
     pub const fn new(white: TextureId) -> Self {
         Self {
@@ -619,8 +517,6 @@ impl Scene {
         }
     }
 
-    /// Schedules an overlap captured at `captured`, its progress running from `start` for `duration`: the current
-    /// layers become the old picture. The caller then sets the new layers.
     pub fn begin_overlap(
         &mut self,
         captured: Micros,
@@ -647,8 +543,6 @@ impl Scene {
         });
     }
 
-    /// Schedules a screen's sweep, as [`Self::begin_overlap`] but with the page and its message window under the
-    /// sweep both ways: the current layers and window become the old picture.
     pub fn begin_sweep(
         &mut self,
         captured: Micros,
@@ -664,7 +558,6 @@ impl Scene {
         }
     }
 
-    /// Schedules a `shade`: an even overlap whose capture blurs each 60 Hz step, between `slot` and `blur`.
     pub fn begin_shade(
         &mut self,
         captured: Micros,
@@ -679,13 +572,8 @@ impl Scene {
         }
     }
 
-    /// Each drawn movie's texture with its clock at `time`, the time since its start, and whether it plays once. A
-    /// movie that plays once stops its clock one period before its end: the last packet shows from there, or for a
-    /// skip the packet drawn a period earlier.
-    ///
-    /// Packet times are rounded to the ms and frame times down to the us, so a packet due on a frame may read up to half
-    /// a ms after it. The clock runs that much ahead: else such a packet waits for the next frame, on which the packet
-    /// after it is due too and covers it, as one in three of `mv_03`'s did.
+    /// A movie that plays once stops one period before its end. The clock runs half a millisecond ahead, since a
+    /// packet's rounded time can fall just after its frame.
     #[must_use]
     pub fn movie_clocks(&self, time: Micros) -> Vec<(TextureId, Micros, bool)> {
         let old = self.overlap.iter().flat_map(|overlap| &overlap.old);
@@ -718,8 +606,8 @@ impl Scene {
             .collect()
     }
 
-    /// Whether the frame at `time` fills a capture that later frames sample: a device that falls behind may step a frame
-    /// without drawing it, but not this one. A crossfade's slot is filled again on every frame, so it does not count.
+    /// Whether the frame at `time` fills a capture that later frames sample. Such a frame must be drawn even when the
+    /// device falls behind.
     #[must_use]
     pub fn captures(&self, time: Micros) -> bool {
         self.overlap.as_ref().is_some_and(|overlap| {
@@ -733,13 +621,11 @@ impl Scene {
             .is_some_and(|effect| effect.start == time)
     }
 
-    /// The draw list for frame time `time`.
     #[must_use]
     pub fn frame(&self, time: Micros) -> DrawList {
         self.marked_frame(time).0
     }
 
-    /// The draw list for frame time `time` and where its text goes, in the list's order.
     #[must_use]
     pub fn marked_frame(&self, time: Micros) -> (DrawList, Vec<Mark>) {
         match self.aspect {
@@ -748,8 +634,7 @@ impl Scene {
         }
     }
 
-    /// Draws at `aspect` from the frame at `time` on. The running capture is taken again there, a shade's blur from its
-    /// start, and an `<ef>`'s ends: each holds the display in the shape it had.
+    /// A running capture is taken again and an `<ef>` ends, since each holds the display in its old shape.
     pub fn switch(&mut self, aspect: Aspect, time: Micros) {
         if self.aspect == aspect {
             return;
@@ -761,13 +646,11 @@ impl Scene {
         }
     }
 
-    /// The scene with its stage fitted to the 4:3 one.
     fn on_standard(&self) -> Self {
         let mut scene = self.clone();
         fit_stage(&mut scene.layers, self.staged);
         if let Some(overlap) = &mut scene.overlap {
             fit_stage(&mut overlap.old, overlap.staged);
-            // A screen's sweep covers the display.
             if let Some(mask) = overlap.mask.as_mut().filter(|_| overlap.window.is_none()) {
                 mask.aspect = Aspect::Standard;
             }
@@ -778,7 +661,6 @@ impl Scene {
         scene
     }
 
-    /// [`Scene::marked_frame`] of layers fitted to their stage.
     fn placed_frame(&self, time: Micros) -> (DrawList, Vec<Mark>) {
         let (mut list, mut marks) = self.layers_frame(time);
         let Some(effect) = self.effect.as_ref().filter(|effect| time >= effect.start) else {
@@ -805,7 +687,6 @@ impl Scene {
         (list, marks)
     }
 
-    /// How many of the first `staged` layers the 4:3 stage shrinks: none in 16:9.
     const fn shrunk(&self, staged: usize) -> usize {
         match self.aspect {
             Aspect::Wide => 0,
@@ -813,8 +694,6 @@ impl Scene {
         }
     }
 
-    /// `layers`, the first `shrunk` of them the 4:3 stage's, drawn into `target` as pass `pass`, the window at their
-    /// [`Content::Window`], each text's place added to `marks`.
     fn shown(
         &self,
         (layers, shrunk): (&[Layer], usize),
@@ -871,7 +750,7 @@ impl Scene {
         }
     }
 
-    /// The bars drawn again over a shade, whose blur runs into them.
+    /// The blur runs into the bars, so they are drawn again.
     fn shade_edges(&self, overlap: &Overlap, time: Micros) -> Vec<Quad> {
         if overlap.blur.is_none() || self.aspect == Aspect::Wide {
             return Vec::new();
@@ -880,7 +759,6 @@ impl Scene {
         layer_quads(&bars, self.white, time, window_drawn)
     }
 
-    /// The passes that capture a change's old screen on its first frame, a shade's spread past its edges too.
     fn capture_old(
         &self,
         overlap: &Overlap,
@@ -893,9 +771,7 @@ impl Scene {
         let target = Target::Capture(overlap.blur.unwrap_or(overlap.slot));
         let window = overlap.window.as_deref().unwrap_or(&self.window);
         let mut capture = self.shown(old_layers, window, time, target, passes.len(), marks);
-        // A story change sweeps the pictures under the page, but a shade blurs the page too (both-switches run
-        // `shade2`, frame 2460: 175 glyph quads in the capture). A screen's sweep takes the page along with the
-        // story it shows, and a screen covers the page whole.
+        // A story change sweeps the pictures under the page, and a screen covers the page whole.
         if overlap.under_the_page() || screened(&overlap.old) {
             marks.retain(|mark| mark.pass != passes.len() || mark.text != Text::Page);
         }
@@ -916,7 +792,6 @@ impl Scene {
         );
     }
 
-    /// The draw list for frame time `time` without the effect, and where its text goes.
     fn layers_frame(&self, time: Micros) -> (DrawList, Vec<Mark>) {
         let mut marks = Vec::new();
         let layers = (&self.layers[..], self.shrunk(self.staged));
@@ -1002,17 +877,14 @@ impl Scene {
     }
 }
 
-/// A shade's blur step period: the PC steps once a frame, and at 60 Hz that is this.
 const SHADE_STEP: Micros = 1_000_000 / 60;
 
 impl Overlap {
-    /// Whether the page's text stays whole over the change, out of its capture.
     const fn under_the_page(&self) -> bool {
         self.window.is_none() && self.blur.is_none()
     }
 
-    /// When a shade's blur counts its steps from: the first falls on the fade's start, so none runs while the window
-    /// hides (both-switches run `shade2`: captured on frame 2460, blurred from 2462, the fade's first).
+    /// No step runs while the window hides, as on the PC.
     fn blur_from(&self) -> Micros {
         self.progress
             .start
@@ -1021,14 +893,12 @@ impl Overlap {
     }
 }
 
-/// The blur steps a shade takes since `from` by `time`, rounded to whole steps.
 const fn shade_steps(from: Micros, time: Micros) -> u64 {
     (time.saturating_sub(from) + SHADE_STEP / 2) / SHADE_STEP
 }
 
-/// Draws `from`'s picture area into `to` through `program`, with the texels a tap past each edge reads. The PC's capture
-/// starts at the picture's top left corner, so a tap past the top or the left repeats the edge. Its 4:3 capture is 960
-/// wide in a 1024 texture cleared to black, so a tap past the right reads black, as one past the bottom does in both.
+/// A tap past the top or the left repeats the edge, as on the PC. One past the bottom, or past the right in 4:3, reads
+/// black.
 fn shade_pass(from: CaptureSlot, to: CaptureSlot, program: Program, aspect: Aspect) -> Pass {
     let [width, height] = [WIDTH, HEIGHT].map(|extent| to_f32(extent.into()));
     let edge = |at: f32, extent: f32| [(at + 0.5) / extent; 2];
@@ -1060,8 +930,7 @@ fn shade_pass(from: CaptureSlot, to: CaptureSlot, program: Program, aspect: Aspe
     }
 }
 
-/// The passes that take a shade's capture from its steps one frame before `time` to its steps at `time`, and the slot
-/// holding the last. Step `n` reads `slots[(n - 1) % 2]` and writes the other. `from` is [`Overlap::blur_from`].
+/// Step `n` reads `slots[(n - 1) % 2]` and writes the other.
 fn shade_passes(
     from: Micros,
     time: Micros,
@@ -1078,7 +947,6 @@ fn shade_passes(
     (passes, slot(due))
 }
 
-/// A quad over the picture area, sampling `uv` of `source`.
 const fn picture_area(
     source: Source,
     uv: [f32; 4],
@@ -1097,7 +965,6 @@ const fn picture_area(
     }
 }
 
-/// Whether a screen lies over the page in `layers`: a layer past their [`Content::Window`] other than text.
 fn screened(layers: &[Layer]) -> bool {
     layers
         .iter()
@@ -1111,17 +978,11 @@ fn screened(layers: &[Layer]) -> bool {
         })
 }
 
-/// [`Tile::shown`] for a `size` tile at `at` in a `picture`-sized picture: the tile clipped to the picture.
 #[must_use]
 pub fn shown(at: [u32; 2], size: [u32; 2], picture: [u32; 2]) -> [u32; 2] {
     [0, 1].map(|axis| size[axis].min(picture[axis].saturating_sub(at[axis])))
 }
 
-/// The tiles of a DZI level as laid out on its `pitch`-pixel grid. `texture` gives a named tile's texture and its
-/// decoded width and height; an unnamed tile is transparent and has none.
-///
-/// # Errors
-/// The first tile name `texture` does not know.
 pub fn picture<'a>(
     level: &Level<'a>,
     pitch: u32,
@@ -1146,20 +1007,16 @@ pub fn picture<'a>(
     Ok(tiles)
 }
 
-/// The PC draws no window whose alpha is under one 8-bit step: its faded-out logo's last frame drawn is at 0.00427, the
-/// next (about 0.0036) is not, and no draw in drawlist-3/4/5's PC runs is under 1/255.
+/// The PC draws no window whose alpha is under one 8-bit step.
 fn window_drawn(opacity: f32) -> bool {
     opacity >= 1.0 / 255.0
 }
 
-/// `EFFECT_ef` draws any pass whose alpha is not exactly 0, at byte 0 when under one step or below 0: effect2's pass B
-/// from 773 ms on, and at 998 ms, where easeOutExpo's 1.001 scale takes it under 0 (ef-12 run 1 frame 3349); effect1's
-/// constant 0 pass A never.
+/// `EFFECT_ef` draws any pass whose alpha is not exactly 0, below 0 too.
 fn effect_drawn(opacity: f32) -> bool {
     opacity.abs() > 0.0
 }
 
-/// The quads of `layers` at `time` whose opacity `drawn` keeps.
 fn layer_quads(
     layers: &[Layer],
     white: TextureId,
@@ -1190,7 +1047,7 @@ fn layer_quads(
         let [left, top] = layer.offset;
         let [scale_x, scale_y] = layer.scale;
         let (sin, cos) = layer.turn.sin_cos();
-        // Each corner goes through the same arithmetic, so tiles that share an edge share its vertices bit for bit.
+        // Tiles that share an edge must share its vertices bit for bit.
         let point = |x: f32, y: f32| {
             [
                 (cos * scale_x).mul_add(x, (-sin * scale_y).mul_add(y, left)),
@@ -1263,14 +1120,12 @@ fn layer_quads(
     quads
 }
 
-/// Where the shown part of `tile` lies: left, top, right, bottom in picture pixels.
 fn tile_bounds(tile: &Tile) -> [f32; 4] {
     let [x, y] = [tile.x, tile.y].map(|value| to_f32(value.into()));
     let [width, height] = tile.shown.map(|value| to_f32(value.into()));
     [x, y, x + width, y + height]
 }
 
-/// The texture coordinates of `part` of `tile`'s bounds, in picture pixels.
 fn part_uv(tile: &Tile, [left, top, right, bottom]: [f32; 4]) -> [f32; 4] {
     let [x0, y0, ..] = tile_bounds(tile);
     let [width, height] = tile.shown.map(|value| to_f32(value.into()));
@@ -1280,7 +1135,6 @@ fn part_uv(tile: &Tile, [left, top, right, bottom]: [f32; 4]) -> [f32; 4] {
     [u(left), v(top), u(right), v(bottom)]
 }
 
-/// What `a` and `b` share, each left, top, right, bottom.
 fn overlap(a: [f32; 4], b: [f32; 4]) -> Option<[f32; 4]> {
     let shared = [
         a[0].max(b[0]),
@@ -1291,13 +1145,10 @@ fn overlap(a: [f32; 4], b: [f32; 4]) -> Option<[f32; 4]> {
     (shared[0] < shared[2] && shared[1] < shared[3]).then_some(shared)
 }
 
-/// What `bounds` keeps outside `hole`, each left, top, right, bottom: the parts above and below it, then those at its
-/// sides.
 fn around(bounds: [f32; 4], hole: [f32; 4]) -> impl Iterator<Item = [f32; 4]> {
     let [left, top, right, bottom] = bounds;
     let x0 = hole[0].clamp(left, right);
     let x1 = hole[2].clamp(left, right);
-    // A hole beside the bounds leaves them whole, as the part above it.
     let beside = x0 >= x1;
     let y0 = if beside {
         bottom
@@ -1319,8 +1170,6 @@ fn around(bounds: [f32; 4], hole: [f32; 4]) -> impl Iterator<Item = [f32; 4]> {
     .filter(|[left, top, right, bottom]| left < right && top < bottom)
 }
 
-/// A crossfade layer's quads at `time`, its slot drawn at `offset`: the slot over the old and new pictures' bounds, or
-/// with a [`Rule`] the old pictures as they stand and the slot over the new's bounds through the rule's weight.
 fn crossfade_quads(
     crossfade: &Crossfade,
     white: TextureId,
@@ -1347,7 +1196,7 @@ fn crossfade_quads(
         [f32::MAX, f32::MAX, f32::MIN, f32::MIN],
         |[x0, y0, x1, y1], [x, y]| [x0.min(x), y0.min(y), x1.max(x), y1.max(y)],
     );
-    // The PC's quad covers the pictures' bounds rounded out to its own pixels, within its picture area.
+    // The PC's quad rounds the pictures' bounds out to its own pixels.
     let pc_pixel = AREA_HEIGHT / PC_SIZE[1];
     let [width, height] = [WIDTH, HEIGHT].map(|extent| to_f32(extent.into()));
     let round_out = |low: f32, high: f32, origin: f32, size: f32| {
@@ -1380,8 +1229,6 @@ fn crossfade_quads(
     quads
 }
 
-/// Whether any of `quad` can show: a zoomed camera puts most of a picture's tiles off the display, and a zoom of 8
-/// must not draw 64 displays of them.
 fn on_display(quad: &Quad) -> bool {
     let [width, height] = [WIDTH, HEIGHT].map(|extent| to_f32(extent.into()));
     let xs = quad.corners.map(|[x, _]| x);
@@ -1391,7 +1238,6 @@ fn on_display(quad: &Quad) -> bool {
     !(below(xs, 0.0) || below(ys, 0.0) || above(xs, width) || above(ys, height))
 }
 
-/// The uv rectangle of `tile`'s shown texels.
 fn shown_uv(tile: &Tile) -> [f32; 4] {
     let border = tile.border;
     [
@@ -1403,7 +1249,6 @@ fn shown_uv(tile: &Tile) -> [f32; 4] {
     .map(|(texel, size)| to_f32(texel.into()) / to_f32(size.into()))
 }
 
-/// A picture tile's `quad`, sampled where the PC samples pictures and through the layer's `filter`.
 fn picture_quad(quad: Quad, tile: &Tile, filter: Option<Filter>) -> Quad {
     let program = filter.map_or(quad.program, |filter| Program::Filtered {
         filter,
@@ -1419,15 +1264,12 @@ fn picture_quad(quad: Quad, tile: &Tile, filter: Option<Filter>) -> Quad {
     }
 }
 
-/// Leans the pictures among `quads`, the 4:3 stage's, towards their full-size level.
 fn sharpen(quads: &mut [Quad]) {
     for texels in quads.iter_mut().filter_map(|quad| quad.pc_texels.as_mut()) {
         texels.bias_eighths = STANDARD_BIAS_EIGHTHS;
     }
 }
 
-/// The passes that fill the slots of the crossfades among `layers`, the first `shrunk` of them the 4:3 stage's, at
-/// `time`, each its old and new pictures summed, premultiplied and weighted, into a transparent target.
 fn crossfade_passes(
     (layers, shrunk): (&[Layer], usize),
     white: TextureId,
@@ -1474,8 +1316,6 @@ fn crossfade_passes(
                         1.0,
                     )],
                 };
-                // The PC copies what is drawn so far into the slot before the new pictures go in, so a translucent
-                // new texel shows what lies under the change (main-7 run `layer2`, frame 2559).
                 let mut quads: Vec<Quad> = layer_quads(under, white, time, window_drawn)
                     .into_iter()
                     .map(|mut quad| {
@@ -1501,7 +1341,7 @@ fn crossfade_passes(
                 };
                 return vec![inverted, new];
             }
-            // One byte splits the two weights, as the PC's quad over the display does: they always sum to 1.
+            // One byte splits the two weights, so they always sum to 1.
             let progress = pc_alpha(crossfade.progress.at(time));
             let mut quads = weighted(&crossfade.old, 1.0 - progress);
             quads.extend(weighted(&crossfade.new, progress));
@@ -1517,8 +1357,7 @@ fn crossfade_passes(
         .collect()
 }
 
-/// The PC hands alpha to Direct3D as a byte truncated from its float (0.01 x 255 = 2.55 draws as 2, ef-5's 1,308 picture
-/// draws), so the quad carries that byte's value; a float under 0 draws as byte 0 (ef-12 run 1 frame 3349).
+/// The PC hands Direct3D alpha as a truncated byte, 0 for a float under 0.
 pub(crate) fn pc_alpha(alpha: f32) -> f32 {
     (alpha * 255.0).floor().max(0.0) / 255.0
 }
@@ -1527,9 +1366,8 @@ const fn rect(left: f32, top: f32, right: f32, bottom: f32) -> [[f32; 2]; 4] {
     [[left, top], [left, bottom], [right, top], [right, bottom]]
 }
 
-/// [`Program::MaskWeight`]'s sweep byte at `progress`, as the PC's `0x512ec0` computes it: `2p - 1` in single precision,
-/// its magnitude times 255 in double precision cut toward zero (`cvttsd2si`), added while `2p - 1` is negative and
-/// subtracted after. Matched on 274 PC overlap draws (evidence/mask-fix-3).
+/// The sweep byte as the PC computes it: `2p - 1` in single precision, its magnitude times 255 in double precision,
+/// cut toward zero.
 #[allow(
     clippy::cast_possible_truncation,
     reason = "progress lies in 0..=1, so the byte lies in 0..=255; `as` cuts toward zero as cvttsd2si does"

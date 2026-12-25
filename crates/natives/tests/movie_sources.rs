@@ -26,7 +26,6 @@ fn lists_each_named_movie_once_and_skips_a_short_pstr_inside_a_wide_one() {
     code.extend([0x0F, 0x0C]);
     code.extend(u32::try_from(wide_far).expect("small data").to_le_bytes());
     code.extend(call);
-    // A second call of the same movie, with a 16-bit pstr.
     code.extend([0x0F, 0x0A, wide, 0]);
     code.extend(call);
     let exec = Exec {

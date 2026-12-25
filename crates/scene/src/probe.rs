@@ -1,5 +1,3 @@
-//! The probe frame both backends draw: a clear colour and one alpha-blended textured quad, plus a CPU reference.
-
 pub use gfx::{HEIGHT, Rgba, WIDTH};
 
 pub const CLEAR: Rgba = [51, 102, 153, 255];
@@ -7,14 +5,13 @@ pub const CLEAR: Rgba = [51, 102, 153, 255];
 pub const TEXTURE_SIZE: u32 = 64;
 /// Each texel covers a square this many pixels wide, so no pixel centre falls on a texel edge.
 pub const TEXEL_PIXELS: u32 = 4;
-/// The quad's top-left corner in pixels. Its edges lie on pixel edges, so no pixel centre lies on one.
+/// On pixel edges, so no pixel centre lies on the quad's outline.
 pub const QUAD_ORIGIN: [u32; 2] = [352, 144];
 pub const QUAD_SIZE: u32 = TEXTURE_SIZE * TEXEL_PIXELS;
 
-/// One vertex: x, y in normalised device coordinates (x right, y up), then u, v.
+/// x, y in normalised device coordinates (y up), then u, v.
 pub type Vertex = [f32; 4];
 
-/// The texel at column `u`, row `v`: two colour gradients under an 8-texel checker of two alphas.
 #[must_use]
 pub const fn texel(u: u32, v: u32) -> Rgba {
     let alpha = if (u / 8 + v / 8) % 2 == 0 { 224 } else { 96 };
@@ -26,7 +23,6 @@ pub const fn texel(u: u32, v: u32) -> Rgba {
     ]
 }
 
-/// The texture as RGBA bytes, row-major.
 #[must_use]
 pub fn texture() -> [u8; (TEXTURE_SIZE * TEXTURE_SIZE * 4) as usize] {
     let mut bytes = [0; (TEXTURE_SIZE * TEXTURE_SIZE * 4) as usize];
@@ -37,7 +33,7 @@ pub fn texture() -> [u8; (TEXTURE_SIZE * TEXTURE_SIZE * 4) as usize] {
     bytes
 }
 
-/// The quad as a four-vertex triangle strip: top-left, bottom-left, top-right, bottom-right.
+/// A triangle strip: top-left, bottom-left, top-right, bottom-right.
 #[must_use]
 pub fn quad() -> [Vertex; 4] {
     let [left, top] = QUAD_ORIGIN.map(to_f32);
@@ -45,7 +41,6 @@ pub fn quad() -> [Vertex; 4] {
     strip(left, top, left + size, top + size)
 }
 
-/// A strip covering the whole frame, for a backend that clears by drawing.
 #[must_use]
 pub fn full_frame() -> [Vertex; 4] {
     strip(0.0, 0.0, to_f32(WIDTH), to_f32(HEIGHT))
@@ -66,8 +61,6 @@ fn ndc(x: f32, y: f32) -> [f32; 2] {
     [x / half(WIDTH) - 1.0, 1.0 - y / half(HEIGHT)]
 }
 
-/// The reference colour of the pixel whose top-left corner is (x, y): the texel blended over the clear colour
-/// with source alpha, rounded to nearest. The frame's alpha stays 255.
 #[must_use]
 pub fn reference(x: u32, y: u32) -> Rgba {
     let [left, top] = QUAD_ORIGIN;
@@ -88,7 +81,7 @@ pub fn reference(x: u32, y: u32) -> Rgba {
     ]
 }
 
-/// Whether the pixel at (x, y) touches the quad's outline, where backends may legitimately disagree.
+/// Backends may disagree on these pixels.
 #[must_use]
 pub const fn on_quad_edge(x: u32, y: u32) -> bool {
     let [left, top] = QUAD_ORIGIN;
@@ -99,7 +92,6 @@ pub const fn on_quad_edge(x: u32, y: u32) -> bool {
         || (within_x && (beside(y, top) || beside(y, bottom)))
 }
 
-/// Whether the pixel at `value` is one of the two whose shared border is the line at `edge`.
 const fn beside(value: u32, edge: u32) -> bool {
     value + 1 >= edge && value <= edge
 }
