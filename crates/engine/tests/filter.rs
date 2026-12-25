@@ -299,6 +299,32 @@ fn a_picture_whose_texels_changed_is_baked_again_and_no_other() {
     assert_eq!(offered, [(BACK, INV), (SMILE, SLATE), (SMILE, SLATE)]);
 }
 
+/// [`Fixed`] on a platform that bakes what the engine hands out.
+struct Baking;
+
+impl Pictures for Baking {
+    fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
+        Fixed.picture(name)
+    }
+
+    fn mask(&mut self, name: &str) -> Result<Option<scene::Mask>, MaskError> {
+        Fixed.mask(name)
+    }
+
+    fn chara(
+        &mut self,
+        name: &str,
+        dress: &str,
+        expression: &str,
+    ) -> Result<Option<Layer>, String> {
+        Fixed.chara(name, dress, expression)
+    }
+
+    fn bakes_ahead(&self) -> bool {
+        true
+    }
+}
+
 /// A high skip meets a filtered scene with no lookahead: the scene shows once its tiles are baked, one a frame.
 #[test]
 fn a_high_skip_shows_a_filtered_scene_once_its_tiles_are_baked() {
@@ -319,7 +345,7 @@ fn a_high_skip_shows_a_filtered_scene_once_its_tiles_are_baked() {
     let (mut offered, mut unbaked, mut shown) = (Vec::new(), Vec::new(), 0);
     for frame in 0..60 {
         engine.skip.held = (10..40).contains(&frame);
-        let list = engine.step(&mut Quiet, &mut Fixed).unwrap();
+        let list = engine.step(&mut Quiet, &mut Baking).unwrap();
         for (texture, program) in drawn(&list) {
             if let Program::Filtered { filter, .. } = program {
                 shown += 1;

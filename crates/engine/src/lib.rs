@@ -6629,6 +6629,9 @@ impl<'a> Engine<'a> {
     /// Whether every copy `layers` draw through a filter is baked or handed out ([`Engine::bake_ahead`]), queueing
     /// those never asked for. A scene waits for them, so its first frame bakes nothing.
     pub fn copies_baked(&mut self, layers: &[Layer]) -> bool {
+        if !self.bakes.waits {
+            return true;
+        }
         let mut baked = true;
         for layer in layers {
             if let Content::Crossfade(crossfade) = &layer.content {
@@ -6647,7 +6650,7 @@ impl<'a> Engine<'a> {
 
     /// Whether `layers`, once drawn through `filter`, find every copy baked, on a platform that bakes them.
     fn baked_through(&mut self, mut layers: Vec<Layer>, filter: Option<gfx::Filter>) -> bool {
-        if !self.bakes.waits || filter.is_none() {
+        if filter.is_none() {
             return true;
         }
         for layer in &mut layers {
@@ -6658,9 +6661,6 @@ impl<'a> Engine<'a> {
 
     /// Whether the story's scene at `time` finds every copy baked, on a platform that bakes them.
     fn stage_baked(&mut self, time: Micros) -> bool {
-        if !self.bakes.waits {
-            return true;
-        }
         let layers = self.stage_layers(time);
         self.copies_baked(&layers)
     }
