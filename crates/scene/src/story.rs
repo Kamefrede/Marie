@@ -424,6 +424,38 @@ pub struct Placed {
     pub missing: bool,
 }
 
+const fn picture_rise(ppem: u32) -> i32 {
+    Style { ppem, pitch: 0 }.at(PICTURE_RISE)
+}
+
+impl Placed {
+    const fn baseline(&self) -> i32 {
+        match self.key.source {
+            Source::Picture => self.origin[1] + picture_rise(self.key.ppem),
+            Source::Upright | Source::Italic | Source::Symbols => self.origin[1],
+        }
+    }
+
+    fn is_space(&self) -> bool {
+        self.key.source != Source::Picture && [0x20, 0x3000].contains(&self.code)
+    }
+}
+
+/// Where the pen stands after the last letter of `placed` before record `to`, and its baseline: past that line's readings
+/// too, as one may hang over its base's end. None when only spaces show.
+pub fn pen_end<'a>(
+    placed: impl Iterator<Item = &'a Placed> + Clone,
+    to: usize,
+) -> Option<[i32; 2]> {
+    let shown = placed.filter(|one| one.record < to && !one.is_space());
+    let last = shown.clone().filter(|one| !one.reading).last()?;
+    let end = shown
+        .filter(|one| one.line == last.line)
+        .map(|one| one.pen[1])
+        .max()?;
+    Some([end, last.baseline()])
+}
+
 /// A glyph's font, index and advance at a size.
 #[derive(Clone, Copy)]
 struct Metrics {
@@ -994,7 +1026,7 @@ fn place(
     #[expect(clippy::cast_possible_truncation, reason = "a place on the display")]
     let pen = [x, x + metrics.advance].map(|x| x.round() as i32);
     let (whole, quarter) = (quarters.div_euclid(PLACES), quarters.rem_euclid(PLACES));
-    let rise = Style { ppem, pitch: 0 }.at(PICTURE_RISE);
+    let rise = picture_rise(ppem);
     Placed {
         code: letter.code,
         key: Key {

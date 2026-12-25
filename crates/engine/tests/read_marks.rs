@@ -810,8 +810,10 @@ fn the_jump_to_the_next_choice_covers_the_screen_from_its_start_to_its_end() {
     engine.input(Input::Confirm, &mut Ignore).unwrap();
     let mut shown = Vec::new();
     let mut faded = Vec::new();
+    let mut skips = Vec::new();
     for _ in 0..40 {
         steps(&mut engine, 1);
+        skips.push(engine.running().eq([engine::marks::Running::Skip]));
         let restarted = engine
             .audio
             .iter()
@@ -833,6 +835,8 @@ fn the_jump_to_the_next_choice_covers_the_screen_from_its_start_to_its_end() {
         "{shown:?}"
     );
     assert!(shown[end].1, "{shown:?}");
+    assert!(skips[start..end].iter().all(|&skips| skips), "{skips:?}");
+    assert!(!skips[end], "the choice waits");
 }
 
 /// A label may open on a wait with no message on its page, as `ka_10_10_z` does: the skip of read text passes it once a

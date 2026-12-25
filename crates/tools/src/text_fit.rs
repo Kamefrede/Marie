@@ -16,12 +16,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use engine::choice_screen::{ChoiceOption, ChoiceScreen};
+use engine::marks::Running;
 use format::exec::Exec;
 use format::splice::{Edition, Editions};
+use format::tf::Aspect;
 use glyph::raster::Bitmap;
 use scene::story::{
     Column, Cut, Fonts, Key, OPTION_STYLE, OptionText, Page, Placed, SHORT, Screen, Source, Style,
-    TALL,
+    TALL, pen_end,
 };
 use scene::text::{Align, Item, voiced_items};
 
@@ -79,8 +81,10 @@ enum Fault {
     LeavesSides,
     PastBottom,
     LinesOverlap,
-    /// Text or its shadow stands where the window's marks do.
+    /// Text or its shadow stands where auto's or the skip's word does.
     MeetsMark,
+    /// The page wait's cursor meets a letter or a word, or leaves the panel.
+    MeetsCursor,
     MissingGlyph,
     EmptyScreen,
     TextDiffers,
@@ -191,15 +195,90 @@ impl Ink {
     /// The pixels the letter inks.
     fn pixels(&self, fonts: &mut Fonts) -> Result<BTreeSet<[i32; 2]>, String> {
         let baked = fonts.bake(self.key).map_err(|error| error.to_string())?;
-        let bitmap = &baked.letter;
-        let (left, top) = (self.origin[0] + bitmap.left, self.origin[1] - bitmap.top);
-        let rows = bitmap.buffer.chunks_exact((bitmap.width as usize).max(1));
-        Ok((top..)
-            .zip(rows)
-            .flat_map(|(y, row)| (left..).zip(row).map(move |(x, &texel)| ([x, y], texel)))
-            .filter_map(|(pixel, texel)| (texel >= INKED).then_some(pixel))
-            .collect())
+        Ok(inked(self.origin, &baked.letter).collect())
     }
+}
+
+/// The pixels a letter's `bitmap` inks at `origin`.
+fn inked(origin: [i32; 2], bitmap: &Bitmap) -> impl Iterator<Item = [i32; 2]> {
+    let (left, top) = (origin[0] + bitmap.left, origin[1] - bitmap.top);
+    let rows = bitmap.buffer.chunks_exact((bitmap.width as usize).max(1));
+    (top..)
+        .zip(rows)
+        .flat_map(move |(y, row)| (left..).zip(row).map(move |(x, &texel)| ([x, y], texel)))
+        .filter_map(|(pixel, texel)| (texel >= INKED).then_some(pixel))
+}
+
+/// The corners' words in both aspects.
+fn word_areas() -> impl Iterator<Item = Rect> {
+    [Aspect::Wide, Aspect::Standard]
+        .into_iter()
+        .flat_map(|aspect| [Running::Auto, Running::Skip].map(|mode| mode.area(aspect)))
+}
+
+/// Where the page wait's cursor stands.
+#[derive(Clone, Copy, Default)]
+struct Cursors {
+    /// Beside the last letter, inside the box.
+    beside: usize,
+    /// Past the box's right side, in the panel's margin.
+    margin: usize,
+}
+
+/// Where the game waits for a press on a page of `items`: how many records show at each click pause and at its end.
+fn waits(items: &[Item]) -> Vec<usize> {
+    let mut records = 0;
+    let mut waits = Vec::new();
+    for item in items {
+        match item {
+            Item::Char(_) | Item::Picture(_) | Item::Reading(_) => records += 1,
+            Item::Pause => waits.push(records),
+            Item::Newline | Item::Italic(_) | Item::Ruby | Item::Code => {}
+        }
+    }
+    waits.push(records);
+    waits
+}
+
+/// Checks the page wait's cursor on the screen `placed` at each of its `waits` and at its end: it stands inside `panel`
+/// and meets no letter shown, nor the speaker's `name` or a corner's word.
+fn check_cursor(
+    fonts: &mut Fonts,
+    (placed, name): (&[Placed], &[Placed]),
+    waits: &[usize],
+    (panel, column): (Rect, Column),
+    cursors: &mut Cursors,
+) -> Result<bool, String> {
+    let letters = || placed.iter().filter(|one| !one.reading);
+    let first = letters().map(|one| one.record).min().unwrap_or(0);
+    let end = placed.iter().map(|one| one.record + 1).max().unwrap_or(0);
+    let inner = waits.iter().filter(|&&to| to > first && to < end);
+    let mut clear = true;
+    for &to in inner.chain([&end]) {
+        let Some(pen) = pen_end(placed.iter(), to) else {
+            continue;
+        };
+        let [x, y] = pen.map(float);
+        let [left, top, right, bottom] = engine::marks::wait_area();
+        let area = [x + left, y + top, x + right, y + bottom];
+        if area[2] > column.left + column.width {
+            cursors.margin += 1;
+        } else {
+            cursors.beside += 1;
+        }
+        clear &= area[0] >= panel[0]
+            && area[1] >= panel[1]
+            && area[2] <= panel[2]
+            && area[3] <= panel[3]
+            && !word_areas().any(|word| meet(word, area));
+        let shown = placed.iter().filter(|glyph| glyph.record < to);
+        for glyph in shown.chain(name) {
+            let baked = fonts.bake(glyph.key).map_err(|error| error.to_string())?;
+            clear &= !inked(glyph.origin, &baked.letter)
+                .any(|[x, y]| meet([x, y, x + 1, y + 1].map(float), area));
+        }
+    }
+    Ok(clear)
 }
 
 /// Checks one screen's glyphs against `room`.
@@ -220,7 +299,7 @@ fn check_screen(
         let shadow = rect(glyph.origin, &baked.shadow);
         if let Some(panel) = room.panel {
             for edges in ink.iter().chain(&shadow) {
-                if meet(*edges, engine::marks::area()) {
+                if word_areas().any(|area| meet(*edges, area)) {
                     faults.insert(Fault::MeetsMark);
                 }
                 let left_over = [
@@ -335,6 +414,7 @@ struct Count {
     /// Pages with a voice whose text goes on past a cut at a click pause, where `VoiceCut` ends it.
     voice_cut: usize,
     margins: Margins,
+    cursors: Cursors,
 }
 
 /// What the check found so far.
@@ -496,8 +576,28 @@ impl Check {
         let align = Align::from_flags(shown.flags);
         let count = self.counts.entry(frame.to_owned()).or_default();
         let margins = &mut count.margins;
-        let (screens, faults) =
+        let (screens, mut faults) =
             check_page(&mut self.fonts, items, column, room, style, align, margins)?;
+        let speaker = shown.speaker.as_deref().filter(|_| column == SHORT);
+        let speaker = Page::line(speaker.unwrap_or_default());
+        let plate = scene::story::NAME;
+        let name = self.fonts.place(
+            &speaker,
+            0..speaker.len(),
+            plate,
+            Style::new(None),
+            Align::CENTRED,
+        );
+        let (page, waits) = (Page::new(items), waits(items));
+        for screen in &screens {
+            let letters = screen.letters.clone();
+            let placed = self.fonts.place(&page, letters, column, style, align);
+            let texts = (&placed[..], &name[..]);
+            let room = (panel, column);
+            if !check_cursor(&mut self.fonts, texts, &waits, room, &mut count.cursors)? {
+                faults.insert(Fault::MeetsCursor);
+            }
+        }
         self.costs
             .split(&mut self.fonts, &Page::new(items), column, style);
         count.pages += 1;
@@ -608,6 +708,10 @@ impl Check {
                 count.margins.panel,
                 count.margins.sides
             );
+            println!(
+                "  the page wait's cursor: {} beside the last letter, {} in the panel's margin",
+                count.cursors.beside, count.cursors.margin
+            );
         }
         println!(
             "backlog: ink to the column (left, right) {:?}",
@@ -662,46 +766,6 @@ fn print_all_ages(exec: &Exec, frames: &BTreeMap<&[u32], BTreeSet<&str>>) {
         .filter(all_ages)
         .count();
     println!("all-ages messages {} of {total}", walked.len());
-}
-
-/// Checks that the window's marks stand clear of the close button and the name box in each of `frames`, and on the display in
-/// 4:3 too.
-fn check_marks(frames: BTreeSet<&str>, archives: &crate::archives::Archives) -> Result<(), String> {
-    frames
-        .into_iter()
-        .try_for_each(|name| check_frame_marks(name, archives))
-}
-
-fn check_frame_marks(name: &str, archives: &crate::archives::Archives) -> Result<(), String> {
-    let mut window = engine::message_window::MessageWindow::default();
-    let mut missing = Vec::new();
-    window.load(name, 0, &mut Screens(archives), &mut missing);
-    let shown = engine::Window {
-        frame: Some(name.to_owned()),
-        ..engine::Window::default()
-    };
-    let close = window
-        .close_rect(&shown)
-        .ok_or_else(|| format!("{name}: no close button: {missing:?}"))?;
-    let mark = engine::marks::area();
-    let plate = [
-        NAME.left,
-        float(NAME.top),
-        NAME.left + NAME.width,
-        float(NAME.top + NAME.height),
-    ];
-    if meet(mark, close)
-        || meet(mark, plate)
-        || mark[0] < 120.0
-        || mark[2] > 840.0
-        || mark[3] > 544.0
-    {
-        return Err(format!(
-            "{name}: the marks at {mark:?} meet the close button at {close:?}, the name or the edge"
-        ));
-    }
-    println!("{name}: marks at {mark:?}, close button at {close:?}");
-    Ok(())
 }
 
 pub fn run(data_dir: &Path, options: &[String]) -> Result<(), String> {
@@ -763,8 +827,6 @@ pub fn run(data_dir: &Path, options: &[String]) -> Result<(), String> {
             check.entry(id, &page, shown.flags)?;
         }
     }
-    let shown_in: BTreeSet<_> = frames.values().flatten().copied().collect();
-    check_marks(shown_in, &archives)?;
     print_all_ages(&exec, &frames);
     let unknown = frames.values().filter(|known| known.is_empty()).count();
     for (name, &id) in &names {
@@ -845,7 +907,10 @@ mod tests {
     use std::collections::BTreeSet;
     use std::sync::Arc;
 
-    use super::{Fault, Margins, NAME, Room, SHORT_PANEL, check_page};
+    use super::{
+        Aspect, Cursors, Fault, Margins, NAME, Room, Running, SHORT_PANEL, check_cursor,
+        check_page, waits,
+    };
     use scene::story::{Column, Fonts, Page, SHORT, Style};
     use scene::text::{Align, Item};
 
@@ -913,17 +978,18 @@ mod tests {
     }
 
     #[test]
-    fn a_page_under_the_windows_marks_fails() {
-        let [left, ..] = engine::marks::area();
-        let found = |shift: f32| {
+    fn a_page_under_a_corners_word_fails() {
+        let [left, top, ..] = Running::Skip.area(Aspect::Wide);
+        let found = |drop: i32| {
+            #[expect(clippy::cast_possible_truncation, reason = "a place on the display")]
             let column = Column {
-                left: left + shift,
-                top: 502,
+                left,
+                top: top as i32 + drop,
                 width: 200.0,
                 height: 100,
             };
             let room = Room {
-                panel: Some([0.0, 0.0, 960.0, 544.0]),
+                panel: Some([0.0, 0.0, 1200.0, 544.0]),
                 column,
             };
             let items = ['H', 'i'].map(|c| Item::Char(c.into()));
@@ -941,8 +1007,37 @@ mod tests {
             .expect("the page draws")
             .1
         };
-        assert_eq!(found(0.0), BTreeSet::from([Fault::MeetsMark]));
-        assert_eq!(found(60.0), BTreeSet::new());
+        assert_eq!(found(-10), BTreeSet::from([Fault::MeetsMark]));
+        assert_eq!(found(40), BTreeSet::new());
+    }
+
+    /// The cursor at a pause and at the end of a page that breaks its line, and against a panel too narrow for it.
+    #[test]
+    fn a_cursor_stands_beside_the_last_letter_or_in_the_margin() {
+        let mut fonts = fonts();
+        let mut items: Vec<Item> = "Hi there".chars().map(|c| Item::Char(c.into())).collect();
+        items.insert(2, Item::Pause);
+        let waits = waits(&items);
+        assert_eq!(waits, [2, 8]);
+        let page = Page::new(&items);
+        let line = fonts.place(&page, 0..page.len(), SHORT, Style::new(None), Align::TOP);
+        let [end, _] = super::pen_end(line.iter(), page.len()).unwrap();
+        let full = super::float(end + 1) - SHORT.left;
+        let mut stands = |width: f32, panel: [f32; 4]| {
+            let column = Column { width, ..SHORT };
+            let style = Style::new(None);
+            let placed = fonts.place(&page, 0..page.len(), column, style, Align::TOP);
+            let mut cursors = Cursors::default();
+            let room = (panel, column);
+            let texts = (&placed[..], &[][..]);
+            let clear = check_cursor(&mut fonts, texts, &waits, room, &mut cursors).unwrap();
+            (clear, cursors.beside, cursors.margin)
+        };
+        assert_eq!(stands(SHORT.width, SHORT_PANEL), (true, 2, 0));
+        assert_eq!(stands(full, SHORT_PANEL), (true, 1, 1));
+        let [left, top, _, bottom] = SHORT_PANEL;
+        let narrow = [left, top, SHORT.left + full + 2.0, bottom];
+        assert_eq!(stands(full, narrow), (false, 1, 1));
     }
 
     #[test]

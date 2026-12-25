@@ -171,6 +171,41 @@ fn a_glyph_is_drawn_one_texel_to_a_pixel_on_whole_pixels() {
     }
 }
 
+/// The cursor goes over the page after its last letter shown, at the window's opacity, and moves none of the page's quads.
+#[test]
+fn a_cursor_stands_after_the_last_letter_shown() {
+    let exec = exec(&["one two"]);
+    let mut text = story();
+    text.0.show(&exec, &shown(Some(NAME)), 0..7).unwrap();
+    let paused = Reveal { to: 3, ..WHOLE };
+    let whole = draw(&mut text, Text::Page, WHOLE);
+    let first = draw(&mut text, Text::Page, paused);
+    let part = Quad {
+        corners: [[3.0, -9.0], [3.0, 0.0], [20.0, -9.0], [20.0, 0.0]],
+        colour: [1.0, 1.0, 1.0, 0.5],
+        ..whole[0].clone()
+    };
+
+    text.0.cursor = Some([part.clone(), part]);
+
+    for (reveal, page, last) in [(WHOLE, whole, "onetwo".len()), (paused, first, "one".len())] {
+        let quads = draw(&mut text, Text::Page, reveal);
+        let (letters, cursor) = quads.split_at(quads.len() - 2);
+        assert_eq!(letters, page);
+        // The page's letters come after every shadow, the name's after them.
+        let end = page[page.len() / 2 + last - 1].corners[3][0];
+        let gap = cursor[0].corners[0][0] - end;
+        assert!(
+            (1.0..6.0).contains(&gap),
+            "{gap} px after the last letter's ink"
+        );
+        assert_eq!(bits(cursor[0].colour), bits([1.0, 1.0, 1.0, 0.5]));
+    }
+    let mut hidden = Vec::new();
+    text.0.extend(&mut hidden, WHOLE, 0.0);
+    assert!(hidden.is_empty(), "gone with the window");
+}
+
 #[test]
 fn open_face_off_leaves_the_letters_alone() {
     let exec = exec(&["one two"]);

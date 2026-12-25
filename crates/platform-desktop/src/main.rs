@@ -1887,6 +1887,7 @@ impl TextLog {
         self.story.colour = engine.text_colour();
         self.story.open_face = engine.open_face();
         self.story.hurries = engine.skip.on;
+        self.story.cursor = engine.cursor();
         self.story.show(
             exec,
             &engine.shown(),

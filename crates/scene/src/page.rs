@@ -18,7 +18,7 @@ use glyph::story::PLACES;
 use crate::hash::{Map, Set};
 use crate::story::{
     BACKLOG, BACKLOG_NAME, BACKLOG_NAME_STYLE, BASELINE_Y, Column, Fonts, Key, NAME, OPTION_STYLE,
-    OptionText, PITCH, Page, Placed, Style, Work,
+    OptionText, PITCH, Page, Placed, Style, Work, pen_end,
 };
 use crate::text::{
     Align, BacklogItem, BacklogText, DISPLAY_SCALE, Item, Labels, Picture, Reveal, in_marks_order,
@@ -417,6 +417,8 @@ pub struct Story {
     /// Whether a skip turns the pages: a frame then bakes [`LATE_BAKES_IN_A_HURRY`] of the glyphs it lacks. The others
     /// show at another place across their pixel, or not at all, until a later frame bakes them.
     pub hurries: bool,
+    /// What stands after the last letter shown, its corners from the end of that letter's pen and its baseline.
+    pub cursor: Option<[Quad; 2]>,
     pub bakes: Bakes,
 }
 
@@ -462,6 +464,7 @@ impl Story {
             colour: [1.0; 3],
             open_face: true,
             hurries: false,
+            cursor: None,
             bakes: Bakes::default(),
         })
     }
@@ -886,6 +889,18 @@ impl Story {
             })
             .collect();
         push(display, &glyphs, self.colour, self.open_face);
+        let pen = pen_end(self.page.iter().map(|glyph| &glyph.placed), reveal.to);
+        if let (Some(cursor), Some(pen)) = (self.cursor, pen.filter(|_| window_alpha > 0.0)) {
+            let [x, y] = pen.map(pixels);
+            display.extend(cursor.map(|quad| {
+                let [red, green, blue, alpha] = quad.colour;
+                Quad {
+                    corners: quad.corners.map(|[left, top]| [left + x, top + y]),
+                    colour: [red, green, blue, alpha * window_alpha],
+                    ..quad
+                }
+            }));
+        }
     }
 
     /// The glyphs of the backlog's `entries`, stacked from the first one's top at display y `shift`, white at opacity

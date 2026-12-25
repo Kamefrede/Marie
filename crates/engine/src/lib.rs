@@ -1395,6 +1395,8 @@ pub struct Engine<'a> {
     menu_ahead: Option<menu::Ahead>,
     /// The art of the window's marks; `None` where the platform wants none, as a run compared with the PC.
     marks_art: Option<marks::Art>,
+    /// A press that saves the display's frame as a thumbnail, held for the one frame the marks take to leave it.
+    unmarking: Option<Input>,
     /// The Extra screen, over the title.
     pub extra: Option<extra_screen::ExtraScreen>,
     /// The Story screen over the title.
@@ -2316,6 +2318,7 @@ impl<'a> Engine<'a> {
             prepared: None,
             menu_ahead: None,
             marks_art: None,
+            unmarking: None,
             extra: None,
             story_screen: None,
             route_screen: None,
@@ -3142,6 +3145,11 @@ impl<'a> Engine<'a> {
         let opens_menu = input == Input::Menu
             || (input == Input::Cancel && self.pad == Pad::Pc)
             || (input == Input::Left && self.pad == Pad::Vita);
+        let asks_for_frame = opens_menu || matches!(input, Input::Shortcut(_));
+        if asks_for_frame && self.at_page_wait() && self.marked() {
+            self.unmarking = Some(input);
+            return true;
+        }
         if opens_menu {
             // PC main-14 `cescape`: Escape at an open choice played `check` and opened the menu, as at a page wait.
             let at_choice = self.choice().is_some() && input != Input::Left;
@@ -3929,6 +3937,7 @@ impl<'a> Engine<'a> {
             "a drawn texture the platform may free"
         );
         self.next_frame();
+        self.press_unmarked(sink);
         Ok(list)
     }
 
@@ -4246,11 +4255,11 @@ impl<'a> Engine<'a> {
             window.clone_from(&frozen.window);
         }
         self.take_marks(pictures);
-        self.mark_window(&mut window, time, self.text_alpha_at(prev, prevprev));
+        self.mark_window(&mut window, time);
         self.scene.window = window;
     }
 
-    /// Has the platform make the art of the window's marks ([`marks`]), which the window shows from then on.
+    /// Has the platform make the art of the reader's marks ([`marks`]), which show from then on.
     pub fn show_marks(&mut self, pictures: &mut impl Pictures) {
         self.marks_art = Some(marks::Art::ask(pictures));
     }
@@ -4261,35 +4270,77 @@ impl<'a> Engine<'a> {
         }
     }
 
-    /// The mark the message window shows at `time`, once it shows: none at a choice or over a film.
-    #[must_use]
-    pub fn mark(&self, time: Micros) -> Option<marks::Mark> {
-        if self.choice().is_some() || self.rest == Some(Wait::Movie) {
-            return None;
+    /// Acts on the press [`Engine::unmarking`] holds, now that the display has a frame without marks.
+    fn press_unmarked(&mut self, sink: &mut impl Sink) {
+        if let Some(input) = self.unmarking {
+            self.command_input(input, sink);
+            self.unmarking = None;
         }
-        if self.skip.on {
-            return Some(marks::Mark::Skip);
-        }
-        if self.auto.on {
-            return Some(marks::Mark::Auto);
-        }
-        let since = self.reveal_end();
-        (self.waits_for_press() && time >= since).then_some(marks::Mark::Wait { since })
     }
 
-    /// Puts the mark `window`, the frame art drawn at `time`, shows over it, at the text's `alpha`. The art a high skip
-    /// keeps may hold the mark of the frame it was kept on.
-    fn mark_window(&self, window: &mut Vec<Layer>, time: Micros, alpha: f32) {
-        let Some(texture) = self.marks_art.as_ref().and_then(marks::Art::texture) else {
+    fn marks_texture(&self) -> Option<TextureId> {
+        self.marks_art.as_ref().and_then(marks::Art::texture)
+    }
+
+    /// Whether the marks leave the display clear: under a screen, at a choice, over a film, in the player's hide, and on
+    /// a frame a save's thumbnail is made from. The black of a jump to a choice holds past the choice's start.
+    fn marks_rest(&self) -> bool {
+        self.in_a_screen()
+            || (self.choice().is_some() && !self.jump_covers())
+            || self.rest == Some(Wait::Movie)
+            || self.reader_hidden
+            || self.unmarking.is_some()
+            || matches!(
+                self.quick,
+                Some(
+                    Quick::Save(_)
+                        | Quick::Auto {
+                            picked: Some(_),
+                            ..
+                        }
+                )
+            )
+    }
+
+    /// Whether the display holds a mark.
+    fn marked(&self) -> bool {
+        self.marks_texture().is_some()
+            && (self.running().next().is_some() || self.cursor().is_some())
+    }
+
+    /// The modes whose word shows, with the window or without it.
+    pub fn running(&self) -> impl Iterator<Item = marks::Running> {
+        let shows = !self.marks_rest();
+        let auto = (shows && self.auto.on).then_some(marks::Running::Auto);
+        let skip = (shows && (self.skip.on || self.jump_covers())).then_some(marks::Running::Skip);
+        auto.into_iter().chain(skip)
+    }
+
+    /// The page wait's cursor on the frame [`Engine::step`] last drew, for [`scene::page::Story::cursor`]: none before the
+    /// segment shows whole, and none while auto or the skip turns the pages.
+    #[must_use]
+    pub fn cursor(&self) -> Option<[gfx::Quad; 2]> {
+        let time = frame_time(self.frame.saturating_sub(1));
+        let since = self.reveal_end();
+        let waits = self.waits_for_press() && time >= since && !self.auto.on && !self.skip.on;
+        if !waits || self.marks_rest() {
+            return None;
+        }
+        Some(marks::wait(self.marks_texture()?, time - since))
+    }
+
+    /// Puts the words of the modes that run over `window`, the frame art drawn at `time`. The art a high skip keeps may
+    /// hold those of the frame it was kept on.
+    fn mark_window(&self, window: &mut Vec<Layer>, time: Micros) {
+        let Some(texture) = self.marks_texture() else {
             return;
         };
         window.retain(|layer| layer.tiles().iter().all(|tile| tile.texture != texture));
-        if window.is_empty() || alpha <= 0.0 {
-            return;
-        }
-        let mark = self.mark(time).into_iter();
-        let opacity = self.message_window.opacity();
-        window.extend(mark.flat_map(|mark| marks::layers(texture, mark, time, alpha, opacity)));
+        let aspect = self.scene.aspect;
+        window.extend(
+            self.running()
+                .flat_map(|mode| mode.layers(texture, aspect, time)),
+        );
     }
 
     /// Ends a dialog's mask sweep that has run by `time`; returns when it ended. A return to the title then hides the
@@ -4442,6 +4493,7 @@ impl<'a> Engine<'a> {
         // reader-4 `hide4`: hidden for 7.2 s with auto on, the PC turned no page.
         if !self.auto.on
             || self.reader_hidden
+            || self.unmarking.is_some()
             || self.menu.is_some()
             || self.yes_no.is_some()
             || self.config.is_some()
@@ -6849,8 +6901,7 @@ impl<'a> Engine<'a> {
             .chain(logo)
             .flat_map(Layer::tiles)
             .map(|tile| tile.texture);
-        let marks = self.marks_art.as_ref().and_then(marks::Art::texture);
-        tiles.chain(mask).chain(old).chain(marks)
+        tiles.chain(mask).chain(old).chain(self.marks_texture())
     }
 
     /// Runs a copy of the script [`LOOKAHEAD_MESSAGES`] message waits ahead with choices answered from `picks`, the open
@@ -7150,7 +7201,7 @@ impl<'a> Engine<'a> {
             scene.window.clone_from(&frozen.window);
             scene.effect = None;
         }
-        self.mark_window(&mut scene.window, time, self.text_alpha_at(prev, prevprev));
+        self.mark_window(&mut scene.window, time);
         scene
     }
 

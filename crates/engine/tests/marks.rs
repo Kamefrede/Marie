@@ -1,10 +1,12 @@
-//! The message window's marks, which the PC has none of: when each comes and goes, that they belong to the window, and
-//! that a run without them draws what it drew before.
+//! The reader's marks, which the PC has none of: when each comes and goes, where the words stand, and that a run without
+//! them draws what it drew before.
 
 use std::sync::Arc;
 
-use engine::{Engine, Input, MaskError, Mode, Pictures, Upload, marks};
+use engine::marks::{self, Running};
+use engine::{Engine, Input, MaskError, Mode, Pictures, Upload};
 use format::exec::Exec;
+use format::tf::Aspect;
 use gfx::{Blend, DrawList, TextureId};
 use scene::{Content, Layer, Tile, Tween};
 use test_script::Script;
@@ -107,32 +109,40 @@ fn input(engine: &mut Engine<'_>, input: Input) {
     engine.input(input, &mut Ignore).unwrap();
 }
 
-/// The mark the last frame drew over the window, with its glyph's opacity.
-fn drawn(engine: &Engine<'_>) -> Option<(&'static str, f32)> {
-    let marks: Vec<(usize, f32)> = engine
-        .scene
-        .window
-        .iter()
-        .filter_map(|layer| match &layer.content {
-            Content::Part { tiles, part } if tiles[0].texture == MARKS => {
-                let cell = [0.0, 42.0, 84.0, 126.0]
-                    .iter()
-                    .position(|left| (left - part[0]).abs() < 0.5)
-                    .expect("a cell of the art");
-                Some((cell, layer.opacity.to))
-            }
-            _ => None,
-        })
-        .collect();
-    match marks[..] {
-        [] => None,
-        [(0, _), (cell, opacity)] => Some((["", WAIT, AUTO, SKIP][cell], opacity)),
-        _ => panic!("one tab with one glyph on it: {marks:?}"),
-    }
+/// The marks' layers of the last frame: each its place, left, top, right, bottom, and its opacity.
+fn words(engine: &Engine<'_>) -> Vec<([f32; 4], f32)> {
+    let ours = engine.scene.window.iter().filter_map(|layer| {
+        let Content::Part { tiles, part } = &layer.content else {
+            return None;
+        };
+        assert_eq!(tiles[0].texture, MARKS);
+        assert_eq!(layer.scale, [1.0, 1.0], "texel for pixel");
+        let [x, y] = layer.offset;
+        let place = [part[0] + x, part[1] + y, part[2] + x, part[3] + y];
+        Some((place, layer.opacity.to))
+    });
+    ours.collect()
 }
 
-fn mark(engine: &Engine<'_>) -> Option<&'static str> {
-    drawn(engine).map(|(mark, _)| mark)
+/// The marks the last frame shows.
+fn marks(engine: &Engine<'_>) -> Vec<&'static str> {
+    let aspect = engine.scene.aspect;
+    let places = words(engine);
+    let mut shown = Vec::new();
+    for (name, mode) in [(AUTO, Running::Auto), (SKIP, Running::Skip)] {
+        let area = mode.area(aspect);
+        let parts = places.iter().filter(|(place, _)| {
+            place[0] >= area[0] && place[1] >= area[1] && place[2] <= area[2] && place[3] <= area[3]
+        });
+        match parts.count() {
+            0 => {}
+            2 => shown.push(name),
+            count => panic!("{count} parts of {name}"),
+        }
+    }
+    assert_eq!(places.len(), 2 * shown.len(), "a word out of its corner");
+    shown.extend(engine.cursor().map(|_| WAIT));
+    shown
 }
 
 fn pages(count: u32) -> Exec {
@@ -147,8 +157,8 @@ fn pages(count: u32) -> Exec {
 fn to_wait(engine: &mut Engine<'_>) {
     for _ in 0..600 {
         steps(engine, 1);
-        if mark(engine).is_some() {
-            assert_eq!(mark(engine), Some(WAIT));
+        if !marks(engine).is_empty() {
+            assert_eq!(marks(engine), [WAIT]);
             assert!(engine.page_shows_whole(), "the page still types");
             return;
         }
@@ -162,31 +172,95 @@ fn the_page_wait_shows_from_the_whole_page_to_the_press() {
     let mut engine = play(&exec);
     to_wait(&mut engine);
     steps(&mut engine, 200);
-    assert_eq!(mark(&engine), Some(WAIT));
+    assert_eq!(marks(&engine), [WAIT]);
     input(&mut engine, Input::Confirm);
     steps(&mut engine, 1);
-    assert_eq!(mark(&engine), None, "gone with the press");
+    assert_eq!(marks(&engine), [""; 0], "gone with the press");
     to_wait(&mut engine);
     assert_eq!(engine.page, [1]);
 }
 
+/// Each part's highest and lowest place and opacity over `frames`, and the most either changes from frame to frame.
+struct Swing {
+    range: [f32; 2],
+    fastest: f32,
+}
+
+fn swing(seen: &[f32]) -> Swing {
+    Swing {
+        range: [
+            seen.iter().copied().fold(f32::MAX, f32::min),
+            seen.iter().copied().fold(f32::MIN, f32::max),
+        ],
+        fastest: seen
+            .windows(2)
+            .map(|pair| (pair[1] - pair[0]).abs())
+            .fold(0.0, f32::max),
+    }
+}
+
 #[test]
-fn the_page_wait_breathes_slowly_and_never_goes_out() {
+fn the_page_waits_triangle_dips_onto_a_bar_that_stands_still() {
     let exec = pages(1);
     let mut engine = play(&exec);
     to_wait(&mut engine);
     steps(&mut engine, 10);
-    let mut seen = Vec::new();
-    for _ in 0..144 {
+    let (mut bars, mut tops, mut opacities) = (Vec::new(), Vec::new(), Vec::new());
+    for _ in 0..66 {
         steps(&mut engine, 1);
-        seen.push(drawn(&engine).unwrap().1);
+        let [bar, triangle] = engine.cursor().unwrap();
+        bars.push(bar);
+        tops.push(triangle.corners[0][1]);
+        opacities.push(triangle.colour[3]);
+        let area = marks::wait_area();
+        for [x, y] in [bar, triangle].iter().flat_map(|quad| quad.corners) {
+            assert!((area[0]..=area[2]).contains(&x) && (area[1]..=area[3]).contains(&y));
+        }
     }
-    let lowest = seen.iter().copied().fold(1.0, f32::min);
-    let highest = seen.iter().copied().fold(0.0, f32::max);
-    assert!((0.39..0.45).contains(&lowest), "{lowest}");
-    assert!(highest > 0.95, "{highest}");
-    let fastest = seen.windows(2).map(|pair| (pair[1] - pair[0]).abs());
-    assert!(fastest.fold(0.0, f32::max) < 0.04, "no blink");
+    assert!(bars.iter().all(|bar| *bar == bars[0]));
+    let height = swing(&tops);
+    assert!((2.9..=3.0).contains(&(height.range[1] - height.range[0])));
+    assert!(height.fastest < 0.35, "calm: {}", height.fastest);
+    let opacity = swing(&opacities);
+    assert!(opacity.range[0] > 0.7 && opacity.fastest < 0.05);
+}
+
+#[test]
+fn a_running_modes_arrow_breathes_beside_a_still_word() {
+    let exec = pages(1);
+    let mut engine = play(&exec);
+    to_wait(&mut engine);
+    engine.auto.on = true;
+    engine.sounding.voice = true;
+    let mut seen = Vec::new();
+    for _ in 0..96 {
+        steps(&mut engine, 1);
+        let [(_, arrow), (_, word)] = words(&engine)[..] else {
+            panic!("an arrow and a word");
+        };
+        assert!((word - 1.0).abs() < f32::EPSILON);
+        seen.push(arrow);
+    }
+    let breath = swing(&seen);
+    assert!((0.34..0.37).contains(&breath.range[0]) && breath.range[1] > 0.99);
+    assert!(breath.fastest < 0.05, "no blink: {}", breath.fastest);
+}
+
+#[test]
+fn the_words_stand_in_the_pictures_own_corners() {
+    let exec = pages(1);
+    let mut engine = play(&exec);
+    to_wait(&mut engine);
+    engine.auto.on = true;
+    engine.sounding.voice = true;
+    steps(&mut engine, 1);
+    assert_eq!(marks(&engine), [AUTO]);
+    for (aspect, left, right) in [(Aspect::Wide, 0.0, 960.0), (Aspect::Standard, 120.0, 840.0)] {
+        let [auto, skip] = [Running::Auto, Running::Skip].map(|mode| mode.area(aspect));
+        assert!((auto[0] - left - 11.0).abs() < 0.01, "{auto:?}");
+        assert!((right - skip[2] - 11.0).abs() < 0.01, "{skip:?}");
+        assert_eq!([auto[1], auto[3]], [skip[1], skip[3]]);
+    }
 }
 
 #[test]
@@ -199,7 +273,7 @@ fn each_screen_of_a_split_page_waits_with_the_mark() {
     let first = engine.screen().expect("the page is split");
     input(&mut engine, Input::Confirm);
     steps(&mut engine, 1);
-    assert_eq!(mark(&engine), None);
+    assert_eq!(marks(&engine), [""; 0]);
     to_wait(&mut engine);
     assert_eq!(engine.screen().unwrap().start, first.end);
 }
@@ -213,15 +287,15 @@ fn auto_shows_from_its_press_to_the_next_over_a_voice_too() {
     engine.sounding.voice = true;
     for _ in 0..300 {
         steps(&mut engine, 1);
-        assert_eq!(mark(&engine), Some(AUTO));
+        assert_eq!(marks(&engine), [AUTO]);
     }
     engine.sounding.voice = false;
     steps(&mut engine, 300);
     assert!(engine.page[0] > 1, "auto turns pages");
-    assert_eq!(mark(&engine), Some(AUTO));
+    assert_eq!(marks(&engine), [AUTO]);
     input(&mut engine, Input::Auto);
     steps(&mut engine, 1);
-    assert_ne!(mark(&engine), Some(AUTO));
+    assert_ne!(marks(&engine), [AUTO]);
     to_wait(&mut engine);
 }
 
@@ -238,14 +312,14 @@ fn a_skip_shows_while_it_runs_normal_high_and_held() {
         let first = engine.page.clone();
         for frame in 0..5 {
             steps(&mut engine, 1);
-            assert_eq!(mark(&engine), Some(SKIP), "{high} {held} frame {frame}");
+            assert_eq!(marks(&engine), [SKIP], "{high} {held} frame {frame}");
         }
         steps(&mut engine, 25);
         assert_ne!(engine.page, first, "{high} {held}: the skip turns pages");
         engine.skip.on = false;
         engine.skip.held = false;
         steps(&mut engine, 1);
-        assert_ne!(mark(&engine), Some(SKIP), "{high} {held}");
+        assert_ne!(marks(&engine), [SKIP], "{high} {held}");
         to_wait(&mut engine);
     }
 }
@@ -264,29 +338,77 @@ fn a_skip_shows_over_the_scene_a_high_skip_keeps() {
     engine.skip.on = true;
     for _ in 0..5 {
         engine.step(&mut Ignore, &mut slow).unwrap();
-        assert_eq!(mark(&engine), Some(SKIP));
+        assert_eq!(marks(&engine), [SKIP]);
     }
 }
 
 #[test]
-fn a_hidden_window_takes_its_mark_along_as_it_fades() {
+fn the_players_hide_clears_the_marks_at_once() {
     let exec = pages(2);
     let mut engine = play(&exec);
     to_wait(&mut engine);
-    input(&mut engine, Input::Auto);
-    steps(&mut engine, 60);
     input(&mut engine, Input::Hide);
-    let mut last = 1.0;
-    for _ in 0..12 {
-        steps(&mut engine, 1);
-        let opacity = drawn(&engine).map_or(0.0, |(_, opacity)| opacity);
-        assert!(opacity <= last, "fades out");
-        last = opacity;
-    }
-    assert_eq!(drawn(&engine), None);
+    steps(&mut engine, 1);
+    assert_eq!(marks(&engine), [""; 0]);
     input(&mut engine, Input::Hide);
     steps(&mut engine, 12);
-    assert_eq!(mark(&engine), Some(AUTO));
+    assert_eq!(marks(&engine), [WAIT]);
+    input(&mut engine, Input::Auto);
+    steps(&mut engine, 1);
+    assert_eq!(marks(&engine), [AUTO]);
+    input(&mut engine, Input::Hide);
+    steps(&mut engine, 1);
+    assert_eq!(marks(&engine), [""; 0]);
+}
+
+#[test]
+fn a_word_stands_while_the_script_hides_the_window() {
+    let mut script = Script::new();
+    script.text("Hi").page(0);
+    script.tag("<msgframe visibility='hidden'>");
+    script.tag("<cg src='slow' time='2000'>");
+    let exec = script.text("Ho").page(1).build();
+    let mut engine = play(&exec);
+    to_wait(&mut engine);
+    input(&mut engine, Input::Auto);
+    let mut hidden = 0;
+    for _ in 0..200 {
+        steps(&mut engine, 1);
+        assert_eq!(marks(&engine), [AUTO]);
+        hidden += u32::from(engine.text_alpha() <= 0.0);
+    }
+    assert!(hidden > 10, "the script never hid the window");
+}
+
+/// The menu's press takes the display's frame for a thumbnail: the frame it takes has no mark, and the menu opens on it.
+#[test]
+fn a_thumbnail_is_taken_from_a_frame_without_marks() {
+    let exec = pages(3);
+    for auto in [false, true] {
+        for press in [
+            Input::Menu,
+            Input::Shortcut(engine::menu::Command::Save),
+            Input::Shortcut(engine::menu::Command::QSave),
+        ] {
+            let mut engine = play(&exec);
+            to_wait(&mut engine);
+            engine.auto.on = auto;
+            engine.sounding.voice = true;
+            steps(&mut engine, 1);
+            assert_eq!(marks(&engine), [if auto { AUTO } else { WAIT }]);
+            engine.sounding.voice = false;
+            let page = engine.page.clone();
+            input(&mut engine, press);
+            assert!(
+                !engine.wants_thumbnail,
+                "{press:?}: the display holds a mark"
+            );
+            steps(&mut engine, 1);
+            assert!(engine.wants_thumbnail, "{press:?}: asked once it is clear");
+            assert_eq!(marks(&engine), [""; 0]);
+            assert_eq!(engine.page, page);
+        }
+    }
 }
 
 #[test]
@@ -299,23 +421,19 @@ fn a_choice_and_a_film_show_none() {
     input(&mut engine, Input::Auto);
     steps(&mut engine, 300);
     assert!(engine.choice().is_some() && engine.auto.on);
-    assert_eq!(mark(&engine), None);
+    assert_eq!(marks(&engine), [""; 0]);
 
     let mut script = Script::new();
     script.text("Hi").page(0);
     let exec = script.film("film").text("Ho").page(1).build();
     let mut engine = play(&exec);
     to_wait(&mut engine);
-    assert!(engine.mark(engine::frame_time(engine.frame)).is_some());
     input(&mut engine, Input::Confirm);
     engine.auto.on = true;
     let mut filmed = false;
     for _ in 0..60 {
         steps(&mut engine, 1);
-        if engine.runs_by_itself() && engine.mark(engine::frame_time(engine.frame)).is_none() {
-            filmed = true;
-            assert_eq!(mark(&engine), None);
-        }
+        filmed |= marks(&engine).is_empty();
     }
     assert!(filmed, "the film never played");
 }
@@ -328,7 +446,7 @@ fn a_screen_over_the_window_covers_the_mark() {
     input(&mut engine, Input::Shortcut(engine::menu::Command::Config));
     steps(&mut engine, 30);
     assert!(engine.config.is_some());
-    assert_eq!(mark(&engine), None);
+    assert_eq!(marks(&engine), [""; 0]);
 }
 
 /// A run's draw lists, each frame's quads of the marks' texture left out if `marked`.
@@ -363,22 +481,4 @@ fn lists(exec: &Exec, marked: bool) -> Vec<DrawList> {
 fn a_run_without_marks_draws_the_same_but_for_them() {
     let exec = pages(100);
     assert_eq!(lists(&exec, true), lists(&exec, false));
-}
-
-#[test]
-fn the_mark_is_drawn_texel_for_pixel_where_its_area_says() {
-    let exec = pages(1);
-    let mut engine = play(&exec);
-    to_wait(&mut engine);
-    let [left, top, right, bottom] = marks::area();
-    let ours = engine.scene.window.iter().filter_map(|layer| {
-        let Content::Part { part, .. } = &layer.content else {
-            return None;
-        };
-        assert_eq!(layer.scale, [1.0, 1.0]);
-        let [x, y] = layer.offset;
-        Some([part[0] + x, part[1] + y, part[2] + x, part[3] + y])
-    });
-    let ours: Vec<_> = ours.collect();
-    assert_eq!(ours, [[left, top, right, bottom]; 2]);
 }
