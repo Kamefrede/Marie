@@ -14,12 +14,12 @@ decoders=(rust-webp rust-webp-scratch c-webp raw hw-jpeg-q90 hw-jpeg-q95 gpu-bc)
 
 echo "# Hardware session 1: art benchmark plan, written by tools/art-bench-plan.sh."
 echo "# Steps in the order that settles most if the session is cut short: what hardware never ran"
-echo "# first, hw1's repeats after, the likeliest to crash last."
+echo "# first, repeats of earlier steps after, the likeliest to crash last."
 echo "# GXM draw state first: each variant's sceGxmDraw outcome, in seconds, before any step that needs drawing."
 echo "draw-probe"
-echo "# Row 102, the PC's exact texels: the same tiles in BC1 (today's opaque), BC3 (today's translucent) and swizzled RGBA8,"
+echo "# The PC's exact texels: the same tiles in BC1 (today's opaque), BC3 (today's translucent) and swizzled RGBA8,"
 echo "# design B's trilinear 1, 2 and 4 layers deep at 960/1600, 120 frames each; then the frame that holds the most picture"
-echo "# memory in chapter 1 (frame 20,214, one of the two at 24.4 MiB in picture-softness-6's run: frame-20214.txt, its picture tile quads from marie's"
+echo "# memory in chapter 1 (frame 20,214, one of the two at 24.4 MiB: frame-20214.txt, its picture tile quads from marie's"
 echo "# draw list) in each format. Pass: rgba8's frame gpu_p99_ms within 33.3 ms with the text page's measured cost added."
 echo "# frame-STEP.ppm equal in all three formats (the colours are exact in each), so the RGBA8 swizzle is right."
 for format in bc1 bc3 rgba8; do
@@ -28,7 +28,7 @@ for format in bc1 bc3 rgba8; do
 	done
 	echo "frame frame-20214.txt trilinear $format 120"
 done
-echo "# Row 102, the exact texels in the background (new): frame-20214.txt drawn in rgba8 at the display's pace, 150 frames"
+echo "# The exact texels in the background (new): frame-20214.txt drawn in rgba8 at the display's pace, 150 frames"
 echo "# alone, then until a picture's level-0 tile files are read from data4.dat, decoded by libwebp on cores 1 and 2 and"
 echo "# cut into exact RGBA8 tiles as each tile's sources land (30 s at most); $bgm on a music lane through both. Pass:"
 echo "# beside_p99_ms under 50 ms (no frame held a third vblank), beside_vblanks = 2 x beside_frames, 0 underruns, 0 late"
@@ -36,7 +36,7 @@ echo "# grains; last_tile_ms is how long a swap to exact texels takes. bg_13a (3
 for picture in data/picture/bg/bg_13a.dzi data/picture/event/01_a.dzi; do
 	echo "exact $archives $picture frame-20214.txt $bgm 150"
 done
-echo "# Row 17, the character crossfade: a generated full scene, 1 and 3 characters halfway through a crossfade (one capture"
+echo "# The character crossfade: a generated full scene, 1 and 3 characters halfway through a crossfade (one capture"
 echo "# pass each) against the same characters still, 120 frames each. Pass: 3 fading gpu_p99_ms within 33.3 ms with the"
 echo "# text page's measured cost added; the fade's cost is fading minus still at the same count."
 for characters in 1 3; do
@@ -44,13 +44,13 @@ for characters in 1 3; do
 	echo "crossfade $characters fading 120"
 done
 
-echo "# Row 82, picture filters: the full-screen background plain, through inv and through col, 120 frames each. Pass: each"
+echo "# Picture filters: the full-screen background plain, through inv and through col, 120 frames each. Pass: each"
 echo "# filter's gpu_p99_ms at most 1 ms over plain's (the filter is a few ALU ops per texel)."
 for variant in plain inv col; do
 	echo "picture $variant 120"
 done
 
-echo "# Row 74, the PC's picture softening: today's bilinear, design B (stored box level, trilinear) and design C (five"
+echo "# The PC's picture softening: today's bilinear, design B (stored box level, trilinear) and design C (five"
 echo "# taps in the shader), a full-screen 1600x1200 BC1 picture 1, 2 and 4 layers deep at 960/1600, 120 frames each."
 echo "# levels: B's sampler over a red level 0 and a green level 1. Pass: frame-STEP.ppm green near 188 (LOD 0.737)"
 echo "# and no other colour, so the hardware reads level 1 where the pack stores it; all red = no level 1 read."
@@ -75,7 +75,7 @@ echo "# - three-colour index 3 not black: the transparent texel's alpha is not 0
 echo "#   tiles must avoid that mode (texpresso never writes it for opaque tiles; check it does not)."
 echo "bc1 2"
 
-echo "# Rows 46 and 77, the audio thread: CPU ms of one 512-frame mixer grain (11.6 ms of sound) with the decoding that feeds"
+echo "# The audio thread: CPU ms of one 512-frame mixer grain (11.6 ms of sound) with the decoding that feeds"
 echo "# it, $bgm on every lane, 2000 grains each: one music lane, then a track fading under a new one, a voice and four"
 echo "# one-shots. Pass: total_mean_ms within 2.9 ms (a quarter of the grain; decoding shares core 1 with loading) and"
 echo "# mix_p99_ms within 1.16 ms (a tenth: the mixer thread must answer sceAudioOut every grain); 0 underruns."
