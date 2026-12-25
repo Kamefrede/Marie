@@ -1,5 +1,4 @@
-//! Decodes real `data4` files. Game data stays out of git, so these read an extracted `data4` tree from the folder
-//! named by `CODEC_SAMPLES` and pin each output by size and FNV-1a hash.
+//! Decodes files of an extracted `data4` tree, which stays out of git, and pins each output by size and FNV-1a hash.
 //! Run: `CODEC_SAMPLES=<dir> cargo test -p codec -- --ignored`.
 
 use std::path::PathBuf;
@@ -107,13 +106,11 @@ fn vorbis_voice_and_bgm_decode_to_pinned_pcm() {
 #[test]
 #[ignore = "needs extracted data4 files in CODEC_SAMPLES"]
 fn vorbis_streamed_in_chunks_matches_the_whole_file_decode() {
-    // One stream for every file, restarted between them, so a reused decoder and a replaced one are both checked.
     let mut stream = codec::VorbisStream::new(44_100);
     for path in [
         "data/voice/ka/v_ka1001.ogg",
         "data/voice/ka/v_ka1001.ogg",
         "data/bgm/31.ogg",
-        // 48 kHz, resampled, so the stream's last frames come from the resampler after the file's last packet.
         "data/voice/si/v_si0015.ogg",
         "data/voice/ka/v_ka1001.ogg",
     ] {
@@ -123,7 +120,6 @@ fn vorbis_streamed_in_chunks_matches_the_whole_file_decode() {
             codec::decode_vorbis(&file, 44_100, |samples| whole.extend_from_slice(samples))
                 .unwrap();
 
-        // A prime chunk size, so chunks end mid-page and mid-header.
         stream.restart();
         let mut streamed = Vec::new();
         for chunk in file.chunks(4_099) {

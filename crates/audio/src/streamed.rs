@@ -1,40 +1,30 @@
-//! A compressed file played into its channel a packet at a time: the decode-and-feed loop the desktop, the Vita and
-//! the art benchmark share. Where the file's bytes come from and when the channel starts and plays stay with them.
-
 use std::borrow::Cow;
 
 use codec::{Decoded, VorbisStream};
 
 use crate::{Channel, Feeder};
 
-/// A file decoded into its channel's ring, its bytes handed to the decoder a chunk at a time. At its end the decoder's
-/// tables go to whichever file opens next.
 pub struct Streamed {
     pub channel: Channel,
-    /// Back to the first packet at the end: music always, an effect when the script asks.
     pub looping: bool,
     stream: VorbisStream,
     size: u64,
-    /// Bytes of the file read so far, a chunk's padding included.
     read: u64,
 }
 
-/// The most frames one turn of [`next_feed`] queues, a tenth of a second: a started file plays once it has them.
 #[must_use]
 pub const fn feed_step(rate: u32) -> usize {
     rate as usize / 10
 }
 
-/// How many [`feed_step`]s a playing channel has queued before a file starts. On the Vita an effect opened up to 5,120
-/// frames after the track before it, whose first step was 4,800 (run 09-long-skip, frame 2419 of its second pass).
+/// How many [`feed_step`]s a playing channel has queued before a file starts. One is too few: on the Vita an effect
+/// can take longer than that to open.
 const START_STEPS: usize = 2;
 
-/// Which of `streams`, each a channel and whether it plays yet, [`Streamed::feed`] is to feed next, and up to how many
-/// queued frames.
+/// Which of `streams`, each a channel and whether it plays yet, to feed next, and up to how many queued frames.
 ///
-/// It is at most [`feed_step`] more, so no file's fill to a second keeps another waiting. A playing channel that could run
-/// dry while a file starts comes first ([`START_STEPS`]), then a file still to start, then the emptiest channel. None
-/// when each has a second queued or no room for a packet before the next mix.
+/// A playing channel that could run dry while a file starts comes first ([`START_STEPS`]), then a file still to start,
+/// then the emptiest channel. None when each has a second queued or no room for a packet.
 #[must_use]
 pub fn next_feed(
     feeder: &Feeder,
@@ -63,22 +53,17 @@ pub fn next_feed(
         })
 }
 
-/// Why [`Streamed::feed`] stopped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fed {
-    /// The target is queued.
     Queued,
     /// The ring has no room for a packet and less than the target is queued: files replaced since the last mix still
     /// hold it. A channel started now would run dry.
     Full,
-    /// The file ended and the channel with it, or the channel closed.
     Ended,
-    /// A looping file holds no samples: the channel ended.
     Hollow,
 }
 
 impl Streamed {
-    /// A `size`-byte file on `channel`, decoded to `rate`.
     #[must_use]
     pub fn new(channel: Channel, size: u64, looping: bool, rate: u32) -> Self {
         Self {
@@ -90,7 +75,6 @@ impl Streamed {
         }
     }
 
-    /// Plays a `size`-byte file from its start.
     pub fn restart(&mut self, size: u64, looping: bool) {
         self.stream.restart();
         self.size = size;
@@ -98,20 +82,13 @@ impl Streamed {
         self.looping = looping;
     }
 
-    /// Leaves the decoder's tables to the next file any channel opens. The file plays no further.
     pub fn close(&mut self) {
         self.stream.restart();
     }
 
-    /// Decodes until `target` frames are queued, the ring has no room for a packet, or the file ends. Whenever the
-    /// decoder runs out of whole pages, `chunk(offset)` gives the file's next bytes from `offset`; bytes past the
-    /// file's size are read but not decoded. A looping file starts over from its first sample, so the ring holds
-    /// the seam with no gap. Frames of a restarted channel stay in the ring until the next mix, so `queued` alone
-    /// could let a packet overflow it.
-    ///
-    /// # Errors
-    ///
-    /// When decoding or a chunk read fails, a chunk is empty before the file's end, or the file ends mid-packet.
+    /// Decodes until `target` frames are queued, the ring has no room for a packet, or the file ends. `chunk(offset)`
+    /// gives the file's next bytes from `offset`; bytes past the file's size are read but not decoded. Frames of a
+    /// restarted channel stay in the ring until the next mix, so `queued` alone could let a packet overflow it.
     pub fn feed<'a>(
         &mut self,
         feeder: &mut Feeder,
@@ -135,7 +112,6 @@ impl Streamed {
                         return Ok(Fed::Ended);
                     }
                 }
-                // The PC's `<sound>` and message 140 play music with the loop flag set and no loop points.
                 Decoded::Ended => {
                     let rewound = self.looping && self.stream.rewind();
                     if rewound {

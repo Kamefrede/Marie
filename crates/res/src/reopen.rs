@@ -1,24 +1,15 @@
-//! Archives that outlive their handles: a standby may kill every open one, so a read that fails opens its file again by
-//! its path and goes on from there, once.
+//! Archives that outlive their handles: a standby may kill every open one, so a read that fails opens its file again,
+//! once.
 
 use std::fmt::Display;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-/// The system's files. Dropping a handle closes it.
 pub trait FileSystem: Sync {
     type Handle: Send + Sync;
     type Error: Display;
 
-    /// Opens the file at `path` read-only.
-    ///
-    /// # Errors
-    /// What the system says.
     fn open(&self, path: &str) -> Result<Self::Handle, Self::Error>;
 
-    /// Reads into `buf` from offset `at` and returns the bytes read, 0 at the file's end.
-    ///
-    /// # Errors
-    /// What the system says.
     fn read(&self, handle: &Self::Handle, at: u64, buf: &mut [u8]) -> Result<usize, Self::Error>;
 
     /// How many times the device has come back from a standby.
@@ -27,28 +18,22 @@ pub trait FileSystem: Sync {
 
 struct Opened<H> {
     handle: Arc<H>,
-    /// [`FileSystem::wakes`] when it was opened.
     wakes: u32,
 }
 
 struct Archive<H> {
     path: String,
-    /// Held to open the file, never through a read: threads read through their own `Arc`, so a handle one of them
-    /// replaces closes only once the last read on it returns.
+    /// Held to open the file, never through a read: threads read through their own `Arc`, so a replaced handle closes
+    /// only once the last read on it returns.
     opened: Mutex<Opened<H>>,
 }
 
-/// The open archives, in mount order.
 pub struct Reopening<F: FileSystem> {
     files: F,
     archives: Vec<Archive<F::Handle>>,
 }
 
 impl<F: FileSystem> Reopening<F> {
-    /// Opens every path.
-    ///
-    /// # Errors
-    /// The first path that does not open.
     pub fn open(files: F, paths: &[String]) -> Result<Self, F::Error> {
         let archives = paths
             .iter()
@@ -64,7 +49,7 @@ impl<F: FileSystem> Reopening<F> {
         Ok(Self { files, archives })
     }
 
-    /// The archive's handle, a new one after a standby. One that does not open leaves the old one: the read tells.
+    /// A new handle after a standby. When the file does not open, the old one stays and the read reports the error.
     fn handle(&self, archive: &Archive<F::Handle>) -> Arc<F::Handle> {
         let mut opened = lock(archive);
         if opened.wakes != self.files.wakes() {
@@ -73,7 +58,6 @@ impl<F: FileSystem> Reopening<F> {
         Arc::clone(&opened.handle)
     }
 
-    /// A handle in place of `failed`: the one another thread has opened since, or a new one.
     fn replace(
         &self,
         archive: &Archive<F::Handle>,
@@ -149,11 +133,9 @@ mod tests {
         opens: u32,
         /// Handles up to this one fail each read.
         dead: u32,
-        /// The reads left before every handle opened so far dies.
         dies_after: Option<u32>,
         gone: bool,
         wakes: u32,
-        /// The handle of each read.
         reads: Vec<u32>,
     }
 
@@ -260,18 +242,16 @@ mod tests {
         );
     }
 
-    /// The converter's folder on a card that gives 1,000 bytes a read. A standby kills every handle open then.
+    /// A card that gives 1,000 bytes a read. A standby kills every handle open then.
     #[derive(Default)]
     struct Card {
         files: Vec<(&'static str, Vec<u8>)>,
-        /// The reads left before the standby.
         standby_after: Option<u32>,
         wakes: u32,
         opened: Vec<&'static str>,
     }
 
     impl FileSystem for &Mutex<Card> {
-        /// The file, and [`Card::wakes`] as it was opened.
         type Handle = (usize, u32);
         type Error = &'static str;
 
@@ -311,7 +291,6 @@ mod tests {
         }
     }
 
-    /// A LIBP archive with no cipher that holds one file, `name`.
     fn libp(name: &str, data: &[u8]) -> Vec<u8> {
         let mut folder = [0; 32];
         folder[24..28].copy_from_slice(&1_u32.to_le_bytes());

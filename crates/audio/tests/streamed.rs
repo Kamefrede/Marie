@@ -1,19 +1,11 @@
-//! A looping file fed by [`audio::Streamed`], the loop the desktop, the Vita and the art benchmark share, mixed
-//! across its end: the output is the file then its start again, sample for sample, so the seam has no gap and no
-//! step the file does not hold.
-//! Track 14: `CODEC_SAMPLES=<dir> cargo test -p audio -- --ignored`, the folder holding an extracted
-//! `data/bgm/14.ogg`.
-
 use std::borrow::Cow;
 
 use audio::{Channel, Fed, Streamed, Volumes};
 use codec::{Decoded, VorbisStream};
 
 const RATE: u32 = 44_100;
-/// The Vita's grain and the desktop's frame, in frames.
 const GRAIN: usize = 1_470;
 
-/// The file decoded in one go, as stereo frames.
 fn whole(ogg: &[u8]) -> Vec<i16> {
     let mut stream = VorbisStream::new(RATE);
     stream.push(ogg);
@@ -21,7 +13,6 @@ fn whole(ogg: &[u8]) -> Vec<i16> {
     let mut samples = Vec::new();
     loop {
         match stream.decode_packet().unwrap() {
-            // The mixer spreads mono to both sides.
             Decoded::Packet(format, packet) if format.channels == 1 => {
                 samples.extend(packet.iter().flat_map(|&sample| [sample, sample]));
             }
@@ -32,7 +23,6 @@ fn whole(ogg: &[u8]) -> Vec<i16> {
     }
 }
 
-/// Mixes `frames` stereo frames of `ogg` looping, read `chunk` bytes at a time, kept `target` frames ahead.
 fn looped(ogg: &[u8], chunk: usize, target: usize, frames: usize) -> Vec<i16> {
     let (mut feeder, mut mixer) = audio::mixer(RATE, Vec::new(), Volumes::FULL);
     feeder.start(Channel::Bgm);
@@ -77,7 +67,6 @@ fn a_looping_file_plays_its_start_right_after_its_end() {
     plays_across_its_end(tone, 64 * 1024, 44_100);
 }
 
-/// The soak's run-0015: a skip started 13 effects within three grains, and the last one's channel opened with nothing in it.
 #[test]
 fn an_effect_started_after_many_in_one_grain_waits_for_room_and_never_runs_dry() {
     let tone = include_bytes!("../../codec/tests/fixtures/tone.ogg");
@@ -112,7 +101,6 @@ fn an_effect_started_after_many_in_one_grain_waits_for_room_and_never_runs_dry()
 }
 
 /// Mixes a grain for every `cost` frames `streams` decode: a decoder `cost / GRAIN` times as fast as the sound plays.
-/// Feeds as the Vita's audio thread does until each stream has a second queued.
 fn fill_all(
     feeder: &mut audio::Feeder,
     mixer: &mut audio::Mixer,
@@ -151,8 +139,6 @@ fn fill_all(
     }
 }
 
-/// The Vita's run 06-skip-high: an effect opened with a tenth of a second queued beside a track and the track fading
-/// under it, and ran dry while both were filled to their second.
 #[test]
 fn an_effect_never_runs_dry_while_two_tracks_fill() {
     let tone = include_bytes!("../../codec/tests/fixtures/tone.ogg");
@@ -166,8 +152,6 @@ fn an_effect_never_runs_dry_while_two_tracks_fill() {
     }
 }
 
-/// Run 09-long-skip, frame 2419 of its second pass: an effect took 5,120 frames to start right after a track had, and
-/// the track, one step queued, ran dry for the last 320.
 #[test]
 fn a_track_just_started_outlasts_the_start_of_an_effect() {
     const START: usize = 5_120;
@@ -189,7 +173,6 @@ fn a_track_just_started_outlasts_the_start_of_an_effect() {
     assert_eq!(feeder.underruns(), 0);
 }
 
-/// A file that starts is fed before the playing ones are filled up, and after one that could run dry meanwhile.
 #[test]
 fn the_next_feed_goes_to_the_channel_that_needs_it_most() {
     let format = codec::Pcm {
@@ -231,7 +214,6 @@ fn track_14_plays_its_start_right_after_its_end() {
     let root =
         std::env::var_os("CODEC_SAMPLES").expect("CODEC_SAMPLES names the extracted data4 folder");
     let ogg = std::fs::read(std::path::Path::new(&root).join("data/bgm/14.ogg")).unwrap();
-    // The Vita's chunk and its fill to a second, then the desktop's.
     plays_across_its_end(&ogg, 16 * 1024, 44_100);
     plays_across_its_end(&ogg, 64 * 1024, 44_100);
 }

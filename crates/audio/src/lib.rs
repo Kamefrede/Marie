@@ -1,10 +1,6 @@
-//! The mixer: one stereo output fed by seven channels (BGM, the BGM fading out under it, sound effects, the effect
-//! fading out under them, voice, the voice fading out under it), each with its own volume and fade, and by a pool of one-shots: short
-//! [`Clip`]s decoded whole before the mixer is made, which overlap
-//! and cut nothing. The platform pushes decoded PCM into a channel through a [`Feeder`] and pulls mixed grains out of
-//! the [`Mixer`]. Each channel's PCM waits in a fixed ring, so sound memory is set when the mixer is made. The mixer
-//! does no I/O, starts no threads and reads no clock: a channel's position is the number of frames mixed since it
-//! started.
+//! The mixer: seven channels, each with its own volume and fade, and a pool of one-shot [`Clip`]s. The platform pushes
+//! PCM in through a [`Feeder`] and pulls mixed grains out of the [`Mixer`]. The mixer does no I/O, starts no threads
+//! and reads no clock.
 
 mod streamed;
 pub mod system_se;
@@ -15,25 +11,18 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering,
 
 pub use streamed::{Fed, Streamed, feed_step, next_feed};
 
-/// The sound kinds the script addresses, one mixer channel each.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Channel {
     Bgm,
     Se,
     Voice,
-    /// A music track set aside by [`Feeder::set_music_aside`]: it plays its own fade-out to the end under the new
-    /// [`Channel::Bgm`] track, as the PC's play list keeps a fading track while the next one starts.
     FadingBgm,
-    /// A sound effect set aside by [`Feeder::set_effect_aside`]: it fades out under the new [`Channel::Se`] effect.
     FadingSe,
-    /// A voice set aside by [`Feeder::set_voice_aside`]: it plays its cut's fade-out to the end under the new
-    /// [`Channel::Voice`].
     FadingVoice,
-    /// Config's movie preview's sound, at the movies' linear gain ([`Volumes::movie_gain`]).
     Preview,
 }
 
-/// Every channel, in lane order but for the music, effect and voice pairs.
+/// In lane order but for the music, effect and voice pairs, which swap lanes.
 pub const CHANNELS: [Channel; LANES] = [
     Channel::Bgm,
     Channel::Se,
@@ -44,24 +33,16 @@ pub const CHANNELS: [Channel; LANES] = [
     Channel::Preview,
 ];
 const LANES: usize = 7;
-/// The two music lanes: [`Channel::Bgm`] uses one, [`Channel::FadingBgm`] the other.
 const MUSIC_LANES: [usize; 2] = [0, 3];
-/// The two effect lanes: [`Channel::Se`] uses one, [`Channel::FadingSe`] the other.
 const EFFECT_LANES: [usize; 2] = [1, 4];
-/// The two voice lanes: [`Channel::Voice`] uses one, [`Channel::FadingVoice`] the other.
 const VOICE_LANES: [usize; 2] = [2, 5];
 const PREVIEW_LANE: usize = 6;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
-    /// The PCM's sample rate differs from the output's. The mixer does not resample: `codec` decodes at the output
-    /// rate.
     Rate { pcm: u32, output: u32 },
-    /// Only mono and stereo PCM is mixed.
     Channels(u16),
-    /// This many frames do not fit in the channel's ring now.
     Full(usize),
-    /// No clip has this index.
     Clip(usize),
 }
 
@@ -78,29 +59,23 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// How long a steady track fades out under the next one: the PC's play call's `0x627850(ch, 0x12c)` (`0x6277e3`).
 pub const MUSIC_CUT_MS: u32 = 300;
 
-/// The ms `frames` last at `rate`.
 #[must_use]
 pub fn frames_millis(frames: u64, rate: u32) -> u64 {
     frames * 1000 / u64::from(rate)
 }
 
-/// Converts a duration in milliseconds to output frames.
 #[must_use]
 pub fn millis_frames(ms: u32, rate: u32) -> u32 {
     let frames = u64::from(ms) * u64::from(rate) / 1000;
     u32::try_from(frames).unwrap_or(u32::MAX)
 }
 
-/// Converts a script `fade-time` to output frames.
-///
-/// **Assumption**: the unit is seconds. The PC's `volume=0.3 fade-time=5` ran 5,000 engine ms (sound-volume run 1).
+/// `fade_time` is in seconds.
 #[must_use]
 pub fn fade_frames(fade_time: f32, rate: u32) -> u32 {
     let frames = (f64::from(fade_time.max(0.0)) * f64::from(rate)).round();
-    // The cast saturates; a fade of more than a day at any rate is no fade the script asks for.
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
@@ -110,10 +85,7 @@ pub fn fade_frames(fade_time: f32, rate: u32) -> u32 {
     frames
 }
 
-/// The gain of the PC's sound volume `volume` (0-100).
-///
-/// `malie_fabula.exe` `0x535a40` and `0x696c50` hand `DirectSound` `-0.4 * (100 - volume)^2` hundredths of a dB, and
-/// silence at 0. The PC's volume is an integer; a fade here passes the fractions between.
+/// The gain of `volume` (0-100): `-0.4 * (100 - volume)^2` hundredths of a dB, and silence at 0.
 #[must_use]
 pub fn pc_gain(volume: f32) -> f32 {
     let volume = volume.clamp(0.0, 100.0);
@@ -124,26 +96,17 @@ pub fn pc_gain(volume: f32) -> f32 {
     10_f32.powf(-attenuation * 0.4 / 2000.0)
 }
 
-/// The kind volumes (0-100) a channel's play volume is scaled by before [`pc_gain`]: the PC's
-/// `v = play volume * kind volume / 100` (`0x64a7d0`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Volumes {
     pub bgm: f32,
     pub se: f32,
-    /// The voice playing now: its character's.
     pub voice: f32,
-    /// The voice a cut fades out under it ([`Channel::FadingVoice`]): its own character's, as the PC's callback
-    /// (`0x626ac0`) asks each buffer's own key.
     pub fading_voice: f32,
-    /// The one-shots'.
     pub system_se: f32,
-    /// The movies', taken as linear gain: [`Self::movie_gain`].
     pub movie: f32,
 }
 
 impl Volumes {
-    /// The PC's on a fresh install, measured on the running PC (sound-volume run 1): BGM 45, SE 70, voice 72 (voice 90
-    /// times 80, for a character `malie.ini` gives no volume). System SE 40 is read from the exe only.
     pub const PC: Self = Self {
         bgm: 45.0,
         se: 70.0,
@@ -153,7 +116,6 @@ impl Volumes {
         movie: 80.0,
     };
 
-    /// Every kind at 100: a channel at play volume 1 passes its samples through.
     pub const FULL: Self = Self {
         bgm: 100.0,
         se: 100.0,
@@ -163,25 +125,18 @@ impl Volumes {
         movie: 100.0,
     };
 
-    /// A movie's sound gain: its kind volume as linear gain `v / 100`, not [`pc_gain`]'s curve. The PC's movie player
-    /// sets its buffer to `2000 * log10(v / 100)` hundredths of a dB and writes the file's samples unscaled
-    /// (sound-volume-6: `SetVolume` -193 on `mv_01e`'s buffer at a fresh install's 80).
     #[must_use]
     pub const fn movie_gain(&self) -> f32 {
         self.movie / 100.0
     }
 }
 
-/// Whose kind volume a [`Clip`] plays at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClipKind {
-    /// [`Volumes::system_se`].
     System,
-    /// [`Volumes::se`]: the effect Config's SE speaker tests.
     Effect,
 }
 
-/// A short sound decoded whole, for the one-shot pool.
 #[derive(Debug)]
 pub struct Clip {
     kind: ClipKind,
@@ -190,9 +145,6 @@ pub struct Clip {
 }
 
 impl Clip {
-    /// # Errors
-    ///
-    /// When `format` is not `rate`, or not mono or stereo.
     pub fn new(
         kind: ClipKind,
         format: codec::Pcm,
@@ -227,21 +179,13 @@ impl Clip {
     }
 }
 
-/// One-shots that play at once.
-///
-/// The PC's system sounds last up to 176 ms (`focus`); at a press every 100 ms two
-/// focus sounds overlap, with a hover and a click on top. Config's SE test lasts 1.9 s and plays over itself at each
-/// press (reader-11). One more takes the lane of the oldest.
 pub const ONE_SHOT_LANES: usize = 8;
-/// One-shot plays the feeder may queue between two grains.
 const SHOT_QUEUE: usize = 16;
 
-/// Frames each channel's ring holds: about 1.49 s at 44.1 kHz, 256 KiB of packed stereo frames. A power of two, so a
-/// position maps to its slot with a mask.
 pub const RING_FRAMES: usize = 1 << 16;
 
-/// One channel's state shared by the feeder and the mixer. The PCM ring is single-producer, single-consumer: the
-/// feeder alone moves `tail`, the mixer alone moves `head`. Positions count frames and wrap.
+/// The PCM ring is single-producer, single-consumer: the feeder alone moves `tail`, the mixer alone moves `head`.
+/// Positions count frames and wrap.
 #[derive(Debug)]
 struct Lane {
     /// Stereo frames, left in the low 16 bits.
@@ -251,20 +195,17 @@ struct Lane {
     /// Bumped after `begin` and `open` change on start or stop, so the mixer drops what came before `begin`.
     generation: AtomicU32,
     begin: AtomicUsize,
-    /// More samples may come. Cleared on end and stop.
     open: AtomicBool,
     /// Set on start: the mixer neither plays nor counts the channel until the feeder has queued its first samples.
     held: AtomicBool,
-    /// A place the feeder noted, kept from being overwritten while `marked`: the next hold takes the mixer back to it.
+    /// A place kept from being overwritten while `marked`: the next hold takes the mixer back to it.
     mark: AtomicUsize,
     marked: AtomicBool,
     /// A sequence lock over `target`, `fade_frames` and `rise`: odd while the feeder writes them.
     fade_sequence: AtomicU32,
     target: AtomicU32,
     fade_frames: AtomicU32,
-    /// The fade starts from silence rather than from where play volume is.
     rise: AtomicBool,
-    /// The kind volume (0-100) as `f32` bits, which the mixer takes up at its next grain.
     kind: AtomicU32,
 }
 
@@ -288,7 +229,6 @@ impl Lane {
         }
     }
 
-    /// Frames between the mixer and the tail, stale ones included: the slots the feeder may not overwrite.
     fn used(&self) -> usize {
         let tail = self.tail.load(Ordering::Relaxed);
         let from = if self.marked.load(Ordering::Acquire) {
@@ -300,14 +240,13 @@ impl Lane {
     }
 
     /// Frames the channel will still play. Until the mixer takes up a start or stop, what lies before `begin` is
-    /// stale and does not count.
+    /// stale.
     fn queued(&self) -> usize {
         let tail = self.tail.load(Ordering::Relaxed);
         let since_begin = tail.wrapping_sub(self.begin.load(Ordering::Relaxed));
         self.used().min(since_begin)
     }
 
-    /// Frames of the file on the channel already mixed.
     fn played(&self) -> usize {
         let tail = self.tail.load(Ordering::Relaxed);
         let since_begin = tail.wrapping_sub(self.begin.load(Ordering::Relaxed));
@@ -318,7 +257,6 @@ impl Lane {
         self.open.load(Ordering::Relaxed) || self.queued() > 0
     }
 
-    /// Moves the mixer to the current tail: `open` true starts the channel held, false stops it.
     fn restart(&self, open: bool) {
         self.begin
             .store(self.tail.load(Ordering::Relaxed), Ordering::Relaxed);
@@ -335,17 +273,12 @@ struct Shared {
     lanes: [Lane; LANES],
     /// The lane [`Channel::Bgm`] uses, one of [`MUSIC_LANES`]; [`Channel::FadingBgm`] uses the other.
     music: AtomicUsize,
-    /// The lane [`Channel::Se`] uses, one of [`EFFECT_LANES`]; [`Channel::FadingSe`] uses the other.
     effects: AtomicUsize,
-    /// The lane [`Channel::Voice`] uses, one of [`VOICE_LANES`]; [`Channel::FadingVoice`] uses the other.
     voices: AtomicUsize,
     underruns: AtomicU64,
-    /// Per lane: output frames where it was open and empty.
     starved: [AtomicU64; LANES],
     clips: Box<[Clip]>,
-    /// The one-shots' gain by [`ClipKind`], as `f32` bits: play volume 100.
     clip_gains: [AtomicU32; 2],
-    /// Clip indices to start, single-producer, single-consumer like a lane's ring.
     shots: [AtomicUsize; SHOT_QUEUE],
     shot_head: AtomicUsize,
     shot_tail: AtomicUsize,
@@ -368,13 +301,10 @@ impl Shared {
     }
 }
 
-/// Each [`ClipKind`]'s gain at play volume 100, as `f32` bits.
 fn clip_gains(volumes: Volumes) -> [u32; 2] {
     [volumes.system_se, volumes.se].map(|volume| pc_gain(volume).to_bits())
 }
 
-/// Makes a mixer and the feeder that fills it, with `clips` for [`Feeder::one_shot`] and the kind `volumes`. Each may
-/// live on its own thread: they share no lock, and neither allocates after this call.
 #[must_use]
 pub fn mixer(rate: u32, clips: Vec<Clip>, volumes: Volumes) -> (Feeder, Mixer) {
     let shared = Arc::new(Shared {
@@ -425,18 +355,13 @@ pub fn mixer(rate: u32, clips: Vec<Clip>, volumes: Volumes) -> (Feeder, Mixer) {
     )
 }
 
-/// The decoding side: starts, fills, ends and fades channels. Its writes take `&mut self`, so one thread feeds.
 #[derive(Debug)]
 pub struct Feeder {
     shared: Arc<Shared>,
     /// Per lane during a fade-out: the frames the lane still takes before it ends.
     fading_out: [Option<usize>; LANES],
-    /// The kind volumes last set: a voice set aside takes [`Volumes::fading_voice`], the voice after it
-    /// [`Volumes::voice`].
     volumes: Volumes,
-    /// The track [`Self::set_music_aside`] last started: naming it again restarts it.
     music_track: Option<Box<str>>,
-    /// The voice [`Self::set_voice_aside`] last started: naming it again restarts it.
     voice: Option<Box<str>>,
 }
 
@@ -447,20 +372,16 @@ impl Feeder {
     }
 
     /// Starts `channel` from position 0, dropping what it was playing. Its volume carries over. The channel stays
-    /// silent, and counts no underrun, until [`Self::play`] or [`Self::end`]: a file's start is not a dry run.
+    /// silent, and counts no underrun, until [`Self::play`] or [`Self::end`].
     pub fn start(&mut self, channel: Channel) {
         self.fading_out[self.shared.index(channel)] = None;
         self.lane(channel).restart(true);
     }
 
-    /// Lets the mixer play a started `channel` from what is queued. Call it once a fill pass has queued the file's
-    /// first samples. On a playing channel it does nothing.
     pub fn play(&mut self, channel: Channel) {
         self.lane(channel).held.store(false, Ordering::Release);
     }
 
-    /// Holds `channel` silent where it is, its queue kept, or lets it play on from there: a paused track keeps its
-    /// place. A fade runs on while it is held.
     pub fn hold(&mut self, channel: Channel, held: bool) {
         let lane = self.lane(channel);
         if !held {
@@ -469,8 +390,8 @@ impl Feeder {
         lane.held.store(held, Ordering::Release);
     }
 
-    /// Notes where `channel` now plays: its next [`Self::hold`] takes it back there, so it plays on from this place
-    /// and not from where a fade since then left it. The frames from the place on stay queued until then.
+    /// Notes where `channel` now plays: its next [`Self::hold`] takes it back there. The frames from that place on
+    /// stay queued until then.
     pub fn mark(&mut self, channel: Channel) {
         let lane = self.lane(channel);
         lane.mark
@@ -478,12 +399,6 @@ impl Feeder {
         lane.marked.store(true, Ordering::Release);
     }
 
-    /// Appends decoded PCM to `channel`. Mono is spread to both sides. During a fade-out, frames past its end are
-    /// dropped, and the channel ends with the fade's last frame.
-    ///
-    /// # Errors
-    ///
-    /// When `format` is not this mixer's rate, or not mono or stereo, or the frames do not fit in [`Self::free`].
     pub fn push(
         &mut self,
         channel: Channel,
@@ -528,24 +443,19 @@ impl Feeder {
         Ok(())
     }
 
-    /// Marks `channel`'s PCM complete and plays it: once its queue runs out it stops, with no underrun counted.
     pub fn end(&mut self, channel: Channel) {
         let lane = self.lane(channel);
         lane.open.store(false, Ordering::Release);
         lane.held.store(false, Ordering::Release);
     }
 
-    /// Stops `channel` now.
     pub fn stop(&mut self, channel: Channel) {
         self.fading_out[self.shared.index(channel)] = None;
         self.lane(channel).restart(false);
     }
 
-    /// Fades `channel` to silence over `frames` output frames, then ends it: it takes only the frames the fade
-    /// still needs beyond its queue. Frames already queued past the fade play at volume 0.
-    ///
-    /// A channel already fading out keeps its fade: the PC's stop (`0x627850`) drops the channel's handle, so a second
-    /// one finds nothing to fade (main-13 run `end`: a 3 s fade ran on to 2,999 ms through the scenario's end).
+    /// Fades `channel` to silence over `frames` output frames, then ends it. A channel already fading out keeps its
+    /// fade, as on the PC.
     pub fn fade_out(&mut self, channel: Channel, frames: u32) {
         if self.fading_out[self.shared.index(channel)].is_some() {
             return;
@@ -560,18 +470,8 @@ impl Feeder {
     }
 
     /// Makes way for music track `track`: call it before the new track's volume and [`Self::start`]. Returns whether
-    /// the playing track went aside as [`Channel::FadingBgm`], where it sounds on under the new one, with
-    /// [`Channel::Bgm`] pointed at the other lane and what still faded there cut: two tracks sound at most.
-    ///
-    /// - A track fading out that still sounds, as after message 141, goes aside with its own fade.
-    /// - Another steady track goes aside fading out over [`MUSIC_CUT_MS`]; the new track takes its play volume.
-    /// - The same steady track, or none, stays: the start cuts and restarts it.
-    ///
-    /// The PC's play call (`0x6277d0`) fades the channel's handle out over 300 ms (`0x627850(ch, 0x12c)`) before
-    /// every start, and keeps every fading track in its play list (`0x64aa60`) until its fade ends (main-4 run
-    /// `track`: 297 ms). The same file opens the same cached buffer (`0x535cb0`), which the play call stops and
-    /// restarts (main-2 run `track`). Message 141 drops the handle (`0x627850`), so the next start fades nothing
-    /// (sound-volume-6, overlap-2.txt).
+    /// the playing track went aside as [`Channel::FadingBgm`]. A track already fading keeps its own fade and another
+    /// steady track fades over [`MUSIC_CUT_MS`]. The same steady track stays, and the start restarts it.
     pub fn set_music_aside(&mut self, track: &str) -> bool {
         let same = self.music_track.as_deref() == Some(track);
         self.music_track = Some(track.into());
@@ -595,19 +495,9 @@ impl Feeder {
         true
     }
 
-    /// Makes way for voice file `voice`, as [`Self::set_music_aside`] does for a track: a voice fading out after a
-    /// cut that still sounds goes aside as [`Channel::FadingVoice`] with its own fade, another steady voice goes aside
-    /// fading out over [`MUSIC_CUT_MS`], and the same steady voice, or none, stays for the start to cut and restart.
-    /// Then sets `volumes`, the next voice's, when given. Returns whether it set the voice aside. Call it before
-    /// [`Self::start`].
-    ///
-    /// The voice set aside takes [`Volumes::fading_voice`] before the lanes swap, so no grain the mixer takes between
-    /// the two plays it at the next voice's volume.
-    ///
-    /// On the PC a voice that starts within a cut's 300 ms plays over the fading one (script-fixes-34, voice-1.txt).
-    /// Every voice, the backlog's replay too (`0x64e4d0`), starts through the play call `0x6277d0` on channel 9, which
-    /// fades the channel's handle over 300 ms first (`0x627850(9, 0x12c)` -> `0x64a9f0`); the same file reopens the
-    /// cached buffer and restarts it (backlog-14 run 2: a second click on one entry).
+    /// Makes way for voice file `voice`, as [`Self::set_music_aside`] does for a track, then sets `volumes`, the next
+    /// voice's. Call it before [`Self::start`]. The voice set aside takes [`Volumes::fading_voice`] before the lanes
+    /// swap, so no grain plays it at the next voice's volume.
     pub fn set_voice_aside(&mut self, voice: &str, volumes: Option<Volumes>) -> bool {
         let same = self.voice.as_deref() == Some(voice);
         self.voice = Some(voice.into());
@@ -655,12 +545,8 @@ impl Feeder {
         true
     }
 
-    /// When an effect sounds, sets it aside as [`Channel::FadingSe`], fading out over `frames`, and points
-    /// [`Channel::Se`] at the other lane, cutting what still faded there. Returns whether it did. Call it before the
-    /// new effect's volume and [`Self::start`].
-    ///
-    /// The PC's play call (`0x6277d0`) fades what the channel plays over 300 ms (`0x627850(ch, 0x12c)`) as the new
-    /// file starts on it.
+    /// Sets a sounding effect aside as [`Channel::FadingSe`], fading out over `frames`, and cuts what still faded
+    /// there. Returns whether it did. Call it before the new effect's volume and [`Self::start`].
     pub fn set_effect_aside(&mut self, frames: u32) -> bool {
         let effects = self.shared.index(Channel::Se);
         let lane = &self.shared.lanes[effects];
@@ -675,14 +561,11 @@ impl Feeder {
         true
     }
 
-    /// Whether `channel` takes no more PCM: it ended, was stopped, or finished its fade-out. Its decoder can go.
     #[must_use]
     pub fn closed(&self, channel: Channel) -> bool {
         !self.lane(channel).open.load(Ordering::Relaxed)
     }
 
-    /// Sets the kind volumes as Config's sliders move them: what plays takes them at the mixer's next grain, and what
-    /// starts later plays at them. A new voice's volumes go with it, through [`Self::set_voice_aside`].
     pub fn set_volumes(&mut self, volumes: Volumes) {
         self.volumes = volumes;
         let shared = &self.shared;
@@ -706,13 +589,10 @@ impl Feeder {
     }
 
     /// Moves `channel`'s play volume to `volume` (1 = the PC's 100) over `frames` output frames, in a straight line.
-    /// The gain follows [`pc_gain`] of play volume times the channel's kind volume.
     pub fn fade(&mut self, channel: Channel, volume: f32, frames: u32) {
         self.set_fade(channel, volume, frames, false);
     }
 
-    /// Moves `channel`'s play volume from silence to `volume` over `frames` output frames, as the PC's play call fades
-    /// a sound in (`0x64a970`'s fade-in ms), whatever the channel played before.
     pub fn rise(&mut self, channel: Channel, volume: f32, frames: u32) {
         self.set_fade(channel, volume, frames, true);
     }
@@ -727,29 +607,21 @@ impl Feeder {
         lane.fade_sequence.fetch_add(1, Ordering::Release);
     }
 
-    /// Whether `channel` sounds: started and not yet ended, or with frames still to mix.
     #[must_use]
     pub fn sounds(&self, channel: Channel) -> bool {
         self.lane(channel).sounds()
     }
 
-    /// Frames of `channel`'s file already mixed.
     #[must_use]
     pub fn played(&self, channel: Channel) -> usize {
         self.lane(channel).played()
     }
 
-    /// Frames of `channel` pushed and not yet mixed, so a feeder can keep a channel ahead.
     #[must_use]
     pub fn queued(&self, channel: Channel) -> usize {
         self.lane(channel).queued()
     }
 
-    /// Plays clip `index` once from the next grain, over whatever plays. An empty clip plays nothing and takes no lane.
-    ///
-    /// # Errors
-    ///
-    /// When no clip has this index, or [`SHOT_QUEUE`] plays already wait for the next grain.
     pub fn one_shot(&mut self, index: usize) -> Result<(), Error> {
         let shared = &self.shared;
         let Some(clip) = shared.clips.get(index) else {
@@ -769,19 +641,16 @@ impl Feeder {
         Ok(())
     }
 
-    /// Frames `channel`'s ring can take now.
     #[must_use]
     pub fn free(&self, channel: Channel) -> usize {
         RING_FRAMES - self.lane(channel).used()
     }
 
-    /// Output frames where an open channel had no samples ready, since the mixer was made.
     #[must_use]
     pub fn underruns(&self) -> u64 {
         self.shared.underruns.load(Ordering::Relaxed)
     }
 
-    /// A handle that reads the underrun count from another thread.
     #[must_use]
     pub fn meter(&self) -> Meter {
         Meter {
@@ -794,21 +663,19 @@ impl Feeder {
     }
 }
 
-/// Reads the mixer's underrun count from any thread.
 #[derive(Clone, Debug)]
 pub struct Meter {
     shared: Arc<Shared>,
 }
 
 impl Meter {
-    /// Output frames where an open channel had no samples ready, since the mixer was made.
     #[must_use]
     pub fn underruns(&self) -> u64 {
         self.shared.underruns.load(Ordering::Relaxed)
     }
 
     /// Per lane, the channel using it now and the output frames where it was open and empty. The counts stay with
-    /// their lane when a pair of channels swaps lanes, so a caller that keeps the last counts can subtract them.
+    /// their lane when a pair of channels swaps lanes.
     #[must_use]
     pub fn starved(&self) -> [(Channel, u64); LANES] {
         let mut lanes = [(Channel::Bgm, 0); LANES];
@@ -819,43 +686,34 @@ impl Meter {
         lanes
     }
 
-    /// Frames of `channel` pushed and not yet mixed.
     #[must_use]
     pub fn queued(&self, channel: Channel) -> usize {
         self.shared.lanes[self.shared.index(channel)].queued()
     }
 
-    /// Whether `channel` sounds: started and not yet ended, or with frames still to mix.
     #[must_use]
     pub fn sounds(&self, channel: Channel) -> bool {
         self.shared.lanes[self.shared.index(channel)].sounds()
     }
 
-    /// Frames of `channel`'s file already mixed.
     #[must_use]
     pub fn played(&self, channel: Channel) -> usize {
         self.shared.lanes[self.shared.index(channel)].played()
     }
 }
 
-/// The mixer's own view of a channel.
 #[derive(Debug)]
 struct Track {
     generation: u32,
     fade_sequence: u32,
-    /// Frames mixed since the track started.
     position: u64,
-    /// The kind volume, 0-100.
     kind: f32,
-    /// The play volume, 1 = the PC's 100.
     play: f32,
     target: f32,
-    /// Play volume added per frame while `fade_left` frames of a fade remain.
     step: f32,
     fade_left: u32,
-    /// The gain of `play` on the PC's curve.
     gain: f32,
-    /// Whether the gain is `play * kind / 100` itself, as a movie's, and not on the PC's curve.
+    /// Whether the gain is `play * kind / 100`, as a movie's, and not on the PC's curve.
     linear: bool,
 }
 
@@ -868,7 +726,6 @@ impl Track {
         }
     }
 
-    /// The gain of volume `volume` (0-100): the PC's curve, or the movies' linear gain.
     fn curve(&self, volume: f32) -> f32 {
         if self.linear {
             volume / 100.0
@@ -892,7 +749,6 @@ impl Track {
         }
     }
 
-    /// Takes up a fade the feeder finished writing since the last grain.
     fn sync_fade(&mut self, lane: &Lane) {
         let sequence = lane.fade_sequence.load(Ordering::Acquire);
         if sequence == self.fade_sequence || sequence % 2 == 1 {
@@ -923,8 +779,6 @@ impl Track {
         self.step = (target - self.play) / frames;
     }
 
-    /// Takes up a kind volume the feeder set since the last grain: the gain jumps to it (assumed: how the PC moves a
-    /// playing buffer on a slider's move is unread).
     fn sync_kind(&mut self, lane: &Lane) {
         let kind = f32::from_bits(lane.kind.load(Ordering::Relaxed));
         if kind.to_bits() == self.kind.to_bits() {
@@ -943,8 +797,6 @@ impl Track {
         frames.min(usize::try_from(self.fade_left).unwrap_or(usize::MAX))
     }
 
-    /// Moves play volume `frames` along the fade, at most [`Self::segment`]'s, and returns the gain added per frame
-    /// to reach the curve at the end.
     fn advance(&mut self, frames: usize) -> f32 {
         if self.fade_left == 0 || frames == 0 {
             return 0.0;
@@ -952,7 +804,6 @@ impl Track {
         self.fade_left = self
             .fade_left
             .saturating_sub(u32::try_from(frames).unwrap_or(u32::MAX));
-        // Lossy only past 2^24 frames, see `sync_fade`.
         #[expect(clippy::cast_precision_loss, reason = "see above")]
         let length = frames as f32;
         self.play = if self.fade_left == 0 {
@@ -966,17 +817,13 @@ impl Track {
     }
 }
 
-/// A one-shot playing in a lane.
 #[derive(Clone, Copy, Debug)]
 struct Voice {
     clip: usize,
     position: usize,
-    /// The count of one-shots started before this one, so the oldest gives way.
     order: u64,
 }
 
-/// The output side: mixes up to seven channels and the one-shots into interleaved stereo 16-bit frames at one sample
-/// rate.
 #[derive(Debug)]
 pub struct Mixer {
     shared: Arc<Shared>,
@@ -991,19 +838,16 @@ impl Mixer {
         self.shared.rate
     }
 
-    /// Frames of `channel` mixed since it started.
     #[must_use]
     pub fn position(&self, channel: Channel) -> u64 {
         self.tracks[self.shared.index(channel)].position
     }
 
-    /// One-shots playing now.
     #[must_use]
     pub fn one_shots(&self) -> usize {
         self.voices.iter().flatten().count()
     }
 
-    /// Fills `out` (interleaved stereo) with the next `out.len() / 2` frames of the mix. Sums clamp to 16 bits.
     pub fn mix(&mut self, out: &mut [i16]) {
         self.start_shots();
         let mut sums = [[0_i32; 2]; 1024];
@@ -1038,7 +882,6 @@ impl Mixer {
             .fetch_add(underruns as u64, Ordering::Relaxed);
     }
 
-    /// Gives each queued play a free lane, or the oldest one's.
     fn start_shots(&mut self) {
         let shared = &self.shared;
         let tail = shared.shot_tail.load(Ordering::Acquire);
@@ -1046,7 +889,6 @@ impl Mixer {
         while head != tail {
             let clip = shared.shots[head % SHOT_QUEUE].load(Ordering::Relaxed);
             head = head.wrapping_add(1);
-            // `None` orders before any `Some`, so a free lane wins over the oldest.
             let lane = (0..ONE_SHOT_LANES)
                 .min_by_key(|&lane| self.voices[lane].map(|voice| voice.order))
                 .unwrap_or(0);
@@ -1083,8 +925,6 @@ impl Mixer {
     }
 }
 
-/// Adds one channel's next `sums.len()` frames to `sums`, marking frames where it was open but empty, and returns
-/// how many there were.
 fn mix_track(track: &mut Track, lane: &Lane, sums: &mut [[i32; 2]], starved: &mut [bool]) -> usize {
     let generation = lane.generation.load(Ordering::Acquire);
     let mut head = if generation == track.generation {
@@ -1148,7 +988,6 @@ fn mix_track(track: &mut Track, lane: &Lane, sums: &mut [[i32; 2]], starved: &mu
     dry
 }
 
-/// `sample * gain`, rounded. At gain 1 the sample passes through unchanged.
 fn scale(sample: i16, gain: f32) -> i32 {
     #[expect(
         clippy::cast_possible_truncation,
@@ -1180,7 +1019,6 @@ mod tests {
         assert_eq!(feeder.played(Channel::Voice), 100);
         assert_eq!(feeder.meter().played(Channel::Voice), 100);
 
-        // The file before it is still queued: none of it counts for the one that starts.
         feeder.start(Channel::Voice);
         feeder.push(Channel::Voice, format, &[1; 600]).unwrap();
         assert_eq!(feeder.played(Channel::Voice), 0);
@@ -1273,7 +1111,6 @@ mod tests {
             .push(Channel::Bgm, STEREO, &[1_000, -1_000, 3, -3])
             .unwrap();
         feeder.play(Channel::Bgm);
-        // Play volume 50 at kind 100: -10 dB.
         assert_eq!(mix(&mut mixer, 2), [316, -316, 1, -1]);
     }
 
@@ -1323,8 +1160,6 @@ mod tests {
         assert_eq!(left, [5_000, 10_000]);
     }
 
-    /// The PC's play call fades a new sound in from silence (`0x64a970`'s fade-in ms): a rise starts at 0 even when
-    /// the channel played loud and no grain mixed since.
     #[test]
     fn a_rise_starts_from_silence_whatever_played_before() {
         let (mut feeder, mut mixer) = mixer(RATE, Vec::new(), Volumes::FULL);
@@ -1552,7 +1387,6 @@ mod tests {
         assert_eq!(mix(&mut mixer, 1), [1_905, 1_905]);
     }
 
-    /// The SE test plays at the effects' volume, a second press over the first, and leaves the effect channel alone.
     #[test]
     fn an_effect_clip_plays_at_the_effects_volume_over_itself() {
         let clip = Clip::new(ClipKind::Effect, MONO, vec![10_000; 3], RATE).unwrap();
@@ -1577,7 +1411,6 @@ mod tests {
 
     #[test]
     fn a_movie_plays_at_the_pcs_movie_buffer_volume() {
-        // The PC's SetVolume on `mv_01e`'s buffer, in hundredths of a dB, truncated as dsound's integer takes it.
         #[expect(
             clippy::cast_possible_truncation,
             reason = "the PC truncates to an integer"
@@ -1586,7 +1419,6 @@ mod tests {
         assert_eq!(hundredths, -193);
     }
 
-    /// Config's preview sounds at the movies' linear gain, and a Movie slider's move reaches it at the next grain.
     #[test]
     fn the_preview_plays_at_the_movie_gain_and_takes_the_slider_at_once() {
         let (mut feeder, mut mixer) = mixer(RATE, Vec::new(), Volumes::PC);
@@ -1614,7 +1446,6 @@ mod tests {
             feeder.end(channel);
             heard.push(mix(&mut mixer, 1)[0]);
         }
-        // -12.1 dB, -3.6 dB, -3.136 dB: the PC's SetVolume -1210, -360, -313.
         assert_eq!(heard, [2_483, 6_607, 6_969]);
     }
 
@@ -1624,13 +1455,11 @@ mod tests {
         feeder.start(Channel::Bgm);
         feeder.push(Channel::Bgm, MONO, &[10_000; 1_000]).unwrap();
         feeder.play(Channel::Bgm);
-        // `<sound volume='0.3' fade-time=..>`: play volume 100 -> 30.
         feeder.fade(Channel::Bgm, 0.3, 1_000);
         let left: Vec<i16> = mix(&mut mixer, 500).into_iter().step_by(2).collect();
         // Halfway, play volume 65: v = 65 x 45 / 100 = 29.25, -20.02 dB.
         assert_eq!(left[499], 997);
         let right: Vec<i16> = mix(&mut mixer, 500).into_iter().step_by(2).collect();
-        // At the end, v = 13.5: -29.92 dB.
         assert_eq!(right[499], 319);
     }
 
@@ -1646,7 +1475,6 @@ mod tests {
         feeder.start(Channel::Bgm);
         feeder.push(Channel::Bgm, MONO, &[10; 6]).unwrap();
         feeder.play(Channel::Bgm);
-        // The old track's fade takes the two frames it still lacks on its own lane.
         feeder.push(Channel::FadingBgm, MONO, &[1_000; 8]).unwrap();
         assert!(feeder.closed(Channel::FadingBgm));
         let left: Vec<i16> = mix(&mut mixer, 6).into_iter().step_by(2).collect();
@@ -1754,8 +1582,6 @@ mod tests {
         assert_eq!(left, [10_093]);
     }
 
-    /// A backlog replay over a voice still sounding: another voice fades the old one out over 300 ms under it, as the
-    /// PC's play call does on channel 9 (`0x6277d0`); the same voice cuts and restarts (backlog-14 run 2).
     #[test]
     fn a_new_voice_fades_a_steady_one_out_over_300_ms_and_the_same_one_restarts() {
         let cut = usize::try_from(millis_frames(MUSIC_CUT_MS, RATE)).unwrap();
@@ -1784,8 +1610,6 @@ mod tests {
         assert_eq!(left[cut + 5], 0, "and gone after 300 ms");
     }
 
-    /// main-4 run `track`: the old buffer steps from 45 to 0 over 297 ms after the new start, the new one starts at
-    /// -1210 (45) with no rise.
     #[test]
     fn a_new_track_fades_a_steady_one_out_over_300_ms_on_the_pcs_curve() {
         let cut = usize::try_from(millis_frames(MUSIC_CUT_MS, RATE)).unwrap();
@@ -1808,7 +1632,6 @@ mod tests {
             feeder.closed(Channel::FadingBgm),
             "the queue covers the fade"
         );
-        // The Vita's grains: the mixer puts the gain on the curve at each grain's end and at the fade's.
         let grain = 512;
         let mut left = Vec::new();
         while left.len() < cut + 100 {
@@ -1862,7 +1685,6 @@ mod tests {
         let fresh: Vec<i16> = mix(&mut mixer, 1).into_iter().step_by(2).collect();
         let at_45 = i16::try_from(scale(10_000, pc_gain(45.0))).unwrap();
         assert_eq!(restarted[0], at_45);
-        // The new track's 10,000 at 45 over the steady one's first fade frame, a step under 45.
         assert!(
             (2 * at_45 - 2..=2 * at_45).contains(&fresh[0]),
             "{}",
@@ -1870,8 +1692,6 @@ mod tests {
         );
     }
 
-    /// Message 143 over a playing effect: the new one starts at once at full volume while the old fades to silence on
-    /// its own lane, and the old is closed once its fade has what it needs.
     #[test]
     fn an_effect_set_aside_fades_out_under_the_next_one() {
         let (mut feeder, mut mixer) = mixer(RATE, Vec::new(), Volumes::FULL);

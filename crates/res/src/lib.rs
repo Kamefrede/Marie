@@ -1,6 +1,5 @@
-//! The VFS over a [`Storage`] and the read queue: positioned reads of at most one chunk, served earliest need-by
-//! first. The platform owns the I/O thread and the clock: it runs [`Queue::serve`] on its thread and passes times in.
-//! Times are microseconds on the caller's clock.
+//! The archives behind a [`Storage`] and the read queue: chunks served earliest need-by first. The platform runs
+//! [`Queue::serve`] on its I/O thread. Times are microseconds on the caller's clock.
 
 pub mod file;
 pub mod manifest;
@@ -16,41 +15,28 @@ use format::cfi::{BLOCK, RotateKey};
 use format::libp::{Entry, Header, IndexBuilder, MergedIndex};
 use format::splice::RENAMED_PICTURES;
 
-/// The archive of the game's own files, which the converter writes (`install::game`), and its key.
 pub const GAME: &str = "game.dat";
 pub const GAME_KEY: RotateKey = RotateKey::ACTA_EST_FABULA;
 
-/// The archive of the pictures and movies the converter made (`install::packs`). It has no cipher.
 pub const PACKS: &str = "packs.dat";
 
-/// Positioned reads from the mounted archives, one handle per archive.
 pub trait Storage: Sync {
-    /// Fills `buf` from `offset` in archive `archive` (mount order).
-    ///
-    /// # Errors
-    /// When the archive cannot be read, or ends before `buf` is full.
     fn read_at(&self, archive: u8, offset: u64, buf: &mut [u8]) -> Result<(), String>;
 }
 
-/// Where [`Queue::serve`] reads chunks from: the mounted archives, or anything else that maps an [`Entry`] to bytes.
 pub trait Source: Sync {
-    /// Reads `len` bytes of `entry` from `start`, a block-aligned offset within it, ready to use.
-    ///
-    /// # Errors
-    /// When the bytes cannot be read.
+    /// `start` is a block-aligned offset within `entry`.
     fn read(&self, entry: Entry, start: u64, len: usize) -> Result<Vec<u8>, String>;
 }
 
 /// `data3`'s title folder, which `data4`'s own hides, and the name [`Vfs::mount_editions`] keeps it under.
 pub const TITLE_FOLDER: &str = "data/screen/title/";
 pub const AMANTES_TITLE_FOLDER: &str = "data/screen/title.aa/";
-/// `data3`'s list of the CG tab, which `data4`'s own hides, and the name [`Vfs::mount_editions`] keeps it under.
+/// `data3`'s CG list, which `data4`'s own hides, and the name [`Vfs::mount_editions`] keeps it under.
 pub const CG_LIST: &str = "data/extra/cg.csv";
 pub const AMANTES_CG_LIST: &str = "data/extra/cg.aa.csv";
-/// The folders of the story's CGs and of Extra's tiles.
 const CG_FOLDERS: [&str; 2] = ["data/picture/event/", "data/picture/event/thumbnl/"];
 
-/// The archives mounted in order into one merged index, each with its cipher key, if it has one.
 pub struct Vfs<S> {
     storage: S,
     keys: Vec<Option<RotateKey>>,
@@ -58,10 +44,6 @@ pub struct Vfs<S> {
 }
 
 impl<S: Storage> Vfs<S> {
-    /// Reads and mounts each archive's index; `keys[n]` is archive `n`'s key, `None` for an archive with no cipher.
-    ///
-    /// # Errors
-    /// When an index cannot be read or is malformed.
     pub fn mount(
         storage: S,
         keys: impl IntoIterator<Item = impl Into<Option<RotateKey>>>,
@@ -78,12 +60,8 @@ impl<S: Storage> Vfs<S> {
         })
     }
 
-    /// The PC's archives as [`Self::mount`] takes them, `data4`'s last, the title folder and the CG list it hides kept
-    /// as [`AMANTES_TITLE_FOLDER`] and [`AMANTES_CG_LIST`], and the pictures it replaces under the names of
-    /// [`format::splice::RENAMED_PICTURES`]. `game.dat`, written from this index, holds them all as its own files.
-    ///
-    /// # Errors
-    /// When an index cannot be read or is malformed.
+    /// Mounts the PC's archives, `data4`'s last. What `data4` hides is kept as [`AMANTES_TITLE_FOLDER`],
+    /// [`AMANTES_CG_LIST`] and the names of [`format::splice::RENAMED_PICTURES`].
     pub fn mount_editions(storage: S, keys: Vec<RotateKey>) -> Result<Self, String> {
         let mut builder = IndexBuilder::new();
         for (archive, key) in (0..).zip(&keys) {
@@ -120,11 +98,8 @@ impl<S: Storage> Vfs<S> {
         self.index.lookup(path)
     }
 
-    /// The copy of `path` that `entry`, the winning one, hides: the last mounted before it. It reads the indexes of the
-    /// archives under `entry`'s again, since the merged index keeps winners only.
-    ///
-    /// # Errors
-    /// When an index cannot be read or is malformed.
+    /// The copy of `path` that `entry`, the winning one, hides. It reads the lower archives' indexes again, since the
+    /// merged index keeps winners only.
     pub fn hidden_by(&self, entry: Entry, path: &str) -> Result<Option<Entry>, String> {
         for (archive, key) in (0..entry.archive).zip(&self.keys).rev() {
             let mut builder = IndexBuilder::new();
@@ -136,11 +111,8 @@ impl<S: Storage> Vfs<S> {
         Ok(None)
     }
 
-    /// Fills `buf` from `start`, a block-aligned offset within `entry`, decrypted. It may read past the entry's end, into
-    /// the padding of its last block.
-    ///
-    /// # Errors
-    /// When the bytes cannot be read.
+    /// Fills `buf` from `start`, a block-aligned offset within `entry`, decrypted. It may read past the entry's end,
+    /// into the padding of its last block.
     pub fn read_into(&self, entry: Entry, start: u64, buf: &mut [u8]) -> Result<(), String> {
         let key = self
             .keys
@@ -193,7 +165,6 @@ fn read_index(
 }
 
 impl<S: Storage> Source for Vfs<S> {
-    /// Reads and decrypts `len` bytes of `entry` from `start`, a block-aligned offset within it.
     fn read(&self, entry: Entry, start: u64, len: usize) -> Result<Vec<u8>, String> {
         let mut bytes = vec![0; len];
         self.read_into(entry, start, &mut bytes)?;
@@ -203,12 +174,7 @@ impl<S: Storage> Source for Vfs<S> {
     }
 }
 
-/// The next chunk of request `tag` from the channel [`Queue::serve`]'s sink feeds.
-///
-/// Chunks of other tags are dropped: they belong to requests that failed and were cancelled after the I/O thread had already served them.
-///
-/// # Errors
-/// When the I/O thread stopped.
+/// Chunks of other tags are dropped: they belong to requests cancelled after the I/O thread had served them.
 pub fn next_chunk(chunks: &mpsc::Receiver<Chunk>, tag: u32) -> Result<Chunk, mpsc::RecvError> {
     loop {
         let chunk = chunks.recv()?;
@@ -218,12 +184,10 @@ pub fn next_chunk(chunks: &mpsc::Receiver<Chunk>, tag: u32) -> Result<Chunk, mps
     }
 }
 
-/// One served chunk of a request: the bytes of `entry` from `index * chunk` on, decrypted.
 #[derive(Debug)]
 pub struct Chunk {
     pub tag: u32,
     pub index: u32,
-    /// The request's last chunk.
     pub last: bool,
     pub bytes: Result<Vec<u8>, String>,
     pub queued_at: u64,
@@ -249,19 +213,15 @@ struct State {
     closed: bool,
 }
 
-/// The read queue. Share it between the threads that request and the one I/O thread that serves.
 pub struct Queue {
     chunk: u32,
     state: Mutex<State>,
     ready: Condvar,
 }
 
-/// The read size the architecture starts from, until the art benchmark sets it.
 pub const DEFAULT_CHUNK: u32 = 64 * 1024;
 
 impl Queue {
-    /// # Panics
-    /// When `chunk` is zero or not a whole number of cipher blocks.
     #[must_use]
     pub fn new(chunk: u32) -> Self {
         assert!(
@@ -280,16 +240,14 @@ impl Queue {
         self.chunk
     }
 
-    /// Queues `entry` as a sequence of chunks under `tag`: chunk `n` must be ready by `need_by + n * step`. Returns
-    /// the chunk count.
+    /// Queues `entry` as chunks under `tag`: chunk `n` must be ready by `need_by + n * step`. Returns the chunk count.
     pub fn request(&self, tag: u32, entry: Entry, need_by: u64, step: u64, now: u64) -> u32 {
         let chunks = self.push(&mut self.lock(), tag, entry, need_by, step, now);
         self.ready.notify_one();
         chunks
     }
 
-    /// Queues every `(tag, entry)` under one lock, all due by `need_by` with no step between chunks, so the I/O
-    /// thread serves nothing else between them that is due later.
+    /// Queues every `(tag, entry)` under one lock, so the I/O thread serves nothing due later between them.
     pub fn request_batch(
         &self,
         requests: impl IntoIterator<Item = (u32, Entry)>,
@@ -332,14 +290,12 @@ impl Queue {
         chunks
     }
 
-    /// Drops every queued chunk of `tag`; a chunk already being read still completes.
     pub fn cancel(&self, tag: u32) {
         self.lock()
             .heap
             .retain(|Reverse(pending)| pending.tag != tag);
     }
 
-    /// Makes [`Queue::serve`] return once its current chunk is done; queued chunks are dropped.
     pub fn close(&self) {
         let mut state = self.lock();
         state.closed = true;
@@ -348,7 +304,6 @@ impl Queue {
         self.ready.notify_all();
     }
 
-    /// The I/O loop: waits for a request, reads the earliest need-by chunk, hands it to `sink`, until closed.
     pub fn serve(&self, source: &impl Source, now: impl Fn() -> u64, mut sink: impl FnMut(Chunk)) {
         while let Some(pending) = self.next() {
             let (archive, offset, size) = pending.entry;
@@ -421,7 +376,6 @@ mod tests {
     #[test]
     fn earliest_need_by_first_and_streams_interleave_behind_tiles() {
         let queue = Queue::new(64);
-        // A 200-byte stream is four chunks due at 1000, 1100, 1200, 1300; then two one-chunk tiles due at 1050.
         assert_eq!(queue.request(9, entry(200), 1000, 100, 0), 4);
         assert_eq!(queue.request(1, entry(10), 1050, 0, 5), 1);
         assert_eq!(queue.request(2, entry(64), 1050, 0, 5), 1);
@@ -484,10 +438,8 @@ mod tests {
         };
         queue.request(1, entry(256), 0, 0, 0);
         assert_eq!(next_chunk(&chunks, 1).map(|chunk| chunk.index), Ok(0));
-        // The consumer fails here (its texture allocation, on the Vita) and cancels the rest of request 1.
         queue.cancel(1);
         queue.request(2, entry(100), 0, 0, 0);
-        // 100 bytes read as whole cipher blocks: 64 and 48.
         let mut served = Vec::new();
         loop {
             let chunk = next_chunk(&chunks, 2).expect("the I/O thread runs");

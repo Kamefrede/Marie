@@ -1,6 +1,5 @@
 use gfx::{Blend, DrawList, Filter, Pass, Program, Quad, Renderer as _, Source, Target};
 
-/// Texels the cases filter, straight and opaque.
 const TEXELS: [[u8; 3]; 5] = [
     [0, 0, 0],
     [255, 255, 255],
@@ -9,7 +8,6 @@ const TEXELS: [[u8; 3]; 5] = [
     [128, 128, 128],
 ];
 
-/// `TEXELS` drawn side by side through `filter` with no blend: each texel's filtered colour.
 fn draw(renderer: &mut render_wgpu::Renderer, filter: Filter) -> Vec<[u8; 3]> {
     let rgba: Vec<u8> = TEXELS
         .iter()
@@ -47,8 +45,6 @@ fn draw(renderer: &mut render_wgpu::Renderer, filter: Filter) -> Vec<[u8; 3]> {
         .collect()
 }
 
-/// Black and white side by side, drawn through `filter` as one pixel halfway between them: the blend of the two
-/// filtered texels, as the PC samples its baked picture.
 fn draw_between(renderer: &mut render_wgpu::Renderer, filter: Filter) -> [u8; 3] {
     let texture = renderer
         .upload(2, 1, &[0, 0, 0, 255, 255, 255, 255, 255])
@@ -79,8 +75,7 @@ fn draw_between(renderer: &mut render_wgpu::Renderer, filter: Filter) -> [u8; 3]
     [red, green, blue]
 }
 
-/// Black and white at col's full weight, blended halfway: the PC's mean of the two baked texels, (0 + 255) / 2,
-/// (0 + 254) / 2, (0 + 253) / 2. Filtering the sampled mid grey instead gives 254, 161, 0.
+/// The mean of the two baked texels. Filtering the sampled mid grey instead gives 254, 161, 0.
 fn between_failure(renderer: &mut render_wgpu::Renderer, hls: [u8; 3]) -> Option<String> {
     let between = draw_between(renderer, Filter::Col { weight: 255, hls });
     let pc = [127.5, 127.0, 126.5];
@@ -91,8 +86,7 @@ fn between_failure(renderer: &mut render_wgpu::Renderer, hls: [u8; 3]) -> Option
     off.then(|| format!("between black and white: {between:?}, want {pc:?}"))
 }
 
-/// Red 220, green 251, blue 0, whose luminance sum lies just over 213, at col's full weight: the PC's table entry
-/// 213. One f32 sum truncates it to 212.
+/// Red 220, green 251, blue 0 has a luminance sum just over 213. One f32 sum truncates it to 212.
 fn luminance_failure(renderer: &mut render_wgpu::Renderer, hls: [u8; 3]) -> Option<String> {
     let filter = Filter::Col { weight: 255, hls };
     let texture = renderer.upload(1, 1, &[220, 251, 0, 255]).unwrap();
@@ -129,8 +123,6 @@ fn luminance_failure(renderer: &mut render_wgpu::Renderer, hls: [u8; 3]) -> Opti
     (got != want).then(|| format!("luminance 213: {got:?}, want {want:?}"))
 }
 
-/// Runs on the main thread (`harness = false`), as `mask` does: Dozen faults at exit when opened from a harness thread.
-/// The expected colours are picture-filters-2's model.py of the PC's bake (evidence/picture-filters-3/scripts/expect.py).
 fn main() {
     let mut renderer = render_wgpu::Renderer::headless(render_wgpu::Grid::Display).unwrap();
     let orange = [27, 127, 255];

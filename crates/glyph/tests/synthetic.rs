@@ -1,7 +1,5 @@
-//! Renders synthetic outlines and requires FreeType 2.7.1's exact bytes. The expected files came from the 2.7.1
-//! smooth renderer (32-bit build) through `FT_Outline_Get_Bitmap`, placed as `ftsmooth.c` places a glyph; FreeType
-//! 2.15.0 renders all three differently. Each file holds i32 left, top, width and rows (little endian), then the
-//! coverage bytes, top row first.
+//! The expected files came from FreeType 2.7.1's smooth renderer (32-bit build). Each holds i32 left, top, width and
+//! rows (little endian), then the coverage bytes, top row first.
 
 use glyph::raster::{Bitmap, EVEN_ODD_FILL, Outline, TAG_CUBIC, TAG_ON, Vector, render};
 
@@ -36,7 +34,6 @@ fn tilted_square_matches_freetype_2_7_1() {
     );
 }
 
-/// Two cubic circles, the inner one wound the other way, as a CFF "o" is built.
 #[test]
 fn cubic_ring_matches_freetype_2_7_1() {
     let (cx, cy) = (1203, -211);
@@ -81,8 +78,7 @@ fn cubic_ring_matches_freetype_2_7_1() {
     );
 }
 
-/// All off-curve conic points, so every on-curve point is implicit, filled even-odd: the TrueType path the game's CFF
-/// fonts never take.
+/// All off-curve conic points, filled even-odd: the TrueType path the game's CFF fonts never take.
 #[test]
 fn conic_blob_matches_freetype_2_7_1() {
     let points = points(&[

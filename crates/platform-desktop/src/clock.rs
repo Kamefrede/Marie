@@ -1,10 +1,9 @@
-//! The player's local clock. The standard library gives UTC alone, and this crate holds no unsafe code to call the
-//! system's own functions, so the system's date command gives the zone.
+//! The standard library gives UTC alone, and this crate holds no unsafe code to call the system's own functions, so
+//! the system's date command gives the zone.
 
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// The local time in seconds since 1970, or UTC with a line on the console when the system tells no zone.
 pub fn local_seconds() -> u64 {
     let utc = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -31,7 +30,6 @@ fn zone() -> Result<i64, String> {
     offset_seconds(text.trim()).ok_or_else(|| format!("no zone in {:?}", text.trim()))
 }
 
-/// The seconds of `+0530` or `+05:30` ahead of UTC.
 fn offset_seconds(zone: &str) -> Option<i64> {
     let digits = zone.get(1..)?.replace(':', "");
     let hours: i64 = digits.get(..2)?.parse().ok()?;

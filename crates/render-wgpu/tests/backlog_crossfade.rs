@@ -1,6 +1,3 @@
-//! The backlog's open, drawn: one plain overlap blends the story out over the whole new screen, so half way a pixel
-//! under the backlog's five opaque layers is the mean of the story and the backlog, as the PC's `EFFECT_overlap`.
-
 use gfx::{CaptureSlot, Renderer as _, TextureId, WIDTH};
 use scene::{Content, Layer, Scene, Tile, Tween};
 
@@ -41,7 +38,6 @@ fn assert_near(got: [u8; 3], want: [u8; 3], what: &str) {
     assert!(close, "{what}: {got:?}, want {want:?}");
 }
 
-/// Runs on the main thread (`harness = false`), as `crossfade` does.
 fn main() {
     let mut renderer = render_wgpu::Renderer::headless(render_wgpu::Grid::Display).unwrap();
     let solid = |renderer: &mut render_wgpu::Renderer, rgba: [u8; 4]| {

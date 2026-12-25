@@ -26,8 +26,6 @@ fn draw(renderer: &mut render_wgpu::Renderer, quads: Vec<Quad>) -> Vec<u8> {
     renderer.read_frame().unwrap()
 }
 
-/// A texel with mask value `mask` drawn with the weight program over black: the display's top-left pixel keeps
-/// `clamp(255 - m + sweep, 0, 255)`, the weight the PC's `EFFECT_overlap` gives the old screen.
 fn weight(renderer: &mut render_wgpu::Renderer, mask: u8, sweep: i16) -> u8 {
     let texture = renderer.upload(1, 1, &[0, 0, 0, mask]).unwrap();
     let frame = draw(
@@ -43,9 +41,7 @@ fn weight(renderer: &mut render_wgpu::Renderer, mask: u8, sweep: i16) -> u8 {
     frame[0]
 }
 
-/// The PC's two `EFFECT_overlap` draws, each written to the 8-bit target, as mask-fix-9's `predict.py` models
-/// them: the new byte `n` scaled by `1 - w` and rounded, then `w` times the old byte `o` added and rounded. Neither
-/// sum can land on a half: both are whole multiples of 1/255. Also whether the second sum's fraction sits within
+/// The PC's two mask draws, each rounded to the 8-bit target. Also whether the second sum's fraction sits within
 /// [`SOURCE_STEP`] above a half, where a blend unit that keeps 12 fractional bits of its source rounds down.
 fn two_step(new: u8, old: u8, weight: u8) -> (u8, bool) {
     let [new, old, weight] = [new, old, weight].map(u32::from);
@@ -56,12 +52,9 @@ fn two_step(new: u8, old: u8, weight: u8) -> (u8, bool) {
     (u8::try_from(sum).unwrap(), truncatable)
 }
 
-/// One step of a blend source kept to 12 fractional bits, in bytes. The desktop host (D3D12 on an RTX 3060, under
-/// Dozen) blends that way: mask-fix-10 fitted it on all 786,432 values of this test, and mask-fix-9 on 99.81% of the
-/// PC's own mask pixels grabbed on the same host. The Vita's precision is measured on the Vita, not here.
+/// One step of a blend source kept to 12 fractional bits, in bytes. D3D12 on an NVIDIA GPU blends that way.
 const SOURCE_STEP: f64 = 255.0 / 4096.0;
 
-/// A deterministic spread of bytes: Knuth's multiplicative hash of the index.
 const fn byte(index: u32, salt: u32) -> u8 {
     index
         .wrapping_add(salt)
@@ -69,8 +62,6 @@ const fn byte(index: u32, salt: u32) -> u8 {
         .to_be_bytes()[0]
 }
 
-/// Every pixel of a 256x256 block gets its own new, old and mask bytes: the new picture drawn opaque, then the
-/// weight pass ([`Blend::Fade`]) and the old-picture pass ([`Blend::Sum`]) over it, as `scene` draws a mask.
 fn two_step_block(renderer: &mut render_wgpu::Renderer, sweep: i16) {
     let pixels = SIDE * SIDE;
     let new: Vec<u8> = (0..pixels)
@@ -125,11 +116,11 @@ fn two_step_block(renderer: &mut render_wgpu::Renderer, sweep: i16) {
     );
 }
 
-/// Runs on the main thread (`harness = false`): under WSL, a process that opened Dozen from a test-harness thread
-/// faults at exit (SIGSEGV even with the renderer leaked); the same open and drop on the main thread exits 0.
+/// On the main thread (`harness = false`): under WSL, a process that opened Dozen from a test-harness thread faults at
+/// exit.
 fn main() {
     let mut renderer = render_wgpu::Renderer::headless(render_wgpu::Grid::Display).unwrap();
-    // (mask byte, sweep byte, expected byte): the PC's 8-bit stages, clamp(255 - m + sweep, 0, 255), exactly.
+    // (mask byte, sweep byte, expected byte)
     let cases = [
         (255, 255, 255),
         (0, -255, 0),

@@ -1,5 +1,3 @@
-//! A PNG decoded into rows wider than its pixels matches the packed decode row for row.
-
 fn grey_png(width: u32, height: u32) -> Vec<u8> {
     let mut file = Vec::new();
     let mut encoder = png::Encoder::new(&mut file, width, height);

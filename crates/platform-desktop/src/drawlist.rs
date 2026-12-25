@@ -1,11 +1,9 @@
-//! `--drawlist <file> --at-ms <times>`: the draw list at exact engine times, in the PC recorder's record
-//! (research/drawlist.md). A time's list is the scene of the last frame at or before it, drawn at the time itself;
-//! the text the frame drew is laid over it, the message window's art and page text faded for the time. A time may
-//! name the two tween passes before it, `ms@prev@prevprev`, as `drawlist-diff --times` prints the PC's: the window's
-//! elements land two passes late. A pass not named is one PC pass ([`engine::PASS`]) before the time or pass after it, as
-//! the live engine takes them. A fourth
-//! value names the time the page's reveal is sampled at, the PC's reveal clock for that frame (`dl_frame`'s `now`); not
-//! named, the time of the frame the time shows, as the live engine samples it.
+//! `--drawlist <file> --at-ms <times>`: the draw list at exact engine times, in the PC recorder's record. A time's
+//! list is the scene of the last frame at or before it, drawn at the time itself.
+//!
+//! A time may name the two tween passes before it and its reveal time, `ms@prev@prevprev@reveal`: the window's
+//! elements land two passes late. A pass not named is one [`engine::PASS`] before the next, and a reveal not named is
+//! the frame's own time.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -18,27 +16,23 @@ use scene::Mark;
 use scene::Micros;
 use scene::Scene;
 
-/// What a frame drew, and how to draw its scene and its page text at a record's time and two passes before.
 pub struct Shown<'a, S, W, L> {
     pub list: &'a DrawList,
     pub scene_at: S,
     pub window_at: W,
-    /// Every mark's quads but the page's, in the marks' order, for the texts a time's scene shows.
     pub texts_at: L,
 }
 
 pub struct Recorder {
     out: BufWriter<File>,
-    /// Requested engine times in us, ascending, each followed by the times of the two tween passes before it and the
-    /// page reveal's time.
+    /// In us, ascending: each time, the two tween passes before it and the page reveal's time.
     times: Vec<[u64; 4]>,
     next: usize,
     lines: String,
 }
 
-/// Engine times in us from `ms,ms,...` (each ms may carry a fraction, as `drawlist-diff --times` prints frame times
-/// such as 7533.333, and the times of the two passes before it after `@`s) or `from..to` (every whole ms between,
-/// both ends included) or `from..to:step`, each with the times of its two passes before and its reveal time.
+/// Engine times in us from `ms,ms,...`, `from..to` (every whole ms, both ends included) or `from..to:step`. Each ms
+/// may carry a fraction and, after `@`s, its passes and reveal time.
 pub fn parse_times(spec: &str) -> Result<Vec<[u64; 4]>, String> {
     let bad = || {
         format!("--at-ms takes ms[@prev[@prevprev[@reveal]]],... or from..to[:step], not {spec}")
@@ -77,7 +71,6 @@ pub fn parse_times(spec: &str) -> Result<Vec<[u64; 4]>, String> {
     Ok(passes)
 }
 
-/// `ms` with up to three decimals, in us.
 fn micros(ms: &str) -> Option<u64> {
     let (whole, fraction) = ms.split_once('.').unwrap_or((ms, ""));
     if fraction.len() > 3 || !fraction.bytes().all(|digit| digit.is_ascii_digit()) {
@@ -102,8 +95,6 @@ impl Recorder {
         self.next == self.times.len()
     }
 
-    /// Writes every requested time that frame `frame` shows, and returns each with its list. `count` gives a movie
-    /// texture's packet count at a clock.
     pub fn frame<S, W, L>(
         &mut self,
         frame: u64,
@@ -133,8 +124,7 @@ impl Recorder {
                 || (shown.window_at)(reveal, prev, prevprev),
                 &(shown.texts_at)(&marks),
             );
-            // The scene captures only at the frame's own time, which a time inside the frame never equals: the
-            // capture the frame took is in the screen the time shows, and names the transition's mask.
+            // The scene captures only at the frame's own time, so a time inside the frame takes the frame's captures.
             let taken: Vec<Pass> = shown
                 .list
                 .passes
@@ -176,7 +166,6 @@ impl Recorder {
     }
 }
 
-/// Where a page call stands in the script: the PC recorder's `page` key.
 #[derive(Clone, Default, PartialEq, Eq, Hash)]
 pub struct Key {
     label: Option<String>,
@@ -194,45 +183,34 @@ impl Key {
     }
 }
 
-/// How long after a page call a PC plan at normal pace clicks it on (`on-call _ms_page from <n> after 1000 revealed`).
 const CLICK_AFTER: Micros = 1_000_000;
 
-/// `--drawlist <file> --at-pages`: at each `_ms_page` and `_ms_pause` call, one `page_key` line per call keyed as the
-/// PC recorder keys its `page` record (label, message index, segment since that message), then the draw list of the
-/// frame after the call, as the PC's record is of the next frame it presents, which `tools page-fold` folds into the `page` record.
+/// `--drawlist <file> --at-pages`: at each `_ms_page` and `_ms_pause` call, a `page_key` line keyed as the PC recorder
+/// keys its `page` record, then the draw list of the frame after the call.
 ///
-/// With `--page-times <pc.jsonl>`, a page whose key the PC's records hold stays on screen as long as the PC's did: the
-/// skip's turn ([`engine::Skip::turn_at`]) waits until the engine's clock has moved on as far as the PC's `t_us` did
-/// from that page to its next, so a fade or pan under the page is caught where the PC caught it.
+/// With `--page-times <pc.jsonl>`, a page the PC's records hold stays on screen as long as the PC's did, so a fade or
+/// pan under it is caught at the same place.
 pub struct Pages {
     out: BufWriter<File>,
     key: Key,
     calls: Vec<(&'static str, Key)>,
-    /// The page calls of the frame before, recorded on this one.
     shown: Vec<(&'static str, Key)>,
     count: u64,
     lines: String,
     holds: HashMap<Key, Micros>,
-    /// `--at-frames`: every frame's list is written, not only a page's.
     every_frame: bool,
     /// When the page last called turns: once it is recorded, and no sooner than the PC turned it.
     turn_at: Option<Micros>,
-    /// The frame of the first `_ms_page` or `_ms_pause` call.
     first_page: Option<u64>,
-    /// `--skip-after-page`: how long after the first page call the skip button is held.
     skip_after_page: Option<u64>,
-    /// `--skip-until`: the page whose call lets the skip button go, as a PC plan's `until-call` releases Ctrl.
     skip_until: Option<Key>,
-    /// Whether `skip_until`'s page was called: from then on every page is clicked on [`CLICK_AFTER`] its call.
     released: bool,
-    /// When the page last called is clicked on, once the skip has let go.
     click_at: Option<Micros>,
-    /// Whether the frame before showed its screen whole: a page too long for the window types on over further screens,
-    /// each turned by its own click and none by a page call.
+    /// A page too long for the window types on over further screens, each turned by its own click and none by a page
+    /// call.
     was_revealed: bool,
 }
 
-/// Each PC `page` record's key and the `t_us` from it to the record after it.
 pub fn page_holds(records: &str) -> HashMap<Key, Micros> {
     let pages: Vec<(Key, Micros)> = records
         .lines()
@@ -255,7 +233,6 @@ pub fn page_holds(records: &str) -> HashMap<Key, Micros> {
         .collect()
 }
 
-/// Forwards every event to `inner` and, under `--at-pages`, keeps the frame's page calls.
 pub struct PageSink<'p, S> {
     pub pages: Option<&'p mut Pages>,
     pub inner: &'p mut S,
@@ -299,8 +276,7 @@ impl Pages {
         skip_after_page: Option<u64>,
         skip_until: Option<Key>,
     ) -> Result<Self, String> {
-        // A key no PC page has never lets the skip go: main-40's plans named the run's start label for a page in a
-        // later label, and four runs held the skip through pages the PC read at normal pace (main-41).
+        // A key no PC page has would never let the skip go.
         if let Some(until) = skip_until
             .as_ref()
             .filter(|until| !holds.is_empty() && !holds.contains_key(until))
@@ -334,9 +310,8 @@ impl Pages {
         })
     }
 
-    /// Puts `skip`'s next page turn off until the PC turned the page, and, under `--skip-after-page`, holds its button
-    /// from that long after the first page on. Once `--skip-until`'s page was called the button is up, and true asks
-    /// for the click that turns the page on.
+    /// Puts `skip`'s next page turn off until the PC turned the page, and holds its button as `--skip-after-page` and
+    /// `--skip-until` say. True asks for the click that turns the page on.
     pub fn steer(&mut self, skip: &mut engine::Skip, frame: u64) -> bool {
         if let Some(due) = self.turn_at {
             skip.turn_at(due);
@@ -360,12 +335,9 @@ impl Pages {
         due
     }
 
-    /// Writes the page calls of the frame before `frame`, which drew `list`, and keeps this frame's for the next: a
-    /// page is recorded on the frame after its call, as the PC's record takes the next presented frame.
-    ///
-    /// A call made while the page still types waits for the frame that shows it `revealed`: the PC's script reaches
-    /// `_ms_page` and `_ms_pause` only once the reveal ends (all 111 first pages of game-1 job-2, typed without skip,
-    /// show every glyph, the last at alpha 0xfe or 0xff; main-35), where ours' script calls them at once.
+    /// Writes the page calls of the frame before `frame`, which drew `list`, and keeps this frame's for the next. A
+    /// call made while the page still types waits for the frame that shows it `revealed`: the PC's script reaches the
+    /// call only once the reveal ends.
     pub fn frame(
         &mut self,
         frame: u64,
@@ -442,9 +414,6 @@ mod tests {
         fn event(&mut self, _: &trace::Event<'_>) {}
     }
 
-    /// The PC recordings' plans hold Ctrl from 300 ms after the first `_ms_page` or `_ms_pause` (`on-call _ms_page max
-    /// 1 after 300`, `on-call _ms_pause max 1 after 300`): ours' skip starts there too. A label opening on a pause
-    /// (`r_4_4_o`) held ours at it for the whole run while only `_ms_page` counted (main-34, main-35).
     #[test]
     fn skip_after_page_holds_the_skip_from_that_long_after_the_first_page() {
         let path = std::env::temp_dir().join(format!("marie-skip-{}.jsonl", std::process::id()));
@@ -471,9 +440,6 @@ mod tests {
         let _ = std::fs::remove_file(path);
     }
 
-    /// A PC plan at normal pace holds Ctrl until a page call (`until-call _ms_page <n>`), then clicks each page 1 s
-    /// after its call: ours lets the skip go at `--skip-until`'s page and clicks as the plan does (main-38's pan ran
-    /// with ours' skip still held where the PC's had let go).
     #[test]
     fn skip_until_lets_the_skip_go_at_that_page_and_clicks_each_page_a_second_after_its_call() {
         let path = std::env::temp_dir().join(format!("marie-until-{}.jsonl", std::process::id()));
@@ -533,8 +499,6 @@ mod tests {
         let _ = std::fs::remove_file(path);
     }
 
-    /// Ours' larger text cuts a long page into screens the PC has not: after its one page call each further screen
-    /// needs a click too (main-43: `ma_10_m_10f` stayed on 23011's second screen).
     #[test]
     fn after_the_release_each_further_screen_of_a_page_is_clicked_on_too() {
         let path = std::env::temp_dir().join(format!("marie-screens-{}.jsonl", std::process::id()));
@@ -562,8 +526,6 @@ mod tests {
         let _ = std::fs::remove_file(path);
     }
 
-    /// A `--skip-until` page named by the wrong label matches no call, so ours held the skip to the run's end while the
-    /// PC read at normal pace (main-41: `ma_10_m_10f`'s plan named its start label for a page of `ma_10_m_10g`).
     #[test]
     fn a_skip_until_page_the_pc_never_recorded_is_refused() {
         let path =
@@ -595,8 +557,6 @@ mod tests {
         let _ = std::fs::remove_file(path);
     }
 
-    /// The PC's script calls `_ms_page` once the page has typed out: ours' call made while it types is recorded, and
-    /// starts the skip's clock, from the first frame that shows the whole page.
     #[test]
     fn a_page_called_while_it_types_is_recorded_once_it_shows_whole() {
         let path = std::env::temp_dir().join(format!("marie-typing-{}.jsonl", std::process::id()));
@@ -783,8 +743,6 @@ mod tests {
         assert_eq!(*revealed.borrow(), vec![36_000, 46_000]);
     }
 
-    /// A masked change captured on frame 3782 of `r_6_6_i` (126,066.666 ms): the times inside that frame are not its
-    /// frame time, and each list still holds the capture and its mask, as the screen the time shows does.
     #[test]
     fn a_time_inside_a_capturing_frame_keeps_the_capture() {
         let path = std::env::temp_dir().join(format!(

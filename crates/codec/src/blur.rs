@@ -1,17 +1,10 @@
-//! The PC's `blur <n>` picture filter (`malie_fabula.exe` `0x50af90`, research/picture-filters.md), baked into a
-//! decoded picture's straight RGBA8 bytes as the PC bakes it into its DIB at load.
+//! The PC's `blur <n>` picture filter, baked into a decoded picture's straight RGBA8 bytes.
 
-/// Blurs `rgba`, `width` texels a row, in place.
+/// Blurs `rgba`, `width` texels a row, in place: a Gaussian of `4 * trunc(n) + 1` integer taps, horizontal then
+/// vertical, clipped at the picture's edges.
 ///
-/// A Gaussian of `4 * trunc(n) + 1` integer taps
-/// `trunc(exp(-d^2 / 2n^2) * 1024)`, horizontal then vertical. A pass clips each texel's window at the picture's
-/// edges and divides by the weights left. Alpha averages every tap; each colour byte only the taps whose alpha is
-/// above 0, so a transparent texel's colour never bleeds in. Every division truncates. A texel whose window holds no
-/// alpha keeps the bytes the pass would overwrite: the PC's zeroed scratch picture after the first pass, the source
-/// after the second.
-///
-/// # Panics
-/// When `rgba` is not `width` texels a row of 4 bytes, or `n` is below 0.
+/// Colour averages only the taps whose alpha is above 0, so a transparent texel's colour never bleeds in. Every
+/// division truncates, as on the PC.
 pub fn blur(rgba: &mut [u8], width: usize, n: f32) {
     assert!(n >= 0.0, "blur amount {n} is negative");
     assert!(
@@ -23,9 +16,8 @@ pub fn blur(rgba: &mut [u8], width: usize, n: f32) {
     let half = weights.len() / 2;
     let row_bytes = width * 4;
     let rows = rgba.len() / row_bytes;
-    // A full-screen picture at 1920x1080 is 8 MiB, too much of the Vita's heap to hold twice: of the horizontal pass only the rows the
-    // vertical one still reads are kept, row `y` in slot `y % kept`. The vertical pass writes a row once the
-    // horizontal one has read it.
+    // A full-screen picture is too much of the Vita's heap to hold twice. Only the rows the vertical pass still reads
+    // are kept, row `y` in slot `y % kept`.
     let kept = weights.len().min(rows);
     let mut across = vec![0; kept * row_bytes];
     let mut passed = 0;
@@ -74,7 +66,6 @@ fn weights(n: f32) -> Vec<u32> {
         .collect()
 }
 
-/// The `weights` average of the texels around `at` on a line of `len`; `None` when no texel in the window has alpha.
 fn average(
     weights: &[u32],
     at: usize,
@@ -110,7 +101,6 @@ fn average(
 mod tests {
     use super::*;
 
-    /// picture-filters-6 `scripts/blur.py`'s test picture: 7 by 5, alpha 0 on every fifth diagonal.
     fn picture() -> Vec<u8> {
         (0..5_u32)
             .flat_map(|y| (0..7_u32).map(move |x| (x, y)))
@@ -137,8 +127,6 @@ mod tests {
         assert_eq!(weights(2.5), [284, 498, 743, 945, 1024, 945, 743, 498, 284]);
     }
 
-    /// `blur.py 1` and `blur.py 2.5` (picture-filters-6 blur-1.txt, blur-2.5.txt). 2.5's nine taps are wider than
-    /// the picture's five rows, so most windows are clipped at both edges.
     #[test]
     fn blurs_as_the_pcs_rule() {
         let cases: [(f32, [[u8; 4]; 35]); 2] = [
@@ -237,7 +225,6 @@ mod tests {
         assert_eq!(rgba, [9, 8, 7, 0, 9, 8, 7, 0]);
     }
 
-    /// The same two passes, each over a whole picture.
     fn blur_whole(rgba: &mut [u8], width: usize, n: f32) {
         let weights = weights(n);
         let rows = rgba.len() / width / 4;
@@ -258,7 +245,6 @@ mod tests {
 
     #[test]
     fn a_picture_taller_than_the_window_blurs_as_two_whole_passes_do() {
-        // Rows 20 to 39 have no alpha, so texels deep inside keep their bytes.
         let picture: Vec<u8> = (0..60_u32 * 9)
             .flat_map(|n| {
                 let alpha = if (20..40).contains(&(n / 9)) {

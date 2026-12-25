@@ -1,5 +1,4 @@
-//! A turned picture of four tiles, drawn: tiles that share an edge leave no gap and draw no pixel twice along it,
-//! at an angle as straight. Half-opaque white over black shows a gap as black and a double edge as brighter.
+//! Half-opaque white over black shows a gap between tiles as black and a double edge as brighter.
 
 use gfx::{Renderer as _, WIDTH};
 use scene::{Content, Layer, Scene, Tile, Tween};
@@ -19,7 +18,6 @@ const fn red(frame: &[u8], [x, y]: [f32; 2]) -> u8 {
     frame[(y * WIDTH as usize + x) * 4]
 }
 
-/// Runs on the main thread (`harness = false`), as `mask` does: Dozen faults at exit when opened from a harness thread.
 fn main() {
     let mut renderer = render_wgpu::Renderer::headless(render_wgpu::Grid::Display).unwrap();
     let texels: Vec<u8> = (0..SIDE * SIDE).flat_map(|_| [255; 4]).collect();

@@ -1,5 +1,3 @@
-//! The bordered tiles sample exactly as the whole picture does, trilinear, at every scale (row 74, design B).
-
 use codec::tiles::{self, BORDER, CONTENT, Level};
 
 fn picture(width: u32, height: u32) -> Level {
@@ -26,7 +24,6 @@ fn lerp(from: f64, to: f64, weight: f64) -> f64 {
     (to - from).mul_add(weight, from)
 }
 
-/// Bilinear at texel coordinates `at`, texel centres at half integers, clamped to the edge.
 fn bilinear(level: &Level, at: [f64; 2]) -> [f64; 4] {
     let texel = |column: i64, row: i64| {
         let column = usize::try_from(column.clamp(0, i64::from(level.width) - 1)).unwrap();

@@ -10,7 +10,7 @@ png = "0.18.1"
 symphonia = { version = "0.6.1", default-features = false, features = ["ogg", "vorbis"] }
 
 [features]
-# The WebM reader: Config's preview sound on the desktop. The Vita plays the installer's Ogg copy, so it leaves it out.
+# The Vita plays an Ogg copy of the preview's sound, so it leaves the WebM reader out.
 mkv = ["symphonia/mkv"]
 
 [lints]

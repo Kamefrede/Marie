@@ -1,5 +1,5 @@
-//! A screen's sweep over a page, drawn both ways: the page's message window and text go with the story under the one
-//! crossfade, so half way each of their pixels is the mean of the story's side and the screen's.
+//! The page's message window and text go with the story under one crossfade, so half way each of their pixels is the
+//! mean of the two sides.
 
 use gfx::{CaptureSlot, Quad, Renderer as _, Source, TextureId, WIDTH};
 use scene::text::splice;
@@ -7,7 +7,6 @@ use scene::{Content, Layer, Scene, Tile, Tween};
 
 const SIDE: u32 = 16;
 const FADE: u64 = 300_000;
-/// Where the page's text, the window's frame and the story alone show.
 const TEXT: [u32; 2] = [8, 8];
 const WINDOW: [u32; 2] = [136, 8];
 const STORY: [u32; 2] = [40, 40];
@@ -38,7 +37,6 @@ fn square(texture: TextureId, offset: [f32; 2]) -> Layer {
     layer(Content::Picture(vec![tile]), offset)
 }
 
-/// The page's text: one opaque quad over `TEXT`.
 fn page(texture: TextureId) -> Vec<Quad> {
     let side = 16.0;
     vec![Quad {
@@ -83,7 +81,6 @@ fn draw(
     renderer.read_frame().unwrap()
 }
 
-/// Runs on the main thread (`harness = false`), as `crossfade` does.
 fn main() {
     let mut renderer = render_wgpu::Renderer::headless(render_wgpu::Grid::Display).unwrap();
     let solid = |renderer: &mut render_wgpu::Renderer, rgba: [u8; 4]| {
@@ -112,7 +109,6 @@ fn main() {
         staged: 0,
     };
 
-    // The open: the story with its window and page, then the screen with the window hidden.
     scene.layers.clone_from(&sides.story);
     scene.window.clone_from(&sides.window);
     scene.begin_sweep(0, 0, FADE, CaptureSlot(2), None);
@@ -146,7 +142,6 @@ fn main() {
         "open, half way: the story",
     );
 
-    // The close: the screen, then the story with its window and page shown again.
     scene.overlap = None;
     scene.begin_sweep(FADE, FADE, FADE, CaptureSlot(2), None);
     scene.layers.clone_from(&sides.story);

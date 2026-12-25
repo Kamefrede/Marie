@@ -1,8 +1,7 @@
-//! `manifest.sha256`, the converter's list of the files it wrote, and the check of a folder against it.
+//! `manifest.sha256`, the converter's list of the files it wrote.
 //!
-//! A line per file: `<sha256>  <bytes>  <end>  <path>`. The end is [`fnv`] of the file's last [`END`] bytes in hex: a copy
-//! that broke after the system set the file's size aside has the right size and a wrong end, and reading a whole file
-//! back takes the Vita minutes.
+//! A line per file: `<sha256>  <bytes>  <end>  <path>`. The end is [`fnv`] of the file's last [`END`] bytes in hex: a
+//! broken copy can have the right size, and hashing a whole file takes the Vita minutes.
 
 use std::fmt;
 
@@ -10,10 +9,8 @@ use crate::{GAME, PACKS};
 
 pub const MANIFEST: &str = "manifest.sha256";
 
-/// The bytes at a file's end that its line's `end` is of.
 pub const END: u64 = 1024;
 
-/// FNV-1a, 64-bit.
 #[must_use]
 pub fn fnv(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &byte| {
@@ -21,7 +18,6 @@ pub fn fnv(bytes: &[u8]) -> u64 {
     })
 }
 
-/// One line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Line<'a> {
     pub sha256: &'a str,
@@ -59,11 +55,8 @@ impl<'a> Line<'a> {
     }
 }
 
-/// Checks the two files the game reads against `manifest`, by their sizes `game` and `packs` and by their last bytes, which `end` reads:
-/// it takes a file, an offset and a length.
-///
-/// # Errors
-/// The first file that is not the one listed, and how, for the error log.
+/// Checks the two files against `manifest` by their sizes and their last bytes. `end` takes a file, an offset and a
+/// length.
 pub fn check(
     manifest: &str,
     [game, packs]: [u64; 2],
@@ -111,7 +104,6 @@ mod tests {
         assert_eq!(Line::parse("ab  five  a"), None);
     }
 
-    /// The two files, 3,000 and 40 bytes, checked with `packs` in the second's place.
     fn checked(manifest: &str, packs: &[u8]) -> Result<(), String> {
         let game = vec![1; 3000];
         check(manifest, [3000, packs.len() as u64], |file, at, len| {

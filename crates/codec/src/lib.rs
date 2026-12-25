@@ -1,7 +1,5 @@
-//! Pure-Rust decoders for the game's media: PNG and WebP pictures to RGBA8, Ogg Vorbis to interleaved 16-bit PCM at
-//! the caller's output rate.
-//! Pictures decode into a buffer the caller owns and reuses, so a steady stream of tiles allocates nothing; Vorbis
-//! streams to a callback one packet at a time, from the whole file or from chunks as they arrive.
+//! Decoders for the game's media: PNG and WebP pictures to RGBA8, Ogg Vorbis to interleaved 16-bit PCM. Pictures
+//! decode into a buffer the caller owns and reuses; Vorbis streams a packet at a time.
 
 use std::fmt;
 use std::io::{self, Cursor};
@@ -24,14 +22,12 @@ pub mod yuv;
 pub use blur::blur;
 pub use resample::{Resampler, at_screen_pace};
 
-/// The size of a decoded picture. Its pixels are RGBA8, rows packed, `width * 4` bytes per row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Image {
     pub width: u32,
     pub height: u32,
 }
 
-/// The format of decoded audio: interleaved signed 16-bit samples.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Pcm {
     pub rate: u32,
@@ -77,11 +73,6 @@ impl From<symphonia::core::errors::Error> for Error {
     }
 }
 
-/// Decodes a PNG file into `rgba`, replacing its contents.
-///
-/// # Errors
-///
-/// When the file is not a PNG this decoder supports.
 pub fn decode_png(file: &[u8], rgba: &mut Vec<u8>) -> Result<Image, Error> {
     let png = Png::read(file)?;
     let image = png.image;
@@ -91,7 +82,6 @@ pub fn decode_png(file: &[u8], rgba: &mut Vec<u8>) -> Result<Image, Error> {
     Ok(image)
 }
 
-/// A PNG file whose header is read: its size is known before its pixels are decoded, so the caller can place them.
 pub struct Png<'a> {
     reader: png::Reader<Cursor<&'a [u8]>>,
     channels: usize,
@@ -99,11 +89,6 @@ pub struct Png<'a> {
 }
 
 impl<'a> Png<'a> {
-    /// Reads the header of the PNG `file`.
-    ///
-    /// # Errors
-    ///
-    /// When the file is not a PNG this decoder supports.
     pub fn read(file: &'a [u8]) -> Result<Self, Error> {
         let mut decoder = png::Decoder::new(Cursor::new(file));
         decoder.set_transformations(
@@ -132,11 +117,7 @@ impl<'a> Png<'a> {
         })
     }
 
-    /// Decodes the pixels as RGBA8 into `rgba`, rows `stride` bytes apart; bytes past a row's pixels keep their value.
-    ///
-    /// # Errors
-    ///
-    /// When `stride` is shorter than a row or `rgba` cannot hold the rows, or the pixel data is corrupt.
+    /// Decodes the pixels as RGBA8, rows `stride` bytes apart. Bytes past a row's pixels keep their value.
     pub fn decode_into(mut self, rgba: &mut [u8], stride: usize) -> Result<(), Error> {
         let pixels = pixel_count(self.image)?;
         let (width, height) = (self.image.width as usize, self.image.height as usize);
@@ -156,11 +137,6 @@ impl<'a> Png<'a> {
     }
 }
 
-/// Decodes a still WebP file into `rgba`, replacing its contents.
-///
-/// # Errors
-///
-/// When the file is not a still WebP image.
 pub fn decode_webp(file: &[u8], rgba: &mut Vec<u8>) -> Result<Image, Error> {
     let (width, height) = image_webp::WebPDecoder::new(Cursor::new(file))?.dimensions();
     rgba.clear();
@@ -168,11 +144,6 @@ pub fn decode_webp(file: &[u8], rgba: &mut Vec<u8>) -> Result<Image, Error> {
     decode_webp_into(file, rgba)
 }
 
-/// Decodes a still WebP file into the front of `rgba`, RGBA8 with rows packed.
-///
-/// # Errors
-///
-/// When the file is not a still WebP image or `rgba` is too small for it.
 pub fn decode_webp_into(file: &[u8], rgba: &mut [u8]) -> Result<Image, Error> {
     let mut decoder = image_webp::WebPDecoder::new(Cursor::new(file))?;
     if decoder.is_animated() {
@@ -196,8 +167,8 @@ pub fn decode_webp_into(file: &[u8], rgba: &mut [u8]) -> Result<Image, Error> {
     Ok(image)
 }
 
-/// How long an Ogg Vorbis file plays, in ms, with no decode: the granule of the last page in `tail`, the file's last
-/// bytes, over the rate in `head`, its first 64 bytes. None when either does not hold it.
+/// With no decode: the granule of the last page in `tail`, the file's last bytes, over the rate in `head`, its first
+/// 64 bytes.
 #[must_use]
 pub fn vorbis_ms(head: &[u8], tail: &[u8]) -> Option<u64> {
     const PAGE: &[u8] = b"OggS";
@@ -213,12 +184,6 @@ pub fn vorbis_ms(head: &[u8], tail: &[u8]) -> Option<u64> {
     (u64::try_from(granule).ok()? * 1000).checked_div(rate.into())
 }
 
-/// Decodes an Ogg Vorbis file packet by packet at the `output` rate, handing each packet's interleaved samples to
-/// `on_packet`. Memory stays at one packet's samples, however long the track.
-///
-/// # Errors
-///
-/// When the file holds no Vorbis track or a packet fails to decode.
 pub fn decode_vorbis(
     file: &[u8],
     output: u32,
@@ -236,13 +201,6 @@ pub fn decode_vorbis(
     })
 }
 
-/// Decodes the Vorbis track of the `WebM` in `source` as [`decode_vorbis`] does.
-///
-/// It reads the file only as far as the packets asked for. `on_packet` gets each packet's format with its samples, and ends the decode by breaking.
-///
-/// # Errors
-///
-/// When the file holds no Vorbis track or a packet fails to decode.
 #[cfg(feature = "mkv")]
 pub fn decode_webm_sound(
     source: impl MediaSource + 'static,
@@ -284,7 +242,6 @@ fn decode_source(
     let to = source.at(output);
     let tail = converter.finish();
     if !tail.is_empty() {
-        // The last samples: whether to go on no longer matters.
         let _ = on_packet(to, tail);
     }
     Ok(to)
@@ -296,7 +253,6 @@ impl Pcm {
     }
 }
 
-/// The format a decoded packet comes in, before any rate conversion.
 fn source_format(frames: &GenericAudioBufferRef<'_>) -> Result<Pcm, Error> {
     let spec = frames.spec();
     let channels = u16::try_from(spec.channels().count())
@@ -307,9 +263,8 @@ fn source_format(frames: &GenericAudioBufferRef<'_>) -> Result<Pcm, Error> {
     })
 }
 
-/// Turns decoded packets into 16-bit samples at the output rate. A packet at that rate converts straight to 16 bits;
-/// any other is resampled from the decoder's float samples and converted once, so a decode past full scale is
-/// clipped after filtering, not before.
+/// A packet at the output rate converts straight to 16 bits. Any other is resampled in float and converted once, so a
+/// decode past full scale is clipped after filtering.
 struct Converter {
     output: u32,
     resampler: Resampler,
@@ -338,7 +293,6 @@ impl Converter {
         self.resampler.process(from, &self.float)
     }
 
-    /// The frames the resampler still holds at the end of a file, so the output lasts as long as the input.
     fn finish(&mut self) -> &[i16] {
         self.resampler.finish()
     }
@@ -347,47 +301,35 @@ impl Converter {
 /// Vorbis I: a packet yields at most half the largest block size of 8,192, per channel.
 pub const MAX_PACKET_FRAMES: usize = 4_096;
 
-/// What [`VorbisStream::decode_packet`] found.
 pub enum Decoded<'a> {
-    /// One packet's format, at the output rate, and interleaved samples.
     Packet(Pcm, &'a [i16]),
-    /// The next packet's pages have not all arrived.
     Starved,
-    /// The stream's last packet was decoded.
     Ended,
 }
 
 /// Decodes an Ogg Vorbis stream from chunks as they arrive.
 ///
-/// The output equals [`decode_vorbis`] on the whole file at the same output rate. Only whole Ogg pages reach the demuxer, so a chunk that
-/// ends mid-page waits for the next one instead of failing.
-///
-/// A Vorbis decoder holds about 1.6 MB of Huffman and VQ tables built from the file's setup header (symphonia 0.6.1
-/// `CodebookBuilder` tables, 4-8 bits per lookup). [`Self::restart`] leaves them in [`SPARES`] for the next file of any
-/// stream, which reuses them when its setup header is byte-equal, as it is for files from one encoder setting.
+/// Only whole Ogg pages reach the demuxer, so a chunk that ends mid-page waits for the next one. A decoder's tables
+/// take about 1.6 MB: [`Self::restart`] leaves them in [`SPARES`] for the next file with a byte-equal setup header.
 pub struct VorbisStream {
     feed: Arc<Mutex<Feed>>,
     decoder: Option<Decoder>,
     converter: Converter,
-    /// The file's format before rate conversion, from its first packet.
     source: Option<Pcm>,
-    /// The resampler's last frames have been handed out.
     flushed: bool,
-    /// A packet since the last restart held frames.
     yielded: bool,
 }
 
-/// The Vorbis decoder of a file that ended and the setup header it was built from.
 struct Spare {
     setup: Box<[u8]>,
     vorbis: Box<dyn AudioDecoder>,
 }
 
-/// The decoders no stream is using, oldest first, shared by every stream: seven channels that each keep their own could
-/// hold 11 MiB of the Vita's heap.
+/// The decoders no stream is using, oldest first. Every stream shares them: one kept per channel would fill too much
+/// of the Vita's heap.
 static SPARES: Mutex<Vec<Spare>> = Mutex::new(Vec::new());
 
-/// One for the music, one for the effects and one for the voices, whose files differ in encoder setting.
+/// One each for music, effects and voices, whose files differ in encoder setting.
 const MOST_SPARES: usize = 3;
 
 fn spares() -> std::sync::MutexGuard<'static, Vec<Spare>> {
@@ -402,7 +344,6 @@ fn keep_spare(spare: Spare) {
     spares.push(spare);
 }
 
-/// The last decoder left that was built from `setup`.
 fn take_spare(setup: &[u8]) -> Option<Box<dyn AudioDecoder>> {
     let mut spares = spares();
     let found = spares.iter().rposition(|spare| *spare.setup == *setup)?;
@@ -414,32 +355,26 @@ struct Decoder {
     vorbis: Box<dyn AudioDecoder>,
     setup: Box<[u8]>,
     track_id: u32,
-    /// The first packet's discard, for [`EndTrim`].
     discard: Option<u64>,
 }
 
-/// Where libvorbis, and so the PC, ends a file whose first audio page is also its last: its count of the samples
-/// so far includes the first packet's, which it never outputs, so it cuts that many more from the end than the page's
-/// granule does (`vorbis_synthesis_blockin`). The PC played `v_rn2153` as ffmpeg's decode, 128 frames short of the
-/// granule, and nothing after (leftovers-28 r1, dsound buffer 13); symphonia ends at the granule.
+/// libvorbis, and so the PC, ends a file whose first audio page is also its last earlier than the page's granule says:
+/// it counts the first packet's samples, which it never outputs. symphonia ends at the granule.
 #[derive(Default, Clone, Copy)]
 struct EndTrim {
     first_audio: FirstAudio,
     discard: Option<u64>,
 }
 
-/// The first Ogg page that ends a packet.
 #[derive(Default, Clone, Copy)]
 enum FirstAudio {
     #[default]
     Unseen,
-    /// It is the last page too, with this granule.
     Last(u64),
     More,
 }
 
 impl EndTrim {
-    /// Notes one whole Ogg page.
     fn page(&mut self, page: &[u8]) {
         const LAST_PAGE: u8 = 4;
         let (Some(&flags), Some(granule)) = (page.get(5), page.get(6..14)) else {
@@ -456,7 +391,6 @@ impl EndTrim {
         };
     }
 
-    /// Trims `packet`'s end to libvorbis's.
     fn trim(&mut self, packet: &mut symphonia::core::packet::Packet) {
         let discard = *self.discard.get_or_insert_with(|| packet.trim_start.get());
         let FirstAudio::Last(granule) = self.first_audio else {
@@ -474,18 +408,16 @@ impl EndTrim {
     }
 }
 
-/// The bytes pushed so far. The demuxer reads from `read` up to `complete`, the end of the last whole page.
+/// The demuxer reads from `read` up to `complete`, the end of the last whole page.
 #[derive(Default)]
 struct Feed {
     bytes: Vec<u8>,
     read: usize,
     complete: usize,
     finished: bool,
-    /// [`EndTrim`]'s note of the first audio page.
     first_audio: FirstAudio,
 }
 
-/// The demuxer's view of a [`Feed`]: a reader that runs dry at the last whole page.
 struct FeedSource(Arc<Mutex<Feed>>);
 
 impl io::Read for FeedSource {
@@ -516,7 +448,6 @@ impl MediaSource for FeedSource {
     }
 }
 
-/// Bytes the demuxer has read are dropped once this many pile up, so a long track holds about one chunk.
 const FEED_COMPACT: usize = 64 * 1024;
 
 impl Feed {
@@ -539,7 +470,6 @@ impl Feed {
     }
 }
 
-/// The length of the Ogg page at the front of `bytes`, when all of it is there.
 fn page_len(bytes: &[u8]) -> Option<usize> {
     const HEADER: usize = 27;
     let segments = usize::from(*bytes.get(HEADER - 1)?);
@@ -550,7 +480,6 @@ fn page_len(bytes: &[u8]) -> Option<usize> {
 }
 
 impl VorbisStream {
-    /// A stream that hands out PCM at the `output` rate.
     #[must_use]
     pub fn new(output: u32) -> Self {
         Self {
@@ -563,7 +492,6 @@ impl VorbisStream {
         }
     }
 
-    /// Readies the stream for a new file, leaving the decoder's tables for whichever stream opens one next.
     pub fn restart(&mut self) {
         *self.lock() = Feed::default();
         self.source = None;
@@ -578,8 +506,8 @@ impl VorbisStream {
         }
     }
 
-    /// Readies the stream to play its file again from the first sample, as a looping track does at its end. False,
-    /// and nothing changed, when the file's last pass yielded no frames: another pass would yield none either.
+    /// Readies the stream to play its file again. False, and nothing changed, when the last pass yielded no frames:
+    /// another would yield none either.
     #[must_use]
     pub fn rewind(&mut self) -> bool {
         if !self.yielded {
@@ -589,17 +517,14 @@ impl VorbisStream {
         true
     }
 
-    /// Hands the stream the next chunk of the file.
     pub fn push(&mut self, chunk: &[u8]) {
         self.lock().push(chunk);
     }
 
-    /// Marks the file complete, so a file cut short fails in [`Self::decode`] instead of waiting for more.
     pub fn finish(&mut self) {
         self.lock().finished = true;
     }
 
-    /// The format at the output rate, once the headers have arrived and the first packet decoded.
     #[must_use]
     pub const fn format(&self) -> Option<Pcm> {
         match self.source {
@@ -608,12 +533,6 @@ impl VorbisStream {
         }
     }
 
-    /// Decodes every packet whose pages have arrived, handing each packet's interleaved samples to `on_packet`.
-    /// Returns `true` once the stream's last page has been decoded.
-    ///
-    /// # Errors
-    ///
-    /// When the stream holds no Vorbis track or a packet fails to decode.
     pub fn decode(&mut self, mut on_packet: impl FnMut(&[i16])) -> Result<bool, Error> {
         loop {
             match self.decode_packet()? {
@@ -624,11 +543,6 @@ impl VorbisStream {
         }
     }
 
-    /// Decodes the next packet whose pages have arrived. A packet holds at most [`MAX_PACKET_FRAMES`] frames.
-    ///
-    /// # Errors
-    ///
-    /// When the stream holds no Vorbis track or a packet fails to decode.
     pub fn decode_packet(&mut self) -> Result<Decoded<'_>, Error> {
         let (finished, empty) = {
             let feed = self.lock();
@@ -685,7 +599,6 @@ impl VorbisStream {
         Ok(Decoded::Packet(format, samples))
     }
 
-    /// At the end of the file, first the resampler's last frames, then [`Decoded::Ended`].
     fn flush(&mut self) -> Decoded<'_> {
         let Some(format) = self.format() else {
             return Decoded::Ended;
@@ -736,7 +649,6 @@ impl VorbisStream {
     }
 }
 
-/// True when opening failed only because the headers have not all arrived.
 fn is_starved(error: &Error) -> bool {
     matches!(error, Error::Audio(symphonia::core::errors::Error::IoError(error)) if error.kind() == io::ErrorKind::UnexpectedEof)
 }
@@ -765,8 +677,7 @@ fn pixel_count(image: Image) -> Result<usize, Error> {
         .map_err(|_| Error::Unsupported("image too large"))
 }
 
-/// Spreads `width` x `height` packed `channels`-byte pixels at the front of `rgba` into RGBA8 rows `stride` bytes
-/// apart, back to front: a pixel's target never starts before its source, so no pixel is overwritten before it is read.
+/// Works back to front: a pixel's target never starts before its source, so no pixel is overwritten before it is read.
 fn expand_to_rgba(rgba: &mut [u8], width: usize, height: usize, channels: usize, stride: usize) {
     if channels == 4 && stride == width * 4 {
         return;

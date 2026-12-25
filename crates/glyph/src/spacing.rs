@@ -1,12 +1,8 @@
-//! A font's advances and pair kerning, unrounded: FreeType's `FT_Get_Kerning` reads the old `kern` table only, which
-//! Literata lacks.
-//!
-//! Kerning takes the `kern` feature's pair lookups of `GPOS` (type 2, or 9 around it), the first glyph's advance alone:
-//! all that Literata's `kern` holds. The `rvrn` feature's single substitutions of `GSUB` give the shapes a font has for its
-//! place in the variation space: the cut Literata Italic keeps its text `v` and `w` there.
+//! A font's advances and pair kerning, unrounded. FreeType's `FT_Get_Kerning` reads the old `kern` table only, which
+//! Literata lacks. Only what Literata uses is read: `GPOS` pair lookups on the first glyph's advance, and `GSUB`
+//! single substitutions of the `rvrn` feature.
 #![forbid(unsafe_code)]
 
-/// A big-endian table read by offset; `None` past its end.
 #[derive(Clone, Copy)]
 struct Table<'a>(&'a [u8]);
 
@@ -30,7 +26,6 @@ impl Table<'_> {
         self.0.get(offset..).map(Self)
     }
 
-    /// The index of `glyph` among `count` records of `size` bytes from `from`, sorted by their leading glyph.
     fn search(self, from: usize, count: usize, size: usize, glyph: usize) -> Option<usize> {
         let (mut low, mut high) = (0, count);
         while low < high {
@@ -45,7 +40,6 @@ impl Table<'_> {
         None
     }
 
-    /// The last of `count` 6-byte range records from `from` whose start is at or before `glyph`, when it holds it.
     fn range(self, from: usize, count: usize, glyph: usize) -> Option<usize> {
         let (mut low, mut high) = (0, count);
         while low < high {
@@ -60,7 +54,6 @@ impl Table<'_> {
         (glyph <= self.u16(record + 2)?).then_some(record)
     }
 
-    /// `glyph`'s index in this Coverage table.
     fn coverage(self, glyph: usize) -> Option<usize> {
         let count = self.u16(2)?;
         if self.u16(0)? == 1 {
@@ -70,7 +63,6 @@ impl Table<'_> {
         Some(self.u16(record + 4)? + glyph - self.u16(record)?)
     }
 
-    /// `glyph`'s class in this `ClassDef` table, 0 when it names none.
     fn class(self, glyph: usize) -> Option<usize> {
         if self.u16(0)? == 1 {
             let index = glyph.checked_sub(self.u16(2)?);
@@ -90,20 +82,16 @@ const PAIR_KERNING: Feature = (b"kern", 2, 9);
 const VARIANT_SHAPES: Feature = (b"rvrn", 1, 7);
 const X_ADVANCE: usize = 0x4;
 
-/// A font's advances and pair kerning, in font units.
 pub struct Spacing {
     hmtx: Vec<u8>,
     long_metrics: usize,
     gpos: Vec<u8>,
-    /// Each pair subtable's offset in `gpos`, by lookup.
     pairs: Vec<Vec<usize>>,
     gsub: Vec<u8>,
-    /// Each single substitution's offset in `gsub`, by lookup.
     variants: Vec<Vec<usize>>,
 }
 
 impl Spacing {
-    /// Reads the font's `hmtx`, `GPOS` and `GSUB`. One of the last two that is missing or cut short changes nothing.
     #[must_use]
     pub fn new(hmtx: Vec<u8>, long_metrics: usize, gpos: Vec<u8>, gsub: Vec<u8>) -> Self {
         let pairs = subtables(Table(&gpos), PAIR_KERNING).unwrap_or_default();
@@ -118,7 +106,6 @@ impl Spacing {
         }
     }
 
-    /// The glyph to draw for glyph `index`: the font's own shape for its size, else `index`.
     #[must_use]
     pub fn variant(&self, index: u32) -> u32 {
         let substituted = |glyph: usize, subtables: &Vec<usize>| {
@@ -134,7 +121,6 @@ impl Spacing {
             .unwrap_or(index)
     }
 
-    /// Glyph `index`'s advance.
     #[must_use]
     pub fn advance(&self, index: u32) -> f32 {
         let Ok(index) = usize::try_from(index) else {
@@ -146,7 +132,6 @@ impl Spacing {
         u16::try_from(advance).map_or(0.0, f32::from)
     }
 
-    /// What `left`'s advance changes by before `right`, in font units.
     #[must_use]
     pub fn pair(&self, left: u32, right: u32) -> f32 {
         let (Ok(left), Ok(right)) = (usize::try_from(left), usize::try_from(right)) else {
@@ -163,17 +148,15 @@ impl Spacing {
     }
 }
 
-/// The glyph a `SingleSubst` subtable puts for `glyph`, `None` when it names none.
 fn substitute(table: Table, glyph: usize) -> Option<usize> {
     let covered = table.at(table.u16(2)?)?.coverage(glyph)?;
     if table.u16(0)? == 1 {
-        // The delta wraps at 16 bits.
         return Some((glyph + table.u16(4)?) & 0xffff);
     }
     table.u16(6 + 2 * covered)
 }
 
-/// The first glyph's advance change by a `PairPos` subtable, `None` when the lookup goes on to its next one.
+/// `None` when the lookup goes on to its next subtable.
 fn subtable(table: Table, left: usize, right: usize) -> Option<f32> {
     let formats = [table.u16(4)?, table.u16(6)?];
     let sizes = formats.map(|format| 2 * format.count_ones() as usize);
@@ -196,7 +179,6 @@ fn subtable(table: Table, left: usize, right: usize) -> Option<f32> {
     table.i16(value + before).map(f32::from)
 }
 
-/// The subtables of each lookup the Latin script's `feature` names, in lookup order.
 fn subtables(table: Table, (tag, wanted, extension): Feature) -> Option<Vec<Vec<usize>>> {
     let scripts = table.at(table.u16(4)?)?;
     let features = table.at(table.u16(6)?)?;

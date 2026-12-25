@@ -1,5 +1,4 @@
-//! The one FreeType binding: open a CFF face from bytes, set its pixel size, load unhinted outlines with stem
-//! darkening on. Every raw pointer stays inside this module.
+//! The one FreeType binding. Every raw pointer stays inside this module.
 
 use std::ffi::c_long;
 use std::fmt;
@@ -12,17 +11,11 @@ use crate::raster::{Outline, Vector};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
-    /// A FreeType call returned a non-zero error code.
     FreeType { call: &'static str, code: i32 },
-    /// The loaded glyph is a bitmap or another non-outline format.
     NotOutline(u32),
-    /// A coordinate or advance of this code point's glyph does not fit 32 bits.
     OutOfRange(u32),
-    /// The rasteriser rejected the outline of the glyph with this index.
     Raster(u32),
-    /// The font is larger than FreeType's `FT_Long` size argument holds.
     TooLarge,
-    /// The font's `hhea` or `hmtx` table is missing or shorter than its glyph count needs.
     BadMetrics,
 }
 
@@ -56,14 +49,13 @@ const fn check(call: &'static str, code: ft::FT_Error) -> Result<(), Error> {
     }
 }
 
-/// One glyph's advance and outline, copied out of FreeType's glyph slot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Glyph {
-    /// Horizontal advance in 26.6 pixels.
+    /// In 26.6 pixels.
     pub advance: i32,
-    /// The left side bearing the font stores in `hmtx`, in unscaled font units.
+    /// As `hmtx` stores it, in unscaled font units.
     pub side_bearing: i16,
-    /// Unhinted outline box from the slot's metrics, 26.6 pixels: top bearing (up is positive), width and height.
+    /// Unhinted outline box, 26.6 pixels: top bearing (up is positive), width and height.
     pub bearing_y: i32,
     pub width: i32,
     pub height: i32,
@@ -85,19 +77,16 @@ impl Glyph {
     }
 }
 
-/// A FreeType library with one face opened on bytes it owns. The library is private to the face, so a face never
-/// shares FreeType state with another and needs no locking beyond `&mut self`.
+/// The library is private to the face, so a face shares no FreeType state and needs no locking beyond `&mut self`.
 pub struct Face {
     library: ft::FT_Library,
     handle: ft::FT_Face,
-    /// `hmtx`'s long metrics (advance, side bearing) then its lone side bearings, big-endian.
     hmtx: Box<[u8]>,
     long_metrics: usize,
     // FreeType reads the font from this buffer for as long as the face lives.
     font: Font,
 }
 
-/// A font's bytes: shared, or built into the program and so never copied.
 pub enum Font {
     Shared(Arc<[u8]>),
     Static(&'static [u8]),
@@ -125,10 +114,6 @@ impl From<&'static [u8]> for Font {
 }
 
 impl Face {
-    /// Opens the first face in `font` with CFF stem darkening on, at FreeType's default darkening parameters.
-    ///
-    /// # Errors
-    /// When FreeType cannot start, rejects the darkening property, or cannot parse the font.
     #[allow(unsafe_code)]
     pub fn new(font: impl Into<Font>) -> Result<Self, Error> {
         let font = font.into();
@@ -172,7 +157,6 @@ impl Face {
         Ok(face)
     }
 
-    /// Copies the sfnt table `tag` out of the font.
     #[allow(unsafe_code)]
     fn table(&self, tag: [u8; 4]) -> Result<Vec<u8>, Error> {
         let tag = ft::FT_ULong::from(u32::from_be_bytes(tag));
@@ -190,7 +174,6 @@ impl Face {
         Ok(table)
     }
 
-    /// The `hmtx` left side bearing of glyph `index`. Past the long metrics, the table holds side bearings alone.
     fn side_bearing(&self, index: usize) -> Result<i16, Error> {
         let offset = if index < self.long_metrics {
             4 * index + 2
@@ -201,7 +184,6 @@ impl Face {
         Ok(i16::from_be_bytes([bytes[0], bytes[1]]))
     }
 
-    /// The face's ascender in font units, and its units per em.
     #[allow(unsafe_code)]
     #[must_use]
     pub fn ascender(&self) -> (i16, u16) {
@@ -209,10 +191,6 @@ impl Face {
         unsafe { ((*self.handle).ascender, (*self.handle).units_per_EM) }
     }
 
-    /// Sets the em size in whole pixels, as `FT_Set_Char_Size` at 72 dpi does.
-    ///
-    /// # Errors
-    /// When FreeType rejects the size.
     #[allow(unsafe_code)]
     pub fn set_pixel_size(&mut self, ppem: u32) -> Result<(), Error> {
         // SAFETY: the face is live for as long as `self`.
@@ -221,20 +199,14 @@ impl Face {
         })
     }
 
-    /// Loads the glyph for `code_point` unhinted (`FT_LOAD_NO_HINTING`) and copies out its outline.
-    ///
-    /// # Errors
-    /// When the load fails or the glyph is not an outline.
     #[allow(unsafe_code)]
     pub fn load(&mut self, code_point: u32) -> Result<Glyph, Error> {
-        // A code point the charmap lacks maps to index 0, the face's `.notdef` box, which the PC draws for it too
-        // (saves-4: a comment's lacking character as two 18x24 boxes, one per UTF-16 unit).
+        // A code point the charmap lacks maps to index 0, the face's `.notdef` box, which the PC draws too.
         // SAFETY: the face is live for as long as `self`.
         let index = unsafe { ft::FT_Get_Char_Index(self.handle, ulong(code_point)) };
         self.load_index(index, ft::FT_LOAD_NO_HINTING, code_point)
     }
 
-    /// The glyph index the charmap gives `code_point`, `None` when the font lacks it.
     #[allow(unsafe_code)]
     #[must_use]
     pub fn index(&self, code_point: u32) -> Option<u32> {
@@ -243,10 +215,7 @@ impl Face {
         (index != 0).then_some(index)
     }
 
-    /// Loads glyph `index` with light hinting, which fits heights to the pixel grid and leaves widths alone.
-    ///
-    /// # Errors
-    /// When the load fails or the glyph is not an outline.
+    /// Light hinting fits heights to the pixel grid and leaves widths alone.
     pub fn load_light(&mut self, index: u32) -> Result<Glyph, Error> {
         self.load_index(
             index,
@@ -255,7 +224,6 @@ impl Face {
         )
     }
 
-    /// The font's advances, kerning and variant shapes.
     #[must_use]
     pub fn spacing(&self) -> crate::Spacing {
         let table = |tag| self.table(tag).unwrap_or_default();
@@ -267,10 +235,7 @@ impl Face {
         )
     }
 
-    /// The outline of glyph `index`, light hinted, stroked `radius` 26.6 pixels to each side with round caps and joins.
-    ///
-    /// # Errors
-    /// When the load or the stroke fails.
+    /// The light-hinted outline stroked `radius` 26.6 pixels to each side with round caps and joins.
     #[allow(unsafe_code)]
     pub fn load_stroked(&mut self, index: u32, radius: c_long) -> Result<Glyph, Error> {
         let mut glyph = self.load_light(index)?;
@@ -299,8 +264,6 @@ impl Face {
         Ok(glyph)
     }
 
-    /// Strokes the slot's outline with `stroker` and copies the result out.
-    ///
     /// # Safety
     /// `stroker` must be live, and the face's slot must hold a loaded outline.
     #[allow(unsafe_code)]
@@ -334,7 +297,6 @@ impl Face {
         }
     }
 
-    /// Loads glyph `index` with `flags` and copies out its outline; an error names it `code_point`.
     #[allow(unsafe_code)]
     fn load_index(&mut self, index: u32, flags: i32, code_point: u32) -> Result<Glyph, Error> {
         // SAFETY: the face is live for as long as `self`; FreeType refuses an index past the font's glyphs.
@@ -364,11 +326,8 @@ impl Face {
     }
 }
 
-/// An outline's points, tags, contour ends and flags.
 type Parts = (Vec<Vector>, Vec<u8>, Vec<u16>, i32);
 
-/// Copies `outline` out of FreeType; an error names it `code_point`.
-///
 /// # Safety
 /// `outline` must be one FreeType filled.
 #[allow(unsafe_code)]
@@ -400,8 +359,8 @@ unsafe fn parts(outline: &ft::FT_Outline, code_point: u32) -> Result<Parts, Erro
     Ok((points, tags.to_vec(), contours, outline.flags))
 }
 
-/// `FT_Pos` is a C `long`: 32 bits on the Vita, 64 on the desktop. The rasteriser computes in 32 bits, as the PC's
-/// 32-bit build did, so a coordinate past that is refused rather than wrapped.
+/// `FT_Pos` is a C `long`: 32 bits on the Vita, 64 on the desktop. The rasteriser computes in 32 bits, so a coordinate
+/// past that is refused rather than wrapped.
 #[allow(
     clippy::useless_conversion,
     reason = "a C long is i32 on the Vita and i64 on the desktop"

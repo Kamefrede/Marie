@@ -1,5 +1,5 @@
-//! A file whose one audio page is also its last ends where libvorbis ends it, the PC's decode: `tone.ogg`'s page
-//! granule is 11,025 and its first packet's 128 frames count against it, as ffmpeg's decode of 10,897 frames shows.
+//! `tone.ogg` has one audio page of granule 11,025. libvorbis counts the first packet's 128 frames against it and
+//! gives 10,897.
 
 use codec::{Decoded, VorbisStream, decode_vorbis};
 

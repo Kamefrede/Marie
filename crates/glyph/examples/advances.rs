@@ -1,4 +1,4 @@
-//! Prints `code_point advance_26_6` for each decimal code point on stdin, at the ppem in argv[2], font in argv[1].
+//! Prints `code_point advance_26_6` for each decimal code point on stdin. Arguments: font, ppem.
 use std::io::BufRead;
 
 fn main() {

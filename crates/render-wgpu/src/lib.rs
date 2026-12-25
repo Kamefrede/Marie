@@ -1,8 +1,7 @@
-//! [`gfx::Renderer`] on wgpu, headless: the display is a texture read back on request, 960x544 or, to compare with the
-//! PC pixel for pixel, the PC's 1280x720 ([`Grid`]).
+//! [`gfx::Renderer`] on wgpu, drawing to a texture.
 //!
-//! The development desktop reaches its GPU through Dozen (Vulkan over D3D12) under WSL, which wgpu hides unless
-//! told to allow a non-conformant adapter. A CPU adapter is refused: llvmpipe misses the float reference.
+//! Under WSL the GPU is reached through Dozen (Vulkan over D3D12), which wgpu hides unless told to allow a
+//! non-conformant adapter. A CPU adapter is refused: llvmpipe misses the float reference.
 
 mod surface;
 
@@ -15,18 +14,15 @@ use gfx::{
 
 pub use surface::{Surface, letterbox};
 
-/// The pixel grid the renderer draws on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Grid {
-    /// The display's own 960x544.
     Display,
-    /// The PC's 1280x720: each display corner `(x, y)` lands on `(x, y - 2) * 4/3`, the rule `dl_quad.dest` writes
-    /// (research/drawlist.md). Display rows 0-1 and 542-543 fall outside.
+    /// The PC's 1280x720: display corner `(x, y)` lands on `(x, y - 2) * 4/3`. Display rows 0-1 and 542-543 fall
+    /// outside.
     Pc,
 }
 
 impl Grid {
-    /// Width and height in pixels.
     #[must_use]
     pub const fn size(self) -> [u32; 2] {
         match self {
@@ -35,7 +31,6 @@ impl Grid {
         }
     }
 
-    /// How many display units one of this grid's pixels spans.
     const fn pixel(self) -> f32 {
         match self {
             Self::Display => 1.0,
@@ -43,7 +38,6 @@ impl Grid {
         }
     }
 
-    /// Display corner `(x, y)` in normalised device coordinates.
     fn position(self, [x, y]: [f32; 2]) -> [f32; 2] {
         let (top, height) = match self {
             Self::Display => (0.0, HEIGHT),
@@ -53,7 +47,6 @@ impl Grid {
         [x / half(WIDTH) - 1.0, 1.0 - (y - top) / half(height)]
     }
 
-    /// The PC row of this grid's capture `v`, `v * rows[0] + rows[1]`.
     const fn pc_rows(self) -> [f32; 2] {
         match self {
             Self::Display => gfx::DISPLAY_PC_ROWS,
@@ -61,8 +54,7 @@ impl Grid {
         }
     }
 
-    /// A capture's `v` as the display's own grid gives it, on this grid's capture. The PC's capture holds display rows
-    /// 2-542 only, so the scene's display-row texture coordinates shift and stretch onto it.
+    /// The PC's capture holds display rows 2-542 only, so the scene's display-row `v` shifts and stretches onto it.
     fn capture_v(self, v: f32) -> f32 {
         match self {
             Self::Display => v,
@@ -182,25 +174,17 @@ pub struct Renderer {
     captures: HashMap<CaptureSlot, wgpu::Texture>,
     /// Indexed by [`TextureId`]; a freed texture's place stays empty, so ids are never reused.
     textures: Vec<Option<wgpu::Texture>>,
-    /// Each filtered picture's copy, baked as the PC bakes it before its upload, by source texture and filter: a
-    /// filtered quad draws its copy through the plain programs, so the filter maps texels before they are blended.
+    /// Each filtered picture's copy. As on the PC, the filter maps texels before they are sampled and blended.
     baked: HashMap<(TextureId, Filter), TextureId>,
-    /// The copies draws had to bake, as nobody baked them ahead.
     pub drawn_bakes: Vec<(TextureId, Filter)>,
     sampler: wgpu::Sampler,
-    /// Pictures' sampler: trilinear, as the PC samples its two-level picture textures (row 74).
     pictures: wgpu::Sampler,
-    /// One pipeline per fragment entry point and blend.
     pipelines: HashMap<(&'static str, Blend), wgpu::RenderPipeline>,
     /// The writes a GPU that shares its textures with the CPU, as the Vita's does, would wait on.
     pub in_flight: gfx::InFlight,
 }
 
 impl Renderer {
-    /// Uploads a texture of `levels`, each `(width, height, rgba)` with rows packed, the first the largest.
-    ///
-    /// # Errors
-    /// When a level's bytes are not its size.
     pub fn upload_levels(&mut self, levels: &[(u32, u32, &[u8])]) -> Result<TextureId, String> {
         let Some(&(width, height, _)) = levels.first() else {
             return Err("a texture of no levels".to_owned());
@@ -242,8 +226,6 @@ impl Renderer {
         Ok(TextureId(index))
     }
 
-    /// The bytes `picture`'s baked copy takes in the Vita's memory, there RGBA8 at the picture's size and levels.
-    /// None for an unknown texture.
     #[must_use]
     pub fn copy_bytes(&self, picture: TextureId) -> Option<usize> {
         let texture = self
@@ -260,19 +242,17 @@ impl Renderer {
         Some(bytes)
     }
 
-    /// The textures uploaded and not freed.
     #[must_use]
     pub fn textures_alive(&self) -> usize {
         self.textures.iter().flatten().count()
     }
 
     /// Hands the texture writes made so far to the GPU without a frame. wgpu keeps every write's copy until the next
-    /// submit, so a run that draws nothing fills the memory while a movie plays (`r_0_1_pro`, 2,800 frames in).
+    /// submit, so a run that draws nothing fills the memory.
     pub fn flush_writes(&self) {
         self.queue.submit([]);
     }
 
-    /// Frees texture `id` and its baked copies; a later draw list naming it fails.
     pub fn free(&mut self, id: TextureId) {
         let baked: Vec<TextureId> = self
             .baked
@@ -291,16 +271,11 @@ impl Renderer {
         }
     }
 
-    /// The grid the display and every capture are drawn on.
     #[must_use]
     pub const fn grid(&self) -> Grid {
         self.grid
     }
 
-    /// Opens the high-performance adapter and logs it; the display and every capture are `grid`'s size.
-    ///
-    /// # Errors
-    /// When no adapter or device opens, or the adapter is a CPU.
     pub fn headless(grid: Grid) -> Result<Self, String> {
         let instance = Self::instance(wgpu::InstanceDescriptor::new_without_display_handle());
         Self::open(&instance, grid, None).map(|(_, renderer)| renderer)
@@ -312,7 +287,6 @@ impl Renderer {
         wgpu::Instance::new(descriptor)
     }
 
-    /// The renderer on the high-performance adapter, one that draws to `surface` when given.
     fn open(
         instance: &wgpu::Instance,
         grid: Grid,
@@ -399,7 +373,6 @@ impl Renderer {
         Ok((adapter, renderer))
     }
 
-    /// `texture`'s RGBA texels, rows packed.
     fn read_texture(&self, texture: &wgpu::Texture) -> Result<Vec<u8>, String> {
         let [width, height] = [texture.width(), texture.height()];
         let pitch = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
@@ -493,8 +466,6 @@ impl Renderer {
         Ok((pipeline, group))
     }
 
-    /// `quad` as drawn: a filtered quad samples its picture's baked copy through [`Program::Texture`] or
-    /// [`Program::Premultiplied`], the copy baked into `encoder` on the copy's first draw.
     fn baked(&mut self, quad: &Quad, encoder: &mut wgpu::CommandEncoder) -> Result<Quad, String> {
         let Program::Filtered {
             filter,
@@ -526,7 +497,6 @@ impl Renderer {
         })
     }
 
-    /// `filter`'s table (`gfx::Filter::table`), 256x1, which the bake reads texel for texel.
     fn table(&self, filter: Filter) -> wgpu::TextureView {
         let size = wgpu::Extent3d {
             width: 256,
@@ -557,7 +527,6 @@ impl Renderer {
         table.create_view(&wgpu::TextureViewDescriptor::default())
     }
 
-    /// Records the draws that bake `picture` through `filter`, each level texel for texel, into a new texture.
     fn bake(
         &mut self,
         picture: TextureId,
@@ -810,7 +779,6 @@ impl gfx::Renderer for Renderer {
     }
 }
 
-/// A render target `grid`'s size, also usable as `usage`.
 fn target(
     device: &wgpu::Device,
     grid: Grid,
@@ -943,7 +911,6 @@ fn pipeline(
     })
 }
 
-/// The quad's four vertices as the vertex buffer holds them.
 fn vertex_bytes(grid: Grid, quad: &Quad) -> Vec<u8> {
     let [left, top, right, bottom] = quad.sampled_uv(grid.pixel());
     let uvs = [[left, top], [left, bottom], [right, top], [right, bottom]];

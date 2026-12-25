@@ -1,7 +1,5 @@
-//! A movie frame's YUV 4:2:0 planes to RGBA8 as the PC's `data/shader/yuv.fx` draws them: the desktop's player and
-//! `tools vita-install`'s short movies, made picture frames, share it.
+//! A movie frame's YUV 4:2:0 planes to RGBA8, as the PC's `yuv.fx` shader draws them.
 
-/// One decoded frame's planes: Y at full size, U and V at half size rounded up.
 pub struct Planes<'a> {
     pub width: usize,
     pub height: usize,
@@ -12,10 +10,8 @@ pub struct Planes<'a> {
     pub uv_stride: usize,
 }
 
-/// The PC's `data/shader/yuv.fx` on each pixel.
-///
-/// Its chroma samplers magnify bilinearly, so each pixel's chroma
-/// is 3/4 of the nearest half-resolution sample and 1/4 of the next one out, per axis, clamped at the edges.
+/// Chroma is magnified bilinearly: 3/4 of the nearest sample and 1/4 of the next one out, per axis, clamped at the
+/// edges.
 pub fn to_rgba(picture: &Planes<'_>, rgba: &mut Vec<u8>) {
     let [width, height] = [picture.width, picture.height];
     let [chroma_width, chroma_height] = [width.div_ceil(2), height.div_ceil(2)];
@@ -43,13 +39,8 @@ pub fn to_rgba(picture: &Planes<'_>, rgba: &mut Vec<u8>) {
     }
 }
 
-/// The PC's movie preview drawn into a `to_width` x `to_height` box.
-///
-/// The vertex fill `0x508db0` maps the texel rect
-/// `[0, -1, width, height - 1]` plus half a texel across the quad, and `yuv.fx`'s samplers (Y, U and V alike: `MinFilter
-/// = Point`, one level, `AddressU`/`AddressV = Clamp`) minify by point sampling. So box pixel `i` reads the Y texel
-/// `floor(x)` and the chroma texel `floor(x / 2)` at `x = 0.5 + i * width / to_width` across, and `y = -0.5 + j *
-/// height / to_height` down, each clamped to its plane.
+/// The PC's movie preview drawn into a `to_width` x `to_height` box. The PC point-samples every plane, and its quad
+/// lands half a texel right and one row up.
 pub fn point_sample(picture: &Planes<'_>, to_width: usize, to_height: usize, rgba: &mut Vec<u8>) {
     let [width, height] = [picture.width, picture.height];
     let [chroma_width, chroma_height] = [width.div_ceil(2), height.div_ceil(2)];
@@ -81,7 +72,6 @@ pub fn point_sample(picture: &Planes<'_>, to_width: usize, to_height: usize, rgb
     }
 }
 
-/// The nearest chroma sample to a pixel and the next one out on its side, clamped to the plane.
 fn taps(pixel: usize, chroma_len: usize) -> [usize; 2] {
     let near = pixel / 2;
     let far = if pixel % 2 == 0 {
@@ -92,10 +82,8 @@ fn taps(pixel: usize, chroma_len: usize) -> [usize; 2] {
     [near, far]
 }
 
-/// `yuv.fx`'s matrix: BT.709 coefficients on the samples as stored.
-///
-/// No 16-235 range expansion, chroma centred at 0.5 (127.5 of 255). Chroma `blue` (U) and `red` (V) come in 1/16 of a level, the bilinear weights' unit. Fixed point in 1/2^20 of a
-/// level, with chroma doubled so 127.5 stays whole; the render target rounds to the nearest level.
+/// BT.709 with no 16-235 range expansion and chroma centred at 127.5, as `yuv.fx` has it. `blue` (U) and `red` (V)
+/// come in 1/16 of a level. Fixed point in 1/2^20 of a level, with chroma doubled so 127.5 stays whole.
 fn yuv_to_rgb(y: u8, blue: i32, red: i32) -> [u8; 3] {
     const RED_V: i32 = 51_603; // 1.57481 * 32,768
     const GREEN_U: i32 = -6_138; // -0.18732 * 32,768
@@ -117,16 +105,12 @@ fn yuv_to_rgb(y: u8, blue: i32, red: i32) -> [u8; 3] {
 mod tests {
     use super::{Planes, point_sample, taps, yuv_to_rgb};
 
-    /// A bilinear sampler at a pixel centre of a half-size plane: even pixels lean on the sample before, odd ones on
-    /// the sample after, and the edges clamp.
     #[test]
     fn chroma_taps_follow_the_pcs_bilinear_sampler() {
         let row: Vec<[usize; 2]> = (0..6).map(|pixel| taps(pixel, 3)).collect();
         assert_eq!(row, [[0, 0], [0, 1], [1, 0], [1, 2], [2, 1], [2, 2]]);
     }
 
-    /// Config's preview box reads one Y texel and one chroma texel each, where the PC's quad lands: half a texel right,
-    /// one row up (clamped), and no blending of the chroma between its samples.
     #[test]
     fn the_preview_point_samples_luma_and_chroma_where_the_pcs_quad_lands() {
         let (width, height) = (800, 600);
@@ -155,7 +139,6 @@ mod tests {
         let mut rgba = Vec::new();
         point_sample(&picture, to_width, to_height, &mut rgba);
         assert_eq!(rgba.len(), to_width * to_height * 4);
-        // 0.5 + 800/144 = 6.06 across; -0.5 + 600/82 = 6.82 down; row -0.5 clamps to 0; chroma at half of each.
         for ((column, row), (y_column, y_row), (chroma_column, chroma_row)) in [
             ((0, 0), (0, 0), (0, 0)),
             ((1, 1), (6, 6), (3, 3)),
@@ -170,7 +153,6 @@ mod tests {
         }
     }
 
-    /// Every Y, U and V level converts as `yuv.fx`'s float shader does, rounded to the nearest level.
     #[test]
     fn yuv_matches_the_pc_shader() {
         let mut worst = 0.0f64;

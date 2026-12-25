@@ -1,9 +1,5 @@
-//! Sample-rate conversion for decoded PCM, so a file at any rate plays at the mixer's.
-//!
-//! The filter runs on the decoder's float samples and converts to 16 bits once, after it, as `FFmpeg` does: a decode
-//! that overshoots full scale is clipped after filtering, not before. A polyphase windowed-sinc filter at the exact rational ratio, shaped after `FFmpeg`'s `swresample` defaults: 32
-//! taps widened by the cutoff when downsampling, a cutoff at 0.97 of the lower Nyquist, a Kaiser window with beta 9.
-//! Each phase is normalised to unit DC gain. PCM already at the output rate passes through untouched.
+//! A polyphase windowed-sinc filter at the exact rational ratio, shaped after `FFmpeg`'s `swresample` defaults. It
+//! runs on float samples and converts to 16 bits once, so a decode past full scale is clipped after filtering.
 
 use symphonia::core::audio::conv::FromSample;
 
@@ -13,35 +9,29 @@ const TAPS: f64 = 32.0;
 const CUTOFF: f64 = 0.97;
 const KAISER_BETA: f64 = 9.0;
 
-/// The rate to resample to for a port that plays `rate` real frames a second at the pace of the Vita's screen.
-///
-/// A film's sound then keeps to the story's clock there: two vblanks of a 60,000 / 1,001 Hz screen a frame, 0.1 % slower than 30 a second.
+/// The Vita's screen runs at 60,000 / 1,001 Hz, 0.1 % slower than a film's 30 frames a second. Resampling to this rate
+/// keeps the sound with the picture.
 #[must_use]
 pub const fn at_screen_pace(rate: u32) -> u32 {
     rate + rate / 1000
 }
 
-/// Converts one file's packets, in order, to the output rate. [`Self::reset`] readies it for the next file.
 pub struct Resampler {
     output: u32,
     plan: Option<Plan>,
     /// Interleaved input not yet fully used, starting at input frame `dropped`, after `center` primed zero frames.
     input: Vec<f32>,
     dropped: u64,
-    /// Input frames received since the file started.
     received: u64,
-    /// Output frames produced since the file started.
     produced: u64,
     out: Vec<i16>,
 }
 
 struct Plan {
     from: Pcm,
-    /// Output frames per `down` input frames, the ratio in lowest terms.
     up: u64,
     down: u64,
     taps: usize,
-    /// `up` phases of `taps` coefficients each.
     coefficients: Vec<f32>,
 }
 
@@ -59,7 +49,6 @@ impl Resampler {
         }
     }
 
-    /// Readies the resampler for a new file. The filter of the last rate is kept for the next file at that rate.
     pub fn reset(&mut self) {
         self.input.clear();
         self.dropped = 0;
@@ -67,8 +56,6 @@ impl Resampler {
         self.produced = 0;
     }
 
-    /// Converts one packet of interleaved float `samples` at `from`'s rate, returning the 16-bit frames the filter
-    /// can finish so far.
     pub fn process(&mut self, from: Pcm, samples: &[f32]) -> &[i16] {
         if self.plan.as_ref().is_none_or(|plan| plan.from != from) {
             self.plan = Some(Plan::new(from, self.output));
@@ -86,7 +73,6 @@ impl Resampler {
         &self.out
     }
 
-    /// The frames the filter still holds at the end of the file, so the output lasts as long as the input.
     pub fn finish(&mut self) -> &[i16] {
         self.out.clear();
         let Some(plan) = &self.plan else {
@@ -104,8 +90,6 @@ impl Resampler {
         &self.out
     }
 
-    /// Writes every output frame below `limit` whose input is all there into `out`, then drops the input no later
-    /// frame needs.
     fn run(&mut self, limit: u64) {
         self.out.clear();
         let Some(plan) = &self.plan else {
@@ -196,7 +180,6 @@ fn sinc(x: f64) -> f64 {
     angle.sin() / angle
 }
 
-/// The Kaiser window at `x` in -1..=1, zero outside. `peak` is [`bessel_i0`] of [`KAISER_BETA`].
 fn kaiser(x: f64, peak: f64) -> f64 {
     if x.abs() > 1.0 {
         return 0.0;
@@ -204,7 +187,6 @@ fn kaiser(x: f64, peak: f64) -> f64 {
     bessel_i0(KAISER_BETA * x.mul_add(-x, 1.0).sqrt()) / peak
 }
 
-/// The modified Bessel function of the first kind, order 0, by its power series.
 fn bessel_i0(x: f64) -> f64 {
     let mut sum = 1.0;
     let mut term = 1.0;
@@ -263,8 +245,6 @@ mod tests {
         assert_eq!(first, whole);
         resampler.reset();
         assert_eq!(resample(&mut resampler, format, &input, 4_096), whole);
-        // Away from the edges, where the primed zeros and the tail's zeros reach in, DC passes within the 16-bit
-        // conversion's truncation.
         assert!(
             whole[100..whole.len() - 100]
                 .iter()
@@ -283,7 +263,6 @@ mod tests {
         }
     }
 
-    /// The desktop window mixes at 48 kHz: the game's own files go up to it.
     #[test]
     fn a_44_1_khz_tone_keeps_its_length_and_level_at_48_khz() {
         let from = Pcm {
@@ -293,7 +272,6 @@ mod tests {
         let input: Vec<f32> = tone(0.5).into_iter().take(44_100).collect();
         let out = resample(&mut Resampler::new(48_000), from, &input, 1_000);
         assert_eq!(out.len(), 48_000);
-        // `tone` read at 44.1 kHz sounds at 918.75 Hz.
         for (n, &sample) in out.iter().enumerate().skip(100).take(40_000) {
             #[expect(clippy::cast_precision_loss, reason = "small index")]
             let phase = 2.0 * std::f64::consts::PI * 918.75 * n as f64 / 48_000.0;
@@ -302,8 +280,6 @@ mod tests {
         }
     }
 
-    /// A decode past full scale is filtered as it is and clipped once, after: below the clip level the output follows
-    /// the unclipped tone, where filtering a clipped copy would have smeared the clipped peaks into it.
     #[test]
     fn a_tone_past_full_scale_is_resampled_then_clipped() {
         let amplitude = 1.09;

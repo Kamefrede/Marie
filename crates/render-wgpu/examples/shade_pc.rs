@@ -1,8 +1,6 @@
-//! Draws a `<cg wipe='shade'>` on the PC's grid from two PC grabs, the old screen and the new, and compares it with a
-//! PC grab of the shade at the same blur steps and alpha.
+//! Draws a `<cg wipe='shade'>` on the PC's grid from two PC grabs and compares it with a PC grab of the shade.
 //!
 //! Usage: `shade_pc <old.ppm> <new.ppm> <out dir> <steps>:<alpha>:<pc.ppm>...`
-//! Prints, per frame, the mean and the worst difference a channel, and writes ours as `ours-<steps>.ppm`.
 
 use std::path::Path;
 
@@ -51,7 +49,6 @@ fn picture(texture: gfx::TextureId) -> Layer {
         }]),
         scale: [0.75; 2],
         turn: 0.0,
-        // The PC's grid starts at display row 2.
         offset: [0.0, 2.0],
         opacity: Tween::constant(1.0),
         blend: Blend::Alpha,
@@ -89,8 +86,7 @@ fn main() -> Result<(), String> {
         };
         scene.begin_shade(0, 0, 1_000_000, CaptureSlot(0), CaptureSlot(2));
         scene.layers = vec![picture(new)];
-        // A frame takes the steps since the frame before: from the capture, one frame of an odd count's first step,
-        // then two a frame, so each frame draws on the one before.
+        // Each frame draws on the one before: an odd count's first step alone, then two steps a frame.
         let mut times = vec![0];
         times.extend(
             (steps % 2..=steps)

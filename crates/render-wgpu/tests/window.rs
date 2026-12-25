@@ -1,10 +1,6 @@
-//! What a window shows is the display's own frame: byte for byte in a 960x544 window, and whole between black bars in
-//! one of another shape.
-
 use gfx::{Blend, DrawList, Pass, Program, Quad, Renderer as _, Source, Target};
 use render_wgpu::{Grid, Renderer, letterbox};
 
-/// A picture of every byte value, no row or column like its neighbour, so a shifted or filtered pixel shows.
 fn picture() -> Vec<u8> {
     let [width, height] = Grid::Display.size();
     (0..width * height)
@@ -15,7 +11,6 @@ fn picture() -> Vec<u8> {
         .collect()
 }
 
-/// Runs on the main thread (`harness = false`), as `mask` does: Dozen faults at exit when opened from a harness thread.
 fn main() {
     assert_eq!(letterbox(Grid::Display, [960, 544]), [0, 0, 960, 544]);
     assert_eq!(letterbox(Grid::Display, [1920, 1080]), [7, 0, 1906, 1080]);

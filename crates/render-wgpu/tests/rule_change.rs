@@ -1,19 +1,15 @@
-//! A story layer's change through a rule picture (`mask-src`), drawn: each pixel the new picture covers shows
-//! (1 - w') old + w' new, w' = clamp(m - sweep) of its mask byte m, and the area outside the new picture keeps the old.
+//! Each pixel the new picture covers shows (1 - w') old + w' new, with w' = clamp(m - sweep) of its mask byte m. The
+//! area outside keeps the old.
 
 use gfx::{CaptureSlot, Renderer as _, TextureId, WIDTH};
 use scene::{Content, Crossfade, Ease, Layer, Mask, Rule, Scene, Tile, Tween};
 
-/// The change's length.
 const CHANGE: u64 = 300_000;
 const MASK_BYTES: [u8; 5] = [0, 64, 128, 192, 255];
-/// The PC's picture area, the mask's size.
 const PC: [u32; 2] = [1280, 720];
-/// The PC pixels of one mask band, a fifth of the width.
 const BAND: u32 = PC[0] / 5;
 const OLD: [u8; 3] = [200, 40, 10];
 const NEW: [u8; 3] = [20, 180, 240];
-/// Where the moved pictures sit on the display, and how tall each is.
 const LEFT: f32 = 0.0;
 const TOP: f32 = 62.0;
 const TOP_ROW: u32 = 62;
@@ -46,7 +42,6 @@ const fn pixel(frame: &[u8], x: u32, y: u32) -> [u8; 3] {
     [frame[at], frame[at + 1], frame[at + 2]]
 }
 
-/// The PC's sweep at `progress`: 255 at the start, -255 at the end.
 fn sweep(progress: f64) -> f64 {
     255.0 * 2.0f64.mul_add(-progress, 1.0)
 }
@@ -63,7 +58,6 @@ fn assert_within_one(got: [u8; 3], want: [f64; 3], what: &str) {
     assert!(close, "{what}: {got:?}, want {want:?}");
 }
 
-/// Runs on the main thread (`harness = false`), as `crossfade` does.
 fn main() {
     let mut renderer = render_wgpu::Renderer::headless(render_wgpu::Grid::Display).unwrap();
     let solid = |renderer: &mut render_wgpu::Renderer, height: u32, rgb: [u8; 3]| {
@@ -125,7 +119,6 @@ fn main() {
         staged: 0,
     };
 
-    // The middle of each band's display columns, and display rows inside the new picture and inside the old alone.
     let band_x = |band: u32| (band * BAND + BAND / 2) * 3 / 4;
     let inside_new = TOP_ROW + NEW_HEIGHT / 2;
     let old_alone = TOP_ROW + NEW_HEIGHT.midpoint(OLD_HEIGHT);

@@ -1,22 +1,16 @@
-//! A rule picture's change (`mask-src`) of translucent pictures over a coloured layer under it, drawn: each pixel the
-//! new picture covers shows (1 - w') (under + old) + w' (under + new), as the PC's capture does (main-7 run `layer2`).
+//! Each pixel the new picture covers shows (1 - w') (under + old) + w' (under + new).
 
 use gfx::{CaptureSlot, Renderer as _, TextureId, WIDTH};
 use scene::{Content, Crossfade, Ease, Layer, Mask, Rule, Scene, Tile, Tween};
 
-/// The change's length.
 const CHANGE: u64 = 300_000;
 const MASK_BYTES: [u8; 5] = [0, 64, 128, 192, 255];
-/// The PC's picture area, the mask's size.
 const PC: [u32; 2] = [1280, 720];
-/// The PC pixels of one mask band, a fifth of the width.
 const BAND: u32 = PC[0] / 5;
 const OLD: [u8; 3] = [200, 40, 10];
 const NEW: [u8; 3] = [20, 180, 240];
 const UNDER: [u8; 3] = [60, 220, 90];
-/// The old and new pictures' alpha.
 const TRANSLUCENT: u8 = 128;
-/// Where the moved pictures sit on the display, and how tall each is.
 const LEFT: f32 = 0.0;
 const TOP: f32 = 62.0;
 const TOP_ROW: u32 = 62;
@@ -49,7 +43,6 @@ const fn pixel(frame: &[u8], x: u32, y: u32) -> [u8; 3] {
     [frame[at], frame[at + 1], frame[at + 2]]
 }
 
-/// The PC's sweep at `progress`: 255 at the start, -255 at the end.
 fn sweep(progress: f64) -> f64 {
     255.0 * 2.0f64.mul_add(-progress, 1.0)
 }
@@ -58,7 +51,6 @@ fn mix(old: [f64; 3], new: [f64; 3], weight: f64) -> [f64; 3] {
     [0, 1, 2].map(|at| (1.0 - weight).mul_add(old[at], weight * new[at]))
 }
 
-/// `picture` drawn at alpha [`TRANSLUCENT`] over `under`.
 fn over(picture: [u8; 3], under: [u8; 3]) -> [f64; 3] {
     let alpha = f64::from(TRANSLUCENT) / 255.0;
     [0, 1, 2].map(|at| alpha.mul_add(f64::from(picture[at]), (1.0 - alpha) * f64::from(under[at])))
@@ -72,7 +64,6 @@ fn assert_within_two(got: [u8; 3], want: [f64; 3], what: &str) {
     assert!(close, "{what}: {got:?}, want {want:?}");
 }
 
-/// Runs on the main thread (`harness = false`), as `crossfade` does.
 fn main() {
     let mut renderer = render_wgpu::Renderer::headless(render_wgpu::Grid::Display).unwrap();
     let solid = |renderer: &mut render_wgpu::Renderer, height: u32, rgb: [u8; 3], alpha: u8| {

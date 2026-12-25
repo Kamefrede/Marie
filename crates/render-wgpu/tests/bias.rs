@@ -1,5 +1,5 @@
-//! A picture's level-of-detail bias: a black full-size level over a white half-size one, drawn at two texels a pixel,
-//! shows the weight the half-size level has.
+//! A black full-size level over a white half-size one, drawn at two texels a pixel, shows the weight the half-size
+//! level has.
 
 use gfx::{
     Blend, DrawList, Filter, Pass, PcTexels, Program, Quad, Renderer as _, Source, Target,
@@ -36,7 +36,6 @@ fn grey(
     frame[(16 * gfx::WIDTH as usize + 16) * 4]
 }
 
-/// Runs on the main thread (`harness = false`), as `mask` does: Dozen faults at exit when opened from a harness thread.
 fn main() {
     let mut renderer = render_wgpu::Renderer::headless(render_wgpu::Grid::Display).unwrap();
     let black = [0, 0, 0, 255].repeat(64 * 64);

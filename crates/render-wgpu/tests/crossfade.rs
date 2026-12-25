@@ -1,11 +1,10 @@
-//! A character's picture change, drawn: the screen shows (1 - p) x (under + old) + p x (under + new), the PC's `OL3D`
-//! crossfade, so where old and new both cover a pixel the background never shows.
+//! Half way through a crossfade the screen shows (1 - p) x (under + old) + p x (under + new), so where old and new
+//! both cover a pixel the background never shows.
 
 use gfx::{CaptureSlot, Renderer as _, TextureId, WIDTH};
 use scene::{Content, Crossfade, Ease, Layer, Scene, Tile, Tween};
 
 const SIDE: u32 = 16;
-/// The fade's length; the frame at half of it shows p = 1/2.
 const FADE: u64 = 350_000;
 
 fn square(texture: TextureId, left: f32) -> Layer {
@@ -29,7 +28,6 @@ fn square(texture: TextureId, left: f32) -> Layer {
     }
 }
 
-/// A crossfade from `old` to `new` in `slot`, starting at 0.
 const fn crossfade(slot: u8, old: Vec<Layer>, new: Vec<Layer>) -> Layer {
     Layer {
         content: Content::Crossfade(Crossfade {
@@ -68,7 +66,6 @@ fn assert_near(got: [u8; 3], want: [u8; 3], what: &str) {
     assert!(close, "{what}: {got:?}, want {want:?}");
 }
 
-/// Runs on the main thread (`harness = false`), as `mask` does: Dozen faults at exit when opened from a harness thread.
 fn main() {
     let mut renderer = render_wgpu::Renderer::headless(render_wgpu::Grid::Display).unwrap();
     let solid = |renderer: &mut render_wgpu::Renderer, rgba: [u8; 4]| {
@@ -83,8 +80,6 @@ fn main() {
         scale: [8.0; 2],
         ..square(red, 0.0)
     };
-    // Character one changes green to blue at x 0; character two at x 32 changes blue to green, its old picture also
-    // covering x 48, where its new one does not.
     let scene = Scene {
         white,
         layers: vec![

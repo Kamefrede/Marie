@@ -1,44 +1,33 @@
-//! Reading a picture pack (`format::pack`) in one pass: the bytes arrive in order, chunk by chunk, and each tile is
-//! LZ4-inflated as soon as its whole block has arrived.
+//! Reads a picture pack in one pass: each tile is LZ4-inflated as soon as its whole block has arrived.
 //!
-//! A tile inflates into a cached buffer first, then is copied into texture memory in one sequential pass. Texture
-//! memory is uncached on the Vita, and LZ4's match copies read back what they wrote: inflating there in place read
-//! uncached memory once per match, 170-183 ms for a 70-tile pack on the hardware (session run 2). Mapping texture
-//! memory cached instead would need a data-cache clean before the GPU reads it, and the Vita exports that clean to
-//! kernel code only (`ksceKernelDcacheCleanRange`).
+//! A tile inflates into a cached buffer and is then copied, because texture memory is uncached on the Vita and LZ4
+//! reads back what it wrote.
 
 use format::pack::{Pack, Tile};
 
 use crate::Storage;
 use format::libp::Entry;
 
-/// Where each tile's texture starts in texture memory: GXM wants 16-byte aligned texels.
+/// GXM wants 16-byte aligned texels.
 const TEXTURE_ALIGN: usize = 16;
 
-/// One tile inflated into texture memory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Placed {
     pub offset: usize,
     pub tile: Tile,
 }
 
-/// A pack being read: feed it the file's bytes in order with [`PackLoad::push`].
 pub struct PackLoad {
-    /// The bytes that have arrived and that no tile has used yet: a whole pack is up to 2.2 MiB, and the Vita's heap is
-    /// small.
     waiting: Vec<u8>,
-    /// Where in the file `waiting` starts.
     waiting_from: usize,
     len: usize,
     pack: Option<Pack>,
     placed: Vec<Placed>,
     memory_used: usize,
-    /// The cached buffer each tile inflates into before its copy to texture memory, as long as the largest tile.
     tile: Vec<u8>,
 }
 
 impl PackLoad {
-    /// A load of a pack file `len` bytes long.
     #[must_use]
     pub const fn new(len: usize) -> Self {
         Self {
@@ -52,21 +41,12 @@ impl PackLoad {
         }
     }
 
-    /// Appends the file's next bytes, then inflates every tile whose LZ4 block is now whole into `memory`, after the
-    /// tiles already placed. Returns how many tiles this chunk completed.
-    ///
-    /// # Errors
-    /// When the bytes run past the file's length, the header is malformed, a tile does not fit `memory` or its
-    /// block does not inflate to its texture's length.
     pub fn push(&mut self, chunk: &[u8], memory: &mut [u8]) -> Result<usize, String> {
         self.inflate(chunk, memory, true)
     }
 
-    /// As [`PackLoad::push`], but each tile inflates in place in `memory`: the old product path, slow on uncached
-    /// memory, kept so the art benchmark can measure it against the staged one.
-    ///
-    /// # Errors
-    /// As [`PackLoad::push`].
+    /// As [`PackLoad::push`], but each tile inflates in place in `memory`, which is slow on uncached memory. The art
+    /// benchmark measures it.
     pub fn push_in_place(&mut self, chunk: &[u8], memory: &mut [u8]) -> Result<usize, String> {
         self.inflate(chunk, memory, false)
     }
@@ -135,7 +115,6 @@ impl PackLoad {
         Ok(self.placed.len() - before)
     }
 
-    /// Every tile is in texture memory.
     #[must_use]
     pub fn done(&self) -> bool {
         self.pack
@@ -148,15 +127,14 @@ impl PackLoad {
         self.pack.as_ref()
     }
 
-    /// The tiles inflated so far, in the pack's tile order.
     #[must_use]
     pub fn placed(&self) -> &[Placed] {
         &self.placed
     }
 }
 
-/// Install-folder files read as they are, with no cipher: `Entry::archive` names the file, as [`Storage`] numbers
-/// them, and `Entry::offset` is 0.
+/// Files read as they are, with no cipher: `Entry::archive` names the file, as [`Storage`] numbers them, and
+/// `Entry::offset` is 0.
 pub struct Plain<S>(pub S);
 
 impl<S: Storage> crate::Source for Plain<S> {
@@ -176,8 +154,6 @@ mod tests {
 
     use super::*;
 
-    /// A two-tile pack of two levels each: a 4x4 BC1 tile (one block per level, 16 bytes) and an 8x4 BC3 tile (two
-    /// blocks, then one: 48 bytes).
     fn sample() -> (Vec<u8>, Vec<Vec<u8>>) {
         let textures = vec![(1..=16).collect::<Vec<u8>>(), vec![7; 48]];
         let blocks: Vec<Vec<u8>> = textures

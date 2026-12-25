@@ -1,8 +1,5 @@
-//! The display shown in a window: the frame [`Renderer`] drew, whole, as large as fits, black bars around it.
-
 use super::{Grid, Renderer, extent};
 
-/// Where the display lands in a window `size`: left, top, width and height in pixels, the display's shape kept.
 #[must_use]
 pub fn letterbox(grid: Grid, size: [u32; 2]) -> [u32; 4] {
     let [width, height] = grid.size().map(u64::from);
@@ -22,14 +19,12 @@ pub fn letterbox(grid: Grid, size: [u32; 2]) -> [u32; 4] {
     ]
 }
 
-/// A window's surface.
 pub struct Surface {
     target: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     screen: Screen,
 }
 
-/// The draw that puts the display on a target of one format.
 struct Screen(wgpu::RenderPipeline);
 
 const SHADER: &str = "
@@ -82,7 +77,6 @@ impl Screen {
         )
     }
 
-    /// Draws `renderer`'s display on `target`, black around it.
     fn draw(&self, renderer: &Renderer, target: &wgpu::Texture) {
         let view =
             |texture: &wgpu::Texture| texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -135,7 +129,6 @@ impl Screen {
 }
 
 impl Surface {
-    /// Configures `surface` for a window `size`, in a format that stores the display's bytes as they are.
     pub(super) fn new(
         surface: wgpu::Surface<'static>,
         adapter: &wgpu::Adapter,
@@ -172,13 +165,11 @@ impl Surface {
         })
     }
 
-    /// The window's size in pixels.
     #[must_use]
     pub const fn size(&self) -> [u32; 2] {
         [self.config.width, self.config.height]
     }
 
-    /// The window is now `size`; a minimised one, with no pixels, keeps the last.
     pub fn resize(&mut self, renderer: &Renderer, size: [u32; 2]) {
         if size.contains(&0) || size == self.size() {
             return;
@@ -187,10 +178,7 @@ impl Surface {
         self.target.configure(&renderer.device, &self.config);
     }
 
-    /// Shows the frame `renderer` last drew. A window that takes no frame now (hidden, resized since) misses this one.
-    ///
-    /// # Errors
-    /// When the surface is lost.
+    /// A window that takes no frame now (hidden, resized since) misses this one.
     pub fn present(&self, renderer: &Renderer) -> Result<(), String> {
         let texture = match self.target.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(texture)
@@ -214,10 +202,6 @@ impl Surface {
 }
 
 impl Renderer {
-    /// Opens the adapter that draws to `window`, `size` pixels large, and the window's surface.
-    ///
-    /// # Errors
-    /// When no GPU draws to the window.
     pub fn windowed(
         grid: Grid,
         display: impl wgpu::wgt::WgpuHasDisplayHandle,
@@ -235,11 +219,6 @@ impl Renderer {
         Ok((renderer, surface))
     }
 
-    /// The window `size` pixels large the display would show in, as RGBA rows: what [`Surface::present`] draws, on a
-    /// texture instead of a window, for a test to read.
-    ///
-    /// # Errors
-    /// When the GPU fails.
     pub fn read_window(&self, size: [u32; 2]) -> Result<Vec<u8>, String> {
         let target = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("window"),

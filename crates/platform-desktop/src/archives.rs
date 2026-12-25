@@ -1,6 +1,4 @@
-//! The archives `marie` reads, merged as the PC merges them: with a PC game directory, that copy's `data1`-`data3`
-//! under `data4`, so a later archive's file overrides an earlier one at the same path. Pictures and sound both read
-//! from the merge: `data4` holds no sound file, and some pictures (`blood/N`) sit only in `data1`-`data3`.
+//! The archives merged as the PC merges them: a later archive's file overrides an earlier one at the same path.
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -8,7 +6,6 @@ use std::path::{Path, PathBuf};
 use format::cfi::RotateKey;
 use res::{Storage, Vfs};
 
-/// The mounted archives, one file each, in mount order.
 pub struct Archives(Vec<(PathBuf, File)>);
 
 impl Storage for Archives {
@@ -40,7 +37,6 @@ pub fn mount(data4: &Path, pc: Option<&Path>) -> Result<Vfs<Archives>, String> {
     Vfs::mount_editions(Archives(files), keys)
 }
 
-/// The Vita install in `folder`, mounted as the Vita mounts it.
 pub fn mount_install(folder: &Path) -> Result<Vfs<Archives>, String> {
     let mut files = Vec::new();
     for name in [res::GAME, res::PACKS] {

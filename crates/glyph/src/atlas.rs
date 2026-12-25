@@ -1,6 +1,5 @@
-//! Glyph bitmaps packed into one RGBA texture: white texels whose alpha is the glyph's coverage. Glyphs pack left to
-//! right in shelves as tall as their tallest glyph. The texture's size is the byte budget: when a glyph no longer
-//! fits, the caller clears the atlas and packs the glyphs it still needs.
+//! Glyph bitmaps packed into one RGBA texture: white texels whose alpha is the glyph's coverage. When a glyph no
+//! longer fits, the caller clears the atlas and packs the glyphs it still needs.
 #![forbid(unsafe_code)]
 
 use std::collections::HashMap;
@@ -10,7 +9,6 @@ use crate::raster::Bitmap;
 /// Texels left empty between glyphs, so bilinear sampling at a glyph's edge never reads its neighbour.
 const GAP: u32 = 1;
 
-/// Where a glyph's bitmap lies in the atlas, in texels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Slot {
     pub x: u32,
@@ -19,14 +17,12 @@ pub struct Slot {
     pub height: u32,
 }
 
-/// A glyph as the atlas holds it: a code point rasterised at a pixel size, so one atlas can hold a code at two sizes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Key {
     pub code: u32,
     pub ppem: u32,
 }
 
-/// Places for bitmaps in a square: left to right in shelves as tall as their tallest.
 #[derive(Clone, Debug)]
 pub struct Shelves {
     size: u32,
@@ -46,7 +42,6 @@ impl Shelves {
         }
     }
 
-    /// The top-left of a free place `width` x `height`, or `None` when there is no room left.
     pub fn insert(&mut self, [width, height]: [u32; 2]) -> Option<[u32; 2]> {
         if self.pen + width > self.size {
             self.top += self.height + GAP;
@@ -72,7 +67,6 @@ pub struct Atlas {
 }
 
 impl Atlas {
-    /// An empty `size` x `size` atlas.
     #[must_use]
     pub fn new(size: u32) -> Self {
         Self {
@@ -89,7 +83,6 @@ impl Atlas {
         self.size
     }
 
-    /// The atlas texels, rows packed.
     #[must_use]
     pub fn rgba(&self) -> &[u8] {
         &self.rgba
@@ -100,12 +93,10 @@ impl Atlas {
         self.slots.get(&key).copied()
     }
 
-    /// Every packed glyph's key and slot.
     pub fn slots(&self) -> impl Iterator<Item = (Key, Slot)> + '_ {
         self.slots.iter().map(|(&key, &slot)| (key, slot))
     }
 
-    /// Packs `key`'s bitmap, or returns `None` when the atlas has no room left for it.
     pub fn insert(&mut self, key: Key, bitmap: &Bitmap) -> Option<Slot> {
         if let Some(slot) = self.get(key) {
             return Some(slot);
@@ -137,7 +128,6 @@ impl Atlas {
         Some(slot)
     }
 
-    /// Empties the atlas.
     pub fn clear(&mut self) {
         self.rgba.fill(0);
         self.slots.clear();
@@ -145,7 +135,6 @@ impl Atlas {
         self.dirty = true;
     }
 
-    /// Whether the texels changed since the last call.
     pub const fn take_dirty(&mut self) -> bool {
         let dirty = self.dirty;
         self.dirty = false;
@@ -187,7 +176,6 @@ mod tests {
         assert_eq!(second.map(|slot| [slot.x, slot.y]), Some([4, 0]));
         assert_eq!(third.map(|slot| [slot.x, slot.y]), Some([0, 4]));
         assert_eq!(atlas.insert(key(4), &bitmap(8, 2)), None);
-        // Texel (5, 1) is the second glyph's fourth coverage value.
         assert_eq!(
             atlas.rgba()[(8 + 5) * 4..(8 + 5) * 4 + 4],
             [255, 255, 255, 5]

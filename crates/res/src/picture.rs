@@ -1,11 +1,9 @@
-//! Where a script's picture name lives: the PC's lookup order, read from the reference traces
-//! (`picture/bg/` then `picture/event/`, each trying `.svg`, `.png`, `.dzi`, `.webm`, `.mpg`).
+//! The PC's lookup order for a script's picture name.
 
 use format::tf::{self, Framing};
 
 const DIRS: [&str; 2] = ["data/picture/bg", "data/picture/event"];
 
-/// What kind of file a picture name resolved to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Svg,
@@ -22,7 +20,6 @@ const EXTENSIONS: [(&str, Kind); 5] = [
     ("mpg", Kind::Movie),
 ];
 
-/// The first path, in the PC's order, for which `exists` holds.
 pub fn find(name: &str, exists: impl Fn(&str) -> bool) -> Option<(String, Kind)> {
     DIRS.iter()
         .flat_map(|dir| {
@@ -33,11 +30,6 @@ pub fn find(name: &str, exists: impl Fn(&str) -> bool) -> Option<(String, Kind)>
         .find(|(path, _)| exists(path))
 }
 
-/// The transforms the PC writes onto picture SVG `path`'s image, one for each screen shape: the picture's `.tf` sidecar,
-/// read through `read` when `exists` holds for it, else `None`.
-///
-/// # Errors
-/// When the sidecar cannot be read or parsed.
 pub fn framing(
     path: &str,
     exists: impl Fn(&str) -> bool,
@@ -84,8 +76,6 @@ mod tests {
         assert_eq!(find("none", exists), None);
     }
 
-    /// Catalogue row 11: a picture SVG is placed through its `.tf` sidecar's 16:9 line, in DZI pixels inside the
-    /// wrapper's `scale(0.5)`, as the PC's `applyTransform` writes it onto the image.
     #[test]
     fn a_picture_is_framed_by_its_sidecar_16_9_line() {
         let files = [

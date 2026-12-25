@@ -1,21 +1,12 @@
-//! The one positioned file read every desktop [`crate::Storage`] uses, on Unix (the Vita included) and Windows.
-
 use std::fs::File;
 use std::io;
 
-/// Fills `buf` from `offset` in `file` without moving a shared cursor that other threads read through.
-///
-/// # Errors
-/// When the read fails, or `file` ends before `buf` is full.
 #[cfg(unix)]
 pub fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<()> {
     std::os::unix::fs::FileExt::read_exact_at(file, buf, offset)
 }
 
-/// Fills `buf` from `offset` in `file`. Windows' positioned read moves the file's cursor, which no caller reads.
-///
-/// # Errors
-/// When the read fails, or `file` ends before `buf` is full.
+/// Windows' positioned read moves the file's cursor, which no caller reads.
 #[cfg(windows)]
 pub fn read_exact_at(file: &File, mut buf: &mut [u8], mut offset: u64) -> io::Result<()> {
     use std::os::windows::fs::FileExt as _;
@@ -37,7 +28,6 @@ pub fn read_exact_at(file: &File, mut buf: &mut [u8], mut offset: u64) -> io::Re
 mod tests {
     use std::io::Write as _;
 
-    /// A read inside the file fills the buffer from the offset; one past its end fails as the end of the file.
     #[test]
     fn reads_at_an_offset_and_fails_past_the_end() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

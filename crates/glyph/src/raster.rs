@@ -1,7 +1,6 @@
-//! FreeType 2.7.1's smooth rasteriser, ported to safe Rust.
+//! FreeType 2.7.1's smooth rasteriser, ported to safe Rust. All coordinate arithmetic is i32, as in the PC game's
+//! 32-bit build.
 //!
-//! The port covers `ftgrays.c` (the 32-bit `!FT_LONG64` path), the outline walk of `ftoutln.c` and the placement
-//! rules of `ftsmooth.c`. All coordinate arithmetic is i32, as `long` is on the 32-bit build the PC game used.
 //! Portions copyright The FreeType Project, used under the FreeType License (FTL).
 #![forbid(unsafe_code)]
 
@@ -15,11 +14,9 @@ pub struct Vector {
     pub y: i32,
 }
 
-/// An `FT_Outline` in 26.6 units, as FreeType's glyph loader leaves it.
 pub struct Outline<'a> {
     pub points: &'a [Vector],
     pub tags: &'a [u8],
-    /// The index of each contour's last point.
     pub contours: &'a [u16],
     pub flags: i32,
 }
@@ -42,7 +39,7 @@ pub enum Error {
 const PIXEL_BITS: i32 = 8;
 const ONE_PIXEL: i32 = 1 << PIXEL_BITS;
 
-/// Cell and pixel indices are non-negative by construction: the clip box starts at 0.
+/// Never negative: the clip box starts at 0.
 const fn index(value: i32) -> usize {
     value.cast_unsigned() as usize
 }
@@ -74,10 +71,6 @@ fn cbox(points: &[Vector]) -> (i32, i32, i32, i32) {
     )
 }
 
-/// `FT_Render_Glyph(.., FT_RENDER_MODE_NORMAL)` for an outline glyph, origin (0, 0).
-///
-/// # Errors
-/// When the outline's arrays disagree, a contour starts on a cubic control point, or the box is too large.
 pub fn render(outline: &Outline) -> Result<Bitmap, Error> {
     validate(outline)?;
     let (x_min, y_min, x_max, y_max) = cbox(outline.points);
@@ -164,9 +157,8 @@ fn raster_render(outline: &Outline, bitmap: &mut Bitmap) -> Result<(), Error> {
     Ok(())
 }
 
-/// One accumulated cell per pixel of the clip box, plus column 0 for the
-/// `min_ex - 1` cell that collects everything left of the box. 2.7.1 keeps
-/// sparse sorted cell lists and bands; the sums and their sweep order are the same.
+/// One accumulated cell per pixel of the clip box, plus column 0 for everything left of the box. 2.7.1's sparse cell
+/// lists give the same sums.
 struct Worker {
     ex: i32,
     ey: i32,
@@ -466,7 +458,7 @@ impl Worker {
     }
 }
 
-/// `gray_hline`'s area-to-coverage rule from 2.7.1: `-c` for negative areas, not 2.8's `-c - 1`.
+/// 2.7.1's rule: `-c` for negative areas, not 2.8's `-c - 1`.
 const fn coverage(area: i32, even_odd: bool) -> u8 {
     let mut c = (area >> (PIXEL_BITS * 2 + 1 - 8)).abs();
     if even_odd {
@@ -558,7 +550,7 @@ const fn cubic_is_flat(arc: &[Vector]) -> bool {
     !(dx1 * (dx1 - dx) + dy1 * (dy1 - dy) > 0 || dx2 * (dx2 - dx) + dy2 * (dy2 - dy) > 0)
 }
 
-/// C's `(a + b) / 2` per axis. `i32::midpoint` rounds toward zero as C's division does.
+/// `i32::midpoint` rounds toward zero as C's division does.
 const fn midpoint(a: Vector, b: Vector) -> Vector {
     Vector {
         x: i32::midpoint(a.x, b.x),
@@ -570,7 +562,6 @@ const fn tag(t: u8) -> u8 {
     t & 3
 }
 
-/// `FT_Outline_Decompose` with shift 0 and delta 0, driving the worker directly.
 fn decompose(outline: &Outline, ras: &mut Worker) -> Result<(), Error> {
     let pts = outline.points;
     let tags = outline.tags;
@@ -586,7 +577,6 @@ fn decompose(outline: &Outline, ras: &mut Worker) -> Result<(), Error> {
         if first_tag == TAG_CUBIC {
             return Err(Error::InvalidOutline);
         }
-        // `point` indexes the last consumed point; `None` before the first, for a conic start.
         let mut cursor = if first_tag == 0 {
             if tag(tags[last]) == TAG_ON {
                 v_start = v_last;

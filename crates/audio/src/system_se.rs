@@ -1,13 +1,11 @@
-//! The screen sounds' clips: `malie.ini`'s `[SYSTEMSE]` names each key's file, and each is decoded whole at boot, with
-//! the effect Config's SE speaker tests.
+//! The screen sounds' clips, named by `malie.ini`'s `[SYSTEMSE]` and decoded whole at boot.
 
 use crate::{Clip, ClipKind};
 
-/// The ini the PC reads its screen sounds from (`FreeMalie_LoadSetup`), as the merged archives name it.
 pub const INI: &str = "data/system/malie.ini";
 
-/// The clips for `keys`, in order, then the SE test's, with one line per key that has no clip. A key the ini does not name, or whose file
-/// does not read or decode, gets an empty clip, which plays nothing.
+/// The clips for `keys`, in order, then the SE test's, with one line per key that has no clip. Such a key gets an
+/// empty clip, which plays nothing.
 pub fn load(
     keys: &[&str],
     rate: u32,
@@ -52,13 +50,10 @@ fn silent() -> Clip {
     }
 }
 
-/// The archive path `key` names in the ini's `[SYSTEMSE]`: `.\data\system\se\ok.ogg` is `data/system/se/ok.ogg`.
 fn path(ini: &str, key: &str) -> Option<String> {
     value(ini, "[SYSTEMSE]", key).map(|value| value.trim_start_matches(".\\").replace('\\', "/"))
 }
 
-/// The archive path of `[CONFIG] SeTest`: the PC's `0x627320` writes the number `%02d` below 100, else `%d` (data4: 189),
-/// and a missing key reads 1 (`0x5801c7`).
 fn se_test(ini: &str) -> String {
     let number = value(ini, "[CONFIG]", "SeTest")
         .and_then(|value| value.parse::<u32>().ok())
@@ -66,7 +61,6 @@ fn se_test(ini: &str) -> String {
     format!("data/se/{number:02}.ogg")
 }
 
-/// `key`'s value in the ini's `section`.
 fn value<'i>(ini: &'i str, section: &str, key: &str) -> Option<&'i str> {
     let mut in_section = false;
     for line in ini.lines().map(str::trim) {
