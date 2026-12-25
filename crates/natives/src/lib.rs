@@ -244,7 +244,7 @@ pub enum Command {
         ms: u32,
         curve: Curve,
     },
-    /// `$` in the SVG names the captured screen. The script does not wait.
+    /// `$` in the SVG names the captured screen.
     Effect {
         src: String,
     },
