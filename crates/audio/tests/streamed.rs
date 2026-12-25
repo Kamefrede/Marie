@@ -166,7 +166,30 @@ fn an_effect_never_runs_dry_while_two_tracks_fill() {
     }
 }
 
-/// A file that starts is fed before the playing ones are filled up, and after one about to run dry.
+/// Run 09-long-skip, frame 2419 of its second pass: an effect took 5,120 frames to start right after a track had, and
+/// the track, one step queued, ran dry for the last 320.
+#[test]
+fn a_track_just_started_outlasts_the_start_of_an_effect() {
+    const START: usize = 5_120;
+    let format = codec::Pcm {
+        rate: RATE,
+        channels: 1,
+    };
+    let (mut feeder, mut mixer) = audio::mixer(RATE, Vec::new(), Volumes::FULL);
+    feeder.start(Channel::Bgm);
+    feeder.push(Channel::Bgm, format, &[0; 4_800]).unwrap();
+    feeder.play(Channel::Bgm);
+    feeder.start(Channel::Se);
+    let streams = [(Channel::Bgm, true), (Channel::Se, false)];
+    while let Some((0, target)) = audio::next_feed(&feeder, streams) {
+        let frames = target - feeder.queued(Channel::Bgm);
+        feeder.push(Channel::Bgm, format, &vec![0; frames]).unwrap();
+    }
+    mixer.mix(&mut vec![0; START * 2]);
+    assert_eq!(feeder.underruns(), 0);
+}
+
+/// A file that starts is fed before the playing ones are filled up, and after one that could run dry meanwhile.
 #[test]
 fn the_next_feed_goes_to_the_channel_that_needs_it_most() {
     let format = codec::Pcm {

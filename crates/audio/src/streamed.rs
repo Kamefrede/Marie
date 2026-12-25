@@ -25,12 +25,16 @@ pub const fn feed_step(rate: u32) -> usize {
     rate as usize / 10
 }
 
+/// How many [`feed_step`]s a playing channel has queued before a file starts. On the Vita an effect opened up to 5,120
+/// frames after the track before it, whose first step was 4,800 (run 09-long-skip, frame 2419 of its second pass).
+const START_STEPS: usize = 2;
+
 /// Which of `streams`, each a channel and whether it plays yet, [`Streamed::feed`] is to feed next, and up to how many
 /// queued frames.
 ///
-/// It is at most [`feed_step`] more, so no file's fill to a second keeps another waiting. A playing channel about to run
-/// dry comes first, then a file still to start, then the emptiest channel. None when each has a second queued or no
-/// room for a packet before the next mix.
+/// It is at most [`feed_step`] more, so no file's fill to a second keeps another waiting. A playing channel that could run
+/// dry while a file starts comes first ([`START_STEPS`]), then a file still to start, then the emptiest channel. None
+/// when each has a second queued or no room for a packet before the next mix.
 #[must_use]
 pub fn next_feed(
     feeder: &Feeder,
@@ -46,7 +50,7 @@ pub fn next_feed(
             queued < ahead && feeder.free(channel) >= codec::MAX_PACKET_FRAMES
         })
         .min_by_key(|&(_, _, plays, queued)| {
-            let urgency = match (plays, queued < step) {
+            let urgency = match (plays, queued < START_STEPS * step) {
                 (true, true) => 0,
                 (false, _) => 1,
                 (true, false) => 2,
