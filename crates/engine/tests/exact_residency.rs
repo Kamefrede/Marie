@@ -124,7 +124,7 @@ fn a_copy_ready_before_its_picture_shows_from_the_first_frame() {
     screen.make("b");
     screen.show(&["a"]);
     screen.show(&["a", "b"]);
-    assert_eq!(screen.seen["b"], true);
+    assert!(screen.seen["b"]);
     screen.show(&["b"]);
     let views = screen.views();
     assert_eq!((views.exact, views.compressed), (1, 1));
@@ -143,11 +143,11 @@ fn a_late_copy_waits_until_its_picture_left_and_is_there_when_it_returns() {
     assert!(screen.finish("a"));
     for _ in 0..100 {
         screen.show(&["a", "b"]);
-        assert_eq!(screen.seen["a"], false, "the compressed one stays");
+        assert!(!screen.seen["a"], "the compressed one stays");
     }
     screen.show(&["b"]);
     screen.show(&["a", "b"]);
-    assert_eq!(screen.seen["a"], true, "the first frame of its next stay");
+    assert!(screen.seen["a"], "the first frame of its next stay");
     assert_eq!(screen.views().late, 1);
     assert_eq!(screen.views().swaps_in_view, 0);
 }
@@ -165,11 +165,11 @@ fn a_picture_missing_from_an_undrawn_frame_alone_is_still_in_view() {
     screen.show(&[]);
     screen.drawn = true;
     screen.show(&["a"]);
-    assert_eq!(screen.seen["a"], false);
+    assert!(!screen.seen["a"]);
     assert_eq!(screen.views().swaps_in_view, 0);
     screen.show(&[]);
     screen.show(&["a"]);
-    assert_eq!(screen.seen["a"], true);
+    assert!(screen.seen["a"]);
 }
 
 #[test]
@@ -191,7 +191,7 @@ fn a_shown_copy_stays_whatever_the_screen_loads_or_the_platform_wants() {
     screen.show(&["a", "b", "c", "d"]);
     screen.residency.make_room(EXACT);
     screen.show(&["a", "b", "c", "d"]);
-    assert_eq!(screen.seen["a"], true);
+    assert!(screen.seen["a"]);
     assert_eq!(screen.views().swaps_in_view, 0);
     screen.residency.make_room(PLENTY);
     screen.show(&["b"]);
