@@ -1,8 +1,7 @@
 //! Marie on the Vita: the engine runs the 18+ script from first boot, as the desktop's headless `marie` does,
 //! and draws each frame with GXM. Key waits wait for the reader (play mode) unless `inputs.txt` scripts the run, which
-//! advances every key wait on the next frame as `marie` does, or `play.txt` is present too. Frame N runs at N/30 s on the process
-//! clock, within half a frame ([`engine::pace`]): an early frame waits, and frames the clock has passed are stepped without
-//! drawing. Each flip stays two vblanks, so the 59.94 Hz display sets the pace between those catch-ups.
+//! advances every key wait on the next frame as `marie` does, or `play.txt` is present too. Frame N runs at the display's
+//! vblank 2 N ([`screen_clock`]): an early frame waits, and frames the screen has passed are stepped without drawing.
 //!
 //! A player's run reads `ux0:data/marie/dies-irae/`, runs until the player leaves it, and reads and writes nothing else but
 //! saves.
@@ -61,6 +60,8 @@ mod pad;
 #[cfg(any(target_os = "vita", test))]
 #[cfg(any(target_os = "vita", test))]
 mod repeat;
+#[cfg(any(target_os = "vita", test))]
+mod screen_clock;
 #[cfg(target_os = "vita")]
 mod sound;
 #[cfg(any(target_os = "vita", test))]
@@ -90,7 +91,7 @@ mod vita {
     use platform_vita::{
         Archives, Controls, Keyboard, Message, Movie, PlayerState, Renderer, SceIo, TexelFormat,
         TextureMemory, VideoFrame, exit_process, free_memory, log, place_background_thread,
-        place_current_thread, process_time_us, site,
+        place_current_thread, process_time_us, site, vcount, wait_vblank,
     };
     use res::manifest::MANIFEST;
     use res::pack::PackLoad;
@@ -105,6 +106,7 @@ mod vita {
     use crate::error_log::{self, Repeats};
     use crate::message_box;
     use crate::one_player::{self, OnePlayer, Turn};
+    use crate::screen_clock::{Pace, ScreenClock};
     use crate::spool::{Spool, Spooled};
 
     /// The player's folder for this game: the converter's output.
@@ -3705,12 +3707,12 @@ mod vita {
         Exec::parse(&read(vfs, "data/system/exec.dat")?).map_err(|error| error.to_string())
     }
 
-    /// Waits for `frame` when it is early on the process clock; whether the clock is still near enough to draw it. A resume,
+    /// Waits for `frame` when it is early on the screen's clock; whether the clock is still near enough to draw it. A resume,
     /// heard or seen in a jump of the clock the last frame's step and loads (`worked`) do not explain, restarts the clock at
     /// `frame`. With `skips` ([`skips`]), every `skips`th frame is not drawn either.
     /// The pad forgets what it took while the app was away.
     fn draws(
-        (clock, skips): &mut (engine::Clock, Option<u64>),
+        (clock, skips): &mut (ScreenClock, Option<u64>),
         loader: &mut Loader,
         pad: &mut crate::pad::Pad,
         frame: u64,
@@ -3718,21 +3720,24 @@ mod vita {
     ) -> bool {
         if platform_vita::take_resumed() {
             log(&format!(
-                "marie: resumed before frame {frame} at process time {} us, wall {:?}",
+                "marie: resumed before frame {frame} at process time {} us, vblank {}, wall {:?}",
                 process_time_us(),
+                vcount(),
                 std::time::SystemTime::now()
             ));
             clock.resumed();
             pad.forget();
             loader.resumed();
         }
-        let paced = match clock.pace(frame, process_time_us(), worked) {
-            engine::Pace::Wait(us) => {
-                std::thread::sleep(std::time::Duration::from_micros(us));
+        let paced = match clock.pace(frame, vcount(), worked) {
+            Pace::Wait(until) => {
+                while vcount().wrapping_sub(until) < 0 {
+                    wait_vblank();
+                }
                 true
             }
-            engine::Pace::Draw => true,
-            engine::Pace::Skip => false,
+            Pace::Draw => true,
+            Pace::Skip => false,
         };
         paced && skips.is_none_or(|every| !frame.is_multiple_of(every))
     }
@@ -3829,7 +3834,7 @@ mod vita {
         let mut sound = start_sound(vfs, spool)?;
         site(c"frame loop");
         let (max_frames, mut ppms) = (max_frames(), compares()?.then_some(0));
-        let mut clock = (engine::Clock::start(engine.frame, process_time_us()), skips);
+        let mut clock = (ScreenClock::start(engine.frame, vcount()), skips);
         let (mut worked, mut store, mut keyboard) = (0, saves_behind(), None);
         watch_for_stop();
         let mut ticked = None;

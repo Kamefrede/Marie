@@ -11,7 +11,7 @@ use vitasdk_sys::{
     sceKernelDelayThreadCB, sceKernelPowerTick, sceKernelStartThread, scePowerRegisterCallback,
 };
 
-use crate::{Error, check, log, process_time_us};
+use crate::{Error, check, log, process_time_us, vcount};
 
 static RESUMED: AtomicBool = AtomicBool::new(false);
 /// Resumes heard: each may have killed the files opened before it.
@@ -42,8 +42,9 @@ unsafe extern "C" fn on_power(
     _user: *mut c_void,
 ) -> c_int {
     log(&format!(
-        "power: kinds {kinds:#x} at process time {} us",
-        process_time_us()
+        "power: kinds {kinds:#x} at process time {} us, vblank {}",
+        process_time_us(),
+        vcount()
     ));
     if kinds & SUSPENDS != 0 {
         crate::movie::hold();

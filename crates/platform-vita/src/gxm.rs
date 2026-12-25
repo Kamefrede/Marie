@@ -1129,9 +1129,8 @@ pub fn flipped_at() -> i32 {
 /// Flips the display to the buffer in `data`, a `DisplayData`, on the display queue's thread, no sooner than two vblanks
 /// after the last flip.
 ///
-/// The display runs at 59.94 Hz and the frames at 30.00: a flip at the first vblank after each frame left some frames up
-/// for one vblank and others for three wherever the two drifted past each other. Two vblanks a flip keeps them even; the
-/// frame loop's clock steps a frame without drawing it when the display falls half a frame behind.
+/// A story frame is two vblanks, and a frame may be ready one vblank sooner or later than the one before: two vblanks a
+/// flip keeps them even.
 unsafe extern "C" fn display_callback(data: *const c_void) {
     // SAFETY: GXM passes the DisplayData copied by sceGxmDisplayQueueAddEntry.
     let base = unsafe { (*data.cast::<DisplayData>()).base };
