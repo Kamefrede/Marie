@@ -23,7 +23,7 @@ GAME is the game's folder, with `data1.dat` to `data4.dat`.
     cargo run -p platform-desktop -- --window GAME          play in a window
     cargo run -p platform-desktop -- GAME/data4.dat OUT 600 run 600 frames without a window, log and pictures in OUT
 
-The head of `crates/platform-desktop/src/main.rs` explains the other options.
+`marie` without arguments prints every option.
 
 ## Tests and lints
 
