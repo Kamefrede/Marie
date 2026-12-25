@@ -302,6 +302,7 @@ mod tests {
             let rest = &card.files[file].1[usize::try_from(at).unwrap()..];
             let len = buf.len().min(rest.len()).min(1_000);
             buf[..len].copy_from_slice(&rest[..len]);
+            drop(card);
             Ok(len)
         }
 
@@ -350,10 +351,10 @@ mod tests {
         };
 
         card.lock().unwrap().standby_after = Some(8);
-        assert!(read("b.mp4") == Ok(movie.clone()));
+        assert_eq!(read("b.mp4").as_ref(), Ok(&movie));
         assert_eq!(card.lock().unwrap().wakes, 1, "the standby came inside it");
-        assert!(read("a.ogg") == Ok(sound));
-        assert!(read("b.mp4") == Ok(movie));
+        assert_eq!(read("a.ogg"), Ok(sound));
+        assert_eq!(read("b.mp4"), Ok(movie));
         assert_eq!(
             card.lock().unwrap().opened,
             [crate::GAME, crate::PACKS, crate::PACKS, crate::GAME],
