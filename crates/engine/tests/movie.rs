@@ -189,11 +189,52 @@ fn a_running_skip_ends_the_movie_at_once_at_either_speed() {
             assert!(engine.frame < 100, "the movie wait never ends");
             engine.step(&mut tags, &mut OneMovie).unwrap();
         }
+        // The script ends on the film, so a high skip takes one more frame to put its first picture up.
         assert!(
-            engine.frame <= 2,
+            engine.frame <= 3,
             "SkipSpeedHigh {high}: ended on frame {}",
             engine.frame
         );
+    }
+}
+
+/// Films whose first frame never comes, then a picture over them: the skip passes them at either speed without asking.
+#[test]
+fn a_skip_never_asks_for_a_film_it_passes() {
+    struct NoFilm(usize);
+    impl Pictures for NoFilm {
+        fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
+            OneMovie.screen(path)
+        }
+        fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
+            if name == "after" {
+                return OneMovie.picture("m");
+            }
+            self.0 += 1;
+            Ok(None)
+        }
+        fn mask(&mut self, name: &str) -> Result<Option<scene::Mask>, MaskError> {
+            OneMovie.mask(name)
+        }
+    }
+    for high in ["FALSE", "TRUE"] {
+        let exec = Script::new()
+            .film("m")
+            .film("m")
+            .tag("<cg src='after' time='0'>")
+            .build();
+        let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+        engine.set_config("SkipMode", "all".to_owned());
+        engine.set_config("SkipSpeedHigh", high.to_owned());
+        engine.skip.on = true;
+        let mut pictures = NoFilm(0);
+        let mut frames = 0;
+        while engine.end.is_none() && frames < 100 {
+            engine.step(&mut Tags::default(), &mut pictures).unwrap();
+            frames += 1;
+        }
+        assert!(frames <= 4, "SkipSpeedHigh {high}: {frames} frames");
+        assert_eq!(pictures.0, 0, "SkipSpeedHigh {high}: films asked for");
     }
 }
 

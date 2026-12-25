@@ -51,6 +51,7 @@ fn replaces(later: &Command, earlier: &Command) -> bool {
     let background = matches!(later, Command::Cg { .. } | Command::Movie { .. });
     match earlier {
         Command::Cg { .. }
+        | Command::Movie { .. }
         | Command::Filter {
             character: false, ..
         } => background,
@@ -289,9 +290,10 @@ impl Engine<'_> {
     }
 
     /// Whether `stop` waits for the passed pictures still standing: the skip ends there.
-    pub const fn stops_for_passed(&self, stop: &Stop<Wait>) -> bool {
+    pub fn stops_for_passed(&self, stop: &Stop<Wait>) -> bool {
         self.passing.frozen.is_some()
             && self.passing.standing()
+            && !(*stop == Stop::Wait(Wait::Movie) && self.film_passed())
             && !matches!(
                 stop,
                 Stop::Wait(
@@ -303,6 +305,41 @@ impl Engine<'_> {
                         | Wait::Transition
                 )
             )
+    }
+
+    /// Whether the background is a film the skip passed.
+    pub fn film_passed(&self) -> bool {
+        let passed = &self.passing.passed;
+        passed
+            .iter()
+            .any(|passed| matches!(passed, Command::Movie { .. }))
+    }
+
+    /// Whether the skip ends the film the script comes to at once, at either speed, as the PC's does: it never plays, so
+    /// its player is never opened for it.
+    fn passes_film(&self) -> bool {
+        self.skip.on
+            && self.restoring == 0
+            && (self.film_read()
+                || self.passes_message(None, None)
+                || self.skip.reach == Reach::Choice)
+    }
+
+    /// Whether the skip passes the film at `at` of the commands ahead: by the message after it. A film with none in
+    /// sight is loaded.
+    pub fn passes_film_ahead(&self, ahead: &[Command], at: usize) -> bool {
+        if !self.skip.on {
+            return false;
+        }
+        if self.skip.reach == Reach::Choice {
+            return true;
+        }
+        let label = ahead[..at].iter().rev().find_map(|command| match command {
+            Command::Label { name } => self.exec.labels.iter().find(|label| label.name == *name),
+            _ => None,
+        });
+        let after = ahead[at..].iter().find_map(message);
+        after.is_some() && self.passes_message(after, label.or_else(|| self.label()))
     }
 
     /// Whether the page a high skip was let go on still loads: the script and the reader's advance wait for it.
@@ -361,6 +398,7 @@ impl Engine<'_> {
                 })
             }
             Command::Cg { src, .. } => Some(Asked::Back(cg_name(src, self.cg_blur))),
+            Command::Movie { src } => Some(Asked::Back(src.clone())),
             Command::Filter {
                 character: false, ..
             } => Some(Asked::Back(cg_name(self.cg_src.as_deref()?, self.cg_blur))),
@@ -378,6 +416,9 @@ impl Engine<'_> {
     /// next choice draws nothing until its end, so it passes every picture and [`Engine::fetch_passed`] asks for those
     /// left standing.
     fn passes_picture(&mut self, command: &Command) -> bool {
+        if matches!(command, Command::Movie { .. }) {
+            return self.passes_film();
+        }
         if self.flies() && shows_picture(command) && self.flies_past() {
             self.passing.held_since = None;
             return true;
@@ -463,6 +504,11 @@ impl Engine<'_> {
     /// Asks for the passed pictures nothing replaced once the skip shows them: those the jump to the next choice ends
     /// on, and those of a skip that stopped short of where [`Engine::frame_ahead`] saw it go.
     pub fn fetch_passed(&mut self, time: Micros, pictures: &mut impl Pictures) {
+        // What the script puts up after a film it passes, usually another picture, comes with the next frame.
+        if self.rest == Some(Wait::Movie) && self.skip.on && self.film_passed() {
+            self.passing.page_waits = false;
+            return;
+        }
         let hidden = self.skip.on && self.skip.reach == Reach::Choice;
         if self.passing.frozen.is_some() && !self.jump_covers() {
             self.fetch_newest(time, pictures);
@@ -556,6 +602,21 @@ impl Engine<'_> {
                     ms: 0,
                 };
                 self.chara(&stands, time, pictures)
+            }
+            Command::Movie { src } => {
+                match self.cg_source(src, None, time, pictures) {
+                    Ok(None) => return false,
+                    Ok(Some(mut back)) => {
+                        if let Some(film) = back.flat_mut() {
+                            film.start_movie(time);
+                            film.play_once();
+                            film.end_movie(time);
+                        }
+                        self.back = Some(back);
+                    }
+                    Err(error) => self.run.missing.push((self.frame, error)),
+                }
+                true
             }
             _ => {
                 let Some(src) = self.cg_src.clone() else {

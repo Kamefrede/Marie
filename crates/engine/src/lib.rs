@@ -4488,15 +4488,7 @@ impl<'a> Engine<'a> {
     fn segment_read(&self) -> bool {
         let without_message = self.rest == Some(Wait::Key) && self.page.is_empty();
         if self.rest == Some(Wait::Movie) || without_message {
-            let label = self.label().map(|label| label.offset);
-            let before = self
-                .page_before
-                .filter(|&(of, _)| Some(of) == label)
-                .map(|(_, message)| message);
-            let edition = before.map_or(Edition::Shared, |message| self.editions.edition(message));
-            return self
-                .mark_of(self.label(), edition)
-                .is_some_and(|mark| Some(mark) > before);
+            return self.film_read();
         }
         let ends_in = if self.segment_to > 0 {
             self.page_ends
@@ -4507,6 +4499,18 @@ impl<'a> Engine<'a> {
             self.page.last()
         };
         ends_in.is_some_and(|&message| self.message_read(self.label(), message))
+    }
+
+    /// Whether the message after the last page's is read: the one after a film, or after a page without a message.
+    fn film_read(&self) -> bool {
+        let label = self.label().map(|label| label.offset);
+        let before = self
+            .page_before
+            .filter(|&(of, _)| Some(of) == label)
+            .map(|(_, message)| message);
+        let edition = before.map_or(Edition::Shared, |message| self.editions.edition(message));
+        self.mark_of(self.label(), edition)
+            .is_some_and(|mark| Some(mark) > before)
     }
 
     fn segment_state(&self) -> Segment {
@@ -5433,13 +5437,10 @@ impl<'a> Engine<'a> {
                 self.resume_at =
                     Some(end.map_or(self.frame + 1, |end| first_frame_at(end) + EFFECT_TAIL));
             }
-            // A missing movie ends its wait at once.
+            // A missing movie ends its wait at once, and so does one the skip passed.
             Stop::Wait(Wait::Movie) => {
-                let end = self
-                    .back
-                    .as_ref()
-                    .and_then(Back::flat)
-                    .and_then(Layer::movie_end);
+                let film = self.back.as_ref().filter(|_| !self.film_passed());
+                let end = film.and_then(Back::flat).and_then(Layer::movie_end);
                 self.resume_at = Some(end.map_or(self.frame + 1, first_frame_at));
             }
             Stop::Wait(Wait::Key) => self.wait_for_reader(),
@@ -5568,7 +5569,9 @@ impl<'a> Engine<'a> {
         if self.rest != Some(Wait::Movie) {
             return;
         }
-        if let Some(back) = self.back.as_mut().and_then(Back::flat_mut) {
+        if !self.film_passed()
+            && let Some(back) = self.back.as_mut().and_then(Back::flat_mut)
+        {
             back.end_movie(frame_time(self.frame));
         }
         self.resume_at = Some(self.frame);
@@ -6128,7 +6131,7 @@ impl<'a> Engine<'a> {
             // The return wipes to black through the close's mask; the title dialog opens through the opening's.
             let _ = [title::CLOSE_MASK, title::OPEN_MASK].map(|mask| pictures.mask(mask).ok());
         }
-        for command in &commands {
+        for (at, command) in commands.iter().enumerate() {
             if requested == LOOKAHEAD_PICTURES {
                 break;
             }
@@ -6144,6 +6147,10 @@ impl<'a> Engine<'a> {
                 }
                 Command::Movie { src } => {
                     shown = None;
+                    if self.passes_film_ahead(&commands, at) {
+                        requested -= 1;
+                        continue;
+                    }
                     pictures.picture(src)
                 }
                 Command::Filter {
