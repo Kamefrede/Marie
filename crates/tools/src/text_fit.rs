@@ -913,6 +913,39 @@ mod tests {
     }
 
     #[test]
+    fn a_page_under_the_windows_marks_fails() {
+        let [left, ..] = engine::marks::area();
+        let found = |shift: f32| {
+            let column = Column {
+                left: left + shift,
+                top: 502,
+                width: 200.0,
+                height: 100,
+            };
+            let room = Room {
+                panel: Some([0.0, 0.0, 960.0, 544.0]),
+                column,
+            };
+            let items = ['H', 'i'].map(|c| Item::Char(c.into()));
+            let style = Style::new(None);
+            let mut margins = Margins::default();
+            check_page(
+                &mut fonts(),
+                &items,
+                column,
+                room,
+                style,
+                Align::TOP,
+                &mut margins,
+            )
+            .expect("the page draws")
+            .1
+        };
+        assert_eq!(found(0.0), BTreeSet::from([Fault::MeetsMark]));
+        assert_eq!(found(60.0), BTreeSet::new());
+    }
+
+    #[test]
     fn a_name_wider_than_its_box_takes_a_second_line() {
         let mut fonts = fonts();
         let mut lines = |name: &str| {
