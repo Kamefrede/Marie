@@ -384,9 +384,13 @@ impl Residency {
         self.view.listed.contains(&slot) || (!self.view.drawn && self.view.seen.contains(&slot))
     }
 
-    /// The exact copies that may go in now, their pictures out of view. The caller draws them from this frame on.
-    pub fn exact_to_show(&mut self) -> Vec<(String, Vec<TextureId>)> {
-        let mut ready = Vec::new();
+    /// The exact copies that may go in now, their pictures out of view and the platform `ready` for them, asked by key and
+    /// textures. The caller draws them from this frame on.
+    pub fn exact_to_show(
+        &mut self,
+        mut ready: impl FnMut(&str, &[TextureId]) -> bool,
+    ) -> Vec<(String, Vec<TextureId>)> {
+        let mut going_in = Vec::new();
         for slot in 0..self.entries.len() {
             if self.in_view(slot) {
                 continue;
@@ -398,12 +402,13 @@ impl Residency {
                 textures, shown, ..
             } = &mut entry.exact
                 && !*shown
+                && ready(&entry.key, textures)
             {
                 *shown = true;
-                ready.push((entry.key.clone(), textures.clone()));
+                going_in.push((entry.key.clone(), textures.clone()));
             }
         }
-        ready
+        going_in
     }
 
     /// Counts a swap of `key`'s texels, either way, against the frame the last [`Residency::view`] recorded; whether the
@@ -458,7 +463,7 @@ impl Residency {
             .map(|at| at + 1)
     }
 
-    /// The keys on screen or asked for this frame still without their exact copy, waiting or decoding: a picture a
+    /// The keys on screen or asked for this frame that do not draw their exact copy yet: a picture a
     /// load restores is asked before any frame draws it. None while skipping or with exact copies off
     /// ([`EXACT_PICTURES`]).
     #[must_use]
@@ -476,7 +481,7 @@ impl Residency {
                     || self.on_screen.contains(slot)
             })
             .filter_map(|(_, entry)| entry.as_ref())
-            .filter(|entry| !matches!(entry.exact, Exact::Resident { .. }))
+            .filter(|entry| !entry.exact.is_shown())
             .map(|entry| entry.key.as_str())
             .collect()
     }

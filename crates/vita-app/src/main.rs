@@ -67,6 +67,8 @@ mod sound;
 #[cfg(any(target_os = "vita", test))]
 mod spool;
 #[cfg(any(target_os = "vita", test))]
+mod swap_bakes;
+#[cfg(any(target_os = "vita", test))]
 #[cfg(target_os = "vita")]
 mod vita {
     use std::cell::Cell;
@@ -757,6 +759,8 @@ mod vita {
         exact_shown: HashMap<String, Vec<TextureId>>,
         /// The pictures' BC textures whose texels changed since the last frame, so their filtered copies are baked again.
         exact_changed: Vec<TextureId>,
+        /// What the exact copies under a load's black still have to bake before they go in.
+        swap_bakes: crate::swap_bakes::SwapBakes,
         /// The frame each waiting key first wanted its exact copy, and the frame a BC load or the busy worker last
         /// kept it waiting: the log names which held a copy back.
         exact_waits: HashMap<String, ExactWait>,
@@ -960,6 +964,7 @@ mod vita {
                 self.slots.remove(&key);
                 self.exact_sources.remove(&key);
                 self.exact_shown.remove(&key);
+                self.swap_bakes.forget(&key);
             }
         }
 
@@ -1282,6 +1287,7 @@ mod vita {
             self.residency.set_skipping(skipping);
             self.residency.view(list.textures(), drawn, covered);
             for key in self.residency.take_exact_dropped() {
+                self.swap_bakes.forget(&key);
                 if let Some(exact) = self.exact_shown.remove(&key) {
                     let in_view = self.swap(&key, &exact)?;
                     log(&format!(
@@ -1294,7 +1300,21 @@ mod vita {
                 self.exact_busy.retain(|busy| *busy != key);
                 self.exact_arrived(&key, decoded)?;
             }
-            for (key, textures) in self.residency.exact_to_show() {
+            let copies = if covered {
+                self.renderer.copies().map_err(|error| error.to_string())?
+            } else {
+                self.swap_bakes.clear();
+                Vec::new()
+            };
+            let (sources, bakes) = (&self.exact_sources, &mut self.swap_bakes);
+            let ready = self.residency.exact_to_show(|key, exact| {
+                !covered
+                    || sources
+                        .get(key)
+                        .is_none_or(|source| bakes.done(key, &source.textures, exact, &copies))
+            });
+            for (key, textures) in ready {
+                self.swap_bakes.forget(&key);
                 let in_view = self.swap(&key, &textures)?;
                 log(&format!(
                     "marie: exact swap {key} at frame {}, in view {in_view}, covered {covered}",
@@ -1446,6 +1466,17 @@ mod vita {
                 platform_vita::texture_block_bytes(self.exact_sources[key].bytes)
             ));
             Ok(())
+        }
+
+        /// Bakes the next filtered copy an exact copy waits for under a load's black: its bytes, or none when none waits.
+        fn bake_swap(&mut self) -> Result<Option<usize>, String> {
+            let Some((texture, filter)) = self.swap_bakes.next_bake() else {
+                return Ok(None);
+            };
+            // A failed bake ahead leaves the copy to the draw.
+            drop(self.renderer.bake_ahead(texture, filter));
+            let bytes = self.renderer.copy_bytes(texture);
+            Ok(Some(bytes.map_err(|error| error.to_string())?.unwrap_or(0)))
         }
 
         /// Swaps `key`'s BC textures with `exact`, slot for slot; a second swap undoes the first. Returns whether the player
@@ -2860,6 +2891,7 @@ mod vita {
             exact_sources: HashMap::new(),
             exact_shown: HashMap::new(),
             exact_changed: Vec::new(),
+            swap_bakes: crate::swap_bakes::SwapBakes::default(),
             exact_waits: HashMap::new(),
             parts: Parts::default(),
         };
@@ -3979,6 +4011,11 @@ mod vita {
             if !engine.page_awaits_bakes() || !has_time(bytes) {
                 break;
             }
+        }
+        while has_time(bytes)
+            && let Some(baked) = loader.bake_swap()?
+        {
+            bytes += baked;
         }
         Ok(())
     }

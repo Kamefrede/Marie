@@ -31,6 +31,8 @@ struct Screen {
     skipping: bool,
     covered: bool,
     drawn: bool,
+    /// The pictures whose copies the platform is not ready to put in.
+    unready: BTreeSet<String>,
 }
 
 impl Screen {
@@ -44,6 +46,7 @@ impl Screen {
             skipping: false,
             covered: false,
             drawn: true,
+            unready: BTreeSet::new(),
         }
     }
 
@@ -76,7 +79,10 @@ impl Screen {
                 self.residency.swapped(&key);
             }
         }
-        for (key, _) in self.residency.exact_to_show() {
+        for (key, _) in self
+            .residency
+            .exact_to_show(|key, _| !self.unready.contains(key))
+        {
             self.residency.swapped(&key);
             self.exact.insert(key);
         }
@@ -269,6 +275,25 @@ fn a_load_s_black_lets_the_copies_of_what_it_hides_start_first_and_go_in() {
     assert_eq!((screen.seen["a"], screen.seen["b"]), (true, false));
     assert_eq!(screen.residency.exact_wanted(), ["c"]);
     assert_eq!(screen.views().swaps_in_view, 0);
+}
+
+/// Run 09-long-skip: a copy that went in under the black before its filtered copies were baked stopped the frame for
+/// 60 ms. The black holds for one that waits for them.
+#[test]
+fn a_copy_under_a_loads_black_goes_in_once_the_platform_is_ready() {
+    let mut screen = Screen::new(PLENTY);
+    screen.load(&["a"]);
+    screen.covered = true;
+    screen.unready.insert("a".to_owned());
+    screen.show(&["a"]);
+    screen.make("a");
+    screen.show(&["a"]);
+    assert!(screen.exact.is_empty());
+    assert_eq!(screen.residency.exact_missing_on_screen(), ["a"]);
+    screen.unready.clear();
+    screen.show(&["a"]);
+    assert!(screen.exact.contains("a"));
+    assert_eq!(screen.residency.exact_missing_on_screen(), [] as [&str; 0]);
 }
 
 #[test]
