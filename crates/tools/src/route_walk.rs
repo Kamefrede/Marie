@@ -1,12 +1,8 @@
-//! `tools route-walk <data-dir> <global.dat|fresh> <picks|-> <label>...`: plays each label headless as
-//! `marie --play --label` does, skip held, across labels until the scenario ends and the script is back at the title,
-//! then prints the labels it entered, each choice's enabled options and pick, and every script global the run would
-//! write to the system file, as `name=hex`. Labels, option numbers and bytes only, never game text.
+//! `tools route-walk <data-dir> <global.dat|fresh> <picks|-> <label>...`: plays each label headless to the scenario's
+//! end and prints the labels entered, the choices and the globals. `picks` is a comma-separated list of option
+//! numbers. A choice past the list takes its first enabled option.
 //!
-//! The run starts from `global.dat`'s globals (the PC's file format), or from none with `fresh`. `picks` is a
-//! comma-separated list of option numbers answered in order; a choice past the list takes its first enabled option.
-//!
-//! `tools global-dump <global.dat>` prints a PC global save's records the same way, to compare with a walk's.
+//! `tools global-dump <global.dat>` prints a PC global save's records the same way.
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -19,15 +15,12 @@ use trace::{Event, Sink};
 use crate::archives::Archives;
 use crate::engine_sweep::Measure;
 
-/// Frames one walk may take: a whole ending's labels under the skip.
 const CAP_FRAMES: u64 = 400_000;
 
 #[derive(Default)]
 struct Walk {
     labels: Vec<String>,
-    /// Each answered choice's option count, shown and hidden alike.
     counts: Vec<u32>,
-    /// Each label entered with the message ids shown in it, in order.
     messages: Vec<(String, Vec<u32>)>,
 }
 
@@ -49,31 +42,20 @@ impl Sink for Walk {
     }
 }
 
-/// Where a walk stops.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Until {
-    /// The scenario's end, back at the title.
     Title,
-    /// The first label after the start label.
     Crossed,
 }
 
-/// What one walk saw.
 pub struct Walked {
     pub labels: Vec<String>,
-    /// Each label entered with the message ids shown in it.
     pub messages: Vec<(String, Vec<u32>)>,
-    /// Each choice met: the label it sat in, its option count, its enabled options and the pick.
     pub choices: Vec<(String, u32, Vec<u32>, u32)>,
-    /// Whether the scenario ended and the title came back before the cap.
     pub ended: bool,
     pub globals: Vec<(String, Vec<u8>)>,
 }
 
-/// Walks `label` from `global` (a PC global save's bytes) with `picks`.
-///
-/// # Errors
-/// When the engine cannot start or a step fails.
 pub fn walk(
     exec: &Exec,
     archives: &Archives,
@@ -140,14 +122,12 @@ pub fn walk(
     })
 }
 
-/// Whether `label` is an `h` label (`_h` and a digit), which no walk starts at.
 fn h_label(label: &str) -> bool {
     label
         .match_indices("_h")
         .any(|(at, _)| label[at + 2..].starts_with(|c: char| c.is_ascii_digit()))
 }
 
-/// The global save a walk starts from: `fresh` for none, else a PC `global.dat`'s bytes.
 fn start_global(start: &str) -> Result<Vec<u8>, String> {
     if start == "fresh" {
         return Ok(0u32.to_le_bytes().to_vec());
@@ -162,7 +142,6 @@ fn hex(bytes: &[u8]) -> String {
     })
 }
 
-/// The globals worth a line: those not all zero.
 fn set_globals(globals: &[(String, Vec<u8>)]) -> String {
     globals
         .iter()
@@ -214,11 +193,8 @@ pub fn dump(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Choices one label may fork into.
 const LABEL_FORKS: usize = 32;
 
-/// Every choice site of every named label but the `h` ones, from `start`: each run goes until it crosses into another
-/// label, and each choice's enabled options are each taken once, the choices before it taking their first.
 pub fn choices(dir: &Path, start: &str) -> Result<(), String> {
     let archives = Archives::open(dir)?;
     let exec = archives.script()?;

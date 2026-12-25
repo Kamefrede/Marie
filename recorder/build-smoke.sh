@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Builds the smoke stub, then the proxy with the stub's SHA-256 and target RVAs baked into its allow-list.
-# The RVAs come from the stub's symbol table: symbol address minus the PE ImageBase.
+# Builds the smoke stub, then the proxy with the stub's SHA-256 and target RVAs in its allow-list. An RVA is the
+# symbol's address minus the PE ImageBase.
 set -euo pipefail
 cd "$(dirname "$0")"
 

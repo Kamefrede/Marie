@@ -1,14 +1,8 @@
-//! `tools text-timeline [--frames] <a.jsonl> [<b.jsonl>]`: each page's reveal timeline from the recorder's
-//! `text_reveal`, `text_range` and `text_complete` events (`recorder/proxy/src/reveal.rs`): glyphs per reveal frame,
-//! pauses, segments and the complete time, all counted from the page's first segment. With two traces, pages pair up
-//! by code-point sequence, in order, and each pair's timelines are diffed: the time each glyph count is
-//! reached, the segments and the complete time. It fails when a pair differs or no page pairs up.
+//! `tools text-timeline [--frames] <a.jsonl> [<b.jsonl>]`: prints each page's reveal timeline from a recorder trace,
+//! or compares the timelines of two traces and fails when a pair differs.
 //!
-//! Times are engine ms (each event's `ms`, the engine's scaled clock) by default. A Wine run renders at 25-33 fps
-//! against Windows' 60 while its reveal follows the engine clock (recorder-wine-2), so a frame count is the wrong unit
-//! across machines. In ms, two times match within one frame of the slower trace: its mean ms per frame over its reveal
-//! events, as a glyph shows on the first frame after the engine reaches it. A pause is a gap between reveal frames
-//! longer than one frame. `--frames` counts Presents instead, with no tolerance.
+//! Times are engine ms, because the reveal follows the engine's clock and machines render at different rates. Two
+//! times match within one frame of the slower trace. `--frames` counts Presents instead, with no tolerance.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -16,10 +10,8 @@ use std::path::Path;
 
 use serde_json::Value;
 
-/// How many mismatches are printed in full.
 const SHOWN: usize = 10;
 
-/// Which time field the timelines read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Unit {
     Ms,
@@ -35,7 +27,6 @@ impl Unit {
     }
 }
 
-/// One trace's pages and its frame length in the unit read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Trace {
     pages: Vec<Timeline>,
@@ -46,15 +37,12 @@ struct Trace {
 struct Timeline {
     page: i64,
     codes: Vec<i64>,
-    /// `(time, drawn count, highest index)` per frame the drawn set grew.
     reveals: Vec<(i64, i64, i64)>,
-    /// `(time, from, to)` per range the page was given.
     segments: Vec<(i64, i64, i64)>,
     complete: Option<i64>,
 }
 
 impl Timeline {
-    /// The frame the page's timeline counts from: its first segment, else its first reveal.
     fn origin(&self) -> i64 {
         self.segments
             .first()
@@ -62,7 +50,7 @@ impl Timeline {
             .map_or(0, |&(frame, _, _)| frame)
     }
 
-    /// For each drawn count 1..=max, the time (from the origin) it was first reached.
+    /// For each drawn count from 1, the time from the origin it was first reached.
     fn count_frames(&self) -> Vec<i64> {
         let origin = self.origin();
         let mut frames = Vec::new();
@@ -86,8 +74,6 @@ impl Timeline {
         self.complete.map(|frame| frame - self.origin())
     }
 
-    /// The timeline with each time counted from the start of the segment it falls in: every segment starts at 0, and
-    /// a reveal or the complete time counts from the last segment that started at or before it.
     fn per_segment(&self) -> Self {
         let since_segment = |time: i64| {
             let start = self
@@ -115,7 +101,7 @@ impl Timeline {
         }
     }
 
-    /// Gaps longer than one `frame` between two reveals: `(glyphs drawn before it, time with no new glyph)`.
+    /// `(glyphs drawn before it, time with no new glyph)` per gap longer than one `frame`.
     fn pauses(&self, frame: i64) -> Vec<(i64, i64)> {
         self.reveals
             .windows(2)
@@ -124,7 +110,6 @@ impl Timeline {
             .collect()
     }
 
-    /// Glyphs drawn per reveal frame → how many frames.
     fn per_frame(&self) -> BTreeMap<i64, usize> {
         let mut histogram = BTreeMap::new();
         let mut before = 0;
@@ -233,7 +218,6 @@ fn describe(timeline: &Timeline, frame: i64, unit: &str) -> String {
     text
 }
 
-/// Whether two segment lists match: the same ranges, each started within `tolerance`.
 fn segments_match(a: &[(i64, i64, i64)], b: &[(i64, i64, i64)], tolerance: i64) -> bool {
     a.len() == b.len()
         && a.iter().zip(b).all(|(&(ta, fa, xa), &(tb, fb, xb))| {
@@ -289,8 +273,6 @@ fn compare_pair(a: &Timeline, b: &Timeline, tolerance: i64, mismatches: &mut Vec
     }
 }
 
-/// Pairs each page of `a` with the next unused page of `b` holding the same code points; returns the pairs, the
-/// unmatched pages of each side and the mismatches.
 fn compare(a: &[Timeline], b: &[Timeline], tolerance: i64) -> (usize, usize, usize, Vec<String>) {
     let mut used = vec![false; b.len()];
     let (mut pairs, mut unmatched_a, mut mismatches) = (0, 0, Vec::new());
@@ -308,7 +290,6 @@ fn compare(a: &[Timeline], b: &[Timeline], tolerance: i64) -> (usize, usize, usi
     (pairs, unmatched_a, unmatched_b, mismatches)
 }
 
-/// Runs `tools text-timeline` with the arguments after its name.
 pub fn main(args: &[String]) -> Result<(), String> {
     let (unit, rest) = match args {
         [flag, rest @ ..] if flag == "--frames" => (Unit::Frames, rest),
@@ -481,7 +462,6 @@ mod tests {
         assert!(error.contains("lacks frame"), "{error}");
     }
 
-    /// Page 2's first glyphs as Windows (60 fps, 17 ms frames) and Wine (25 fps, 40 ms frames) logged them.
     fn engine_clock(frame_ms: i64, reveals: &[i64]) -> Vec<String> {
         let mut events =
             vec!["\"ev\":\"text_range\",\"frame\":0,\"ms\":1000,\"from\":0,\"to\":4".to_owned()];

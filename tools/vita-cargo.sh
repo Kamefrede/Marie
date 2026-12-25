@@ -1,9 +1,7 @@
-# Sourced by the package scripts. `vita_cargo PACKAGE PROFILE [CARGO ARGS]` builds PACKAGE for the Vita and leaves its ELF's path in $elf.
+# Sourced by the package scripts. `vita_cargo PACKAGE PROFILE [CARGO ARGS]` leaves the built ELF's path in $elf.
 #
-# PROFILE=vita3k is for Vita3K runs only. Its CPU recompiler does not run NEON's 64-bit saturating add and subtract, which the
-# Vita's Cortex-A9 does: `vqadd.u64` stops it, and `vqsub.u64` leaves its register unchanged. LLVM's vectorisers make them of
-# scalar u64 maths (SLP: pairs of saturating adds; loops: a maximum), so that profile builds without both, and a build that
-# still holds one fails.
+# PROFILE=vita3k is for Vita3K only. Its recompiler does not run NEON's `vqadd.u64` and `vqsub.u64`, which LLVM's
+# vectorisers emit, so that profile builds without the vectorisers. A build that still holds one fails.
 vita_cargo() {
     local package="$1" profile="$2" target=armv7-sony-vita-newlibeabihf dir="$2" flags=()
     shift 2

@@ -1,19 +1,6 @@
-//! The reference exe's Direct3D 9 setup. Startup ignores the result of its Direct3D init (`0x517600`, called at
-//! `0x63b5ff`): when `IDirect3D9::CreateDevice` fails for all eight device-type and vertex-processing pairs
-//! (`0x517160`, table `0x7afa98`), the device pointer `0x9142f4` stays 0 and the first clear (`0x50fa70`, vtable
-//! `+0xac`) reads address 0. A plain D3D9 program launched the same way gets a HAL device; these events find what
-//! differs in this process:
-//!
-//! - `d3d_create`: the `Direct3DCreate9` SDK version and whether it returned an object.
-//! - `d3d_call`: each adapter query the game makes on the object (`GetAdapterCount`, `GetAdapterIdentifier`,
-//!   `GetAdapterDisplayMode`, `CheckDeviceType`, `CheckDeviceFormat`, `GetDeviceCaps`) with its result.
-//! - `d3d_device`: each `CreateDevice` attempt with its arguments, the present parameters, whether the focus window
-//!   is a live window, and the HRESULT.
-//! - At the first attempt, `modules::snapshot` and `modules::watch`: the loaded modules and every DLL loaded during
-//!   the attempts.
-//! - After all eight attempts fail: a second snapshot, `driver_load` (the adapter's driver DLL loaded by the proxy,
-//!   with the last error), and `d3d_probe`: `CreateDevice` with the control program's parameters on the game's object
-//!   and on a fresh one. The proxy releases every probe device; none reaches the game.
+//! The reference exe's Direct3D 9 setup. The exe ignores a failed `CreateDevice` and later reads address 0, so these
+//! events log each adapter query and device attempt. After the last failure the proxy probes with a control program's
+//! parameters.
 #![allow(unsafe_code)]
 
 use core::ffi::{CStr, c_void};
@@ -31,7 +18,6 @@ use detour::TypedDetour;
 
 use crate::{drawlist, grab, lookups, modules, reveal, trace};
 
-/// `IDirect3D9` has 17 methods; `CreateDevice` is the last.
 const D3D9_METHODS: usize = 17;
 const RELEASE_SLOT: usize = 2;
 const GET_ADAPTER_COUNT_SLOT: usize = 4;
@@ -41,22 +27,19 @@ const CHECK_DEVICE_TYPE_SLOT: usize = 9;
 const CHECK_DEVICE_FORMAT_SLOT: usize = 10;
 const GET_DEVICE_CAPS_SLOT: usize = 14;
 const CREATE_DEVICE_SLOT: usize = 16;
-/// `IDirect3DDevice9::Present`'s vtable slot.
 const PRESENT_SLOT: usize = 17;
-/// `D3DPRESENT_PARAMETERS` is 14 dwords on 32-bit Windows.
 const PRESENT_DWORDS: usize = 14;
-/// `D3DADAPTER_IDENTIFIER9`: `Driver[512]`, `Description[512]`, `DeviceName[32]`, then the version and ids.
+/// `Driver[512]`, `Description[512]`, `DeviceName[32]`, then the version and ids.
 const IDENTIFIER_BYTES: usize = 1100;
 const IDENTIFIER_TEXT: usize = 512;
 const DEVICE_NAME_AT: usize = 1024;
 const DEVICE_NAME_BYTES: usize = 32;
-/// The game's eight `CreateDevice` pairs at `0x7afa98`.
 const GAME_ATTEMPTS: u32 = 8;
 const SDK_VERSION: u32 = 32;
 const D3DDEVTYPE_HAL: u32 = 1;
 const D3DFMT_X8R8G8B8: u32 = 22;
 const D3DSWAPEFFECT_DISCARD: u32 = 1;
-/// `D3DPRESENTFLAG_LOCKABLE_BACKBUFFER | D3DPRESENTFLAG_VIDEO`, as the game and the control program pass.
+/// `D3DPRESENTFLAG_LOCKABLE_BACKBUFFER | D3DPRESENTFLAG_VIDEO`, as the game passes.
 const PRESENT_FLAGS: u32 = 0x11;
 const HARDWARE_VERTEX_PROCESSING: u32 = 0x40;
 const HARDWARE_MULTITHREADED: u32 = 0x44;
@@ -87,26 +70,20 @@ type Present =
     extern "system" fn(*mut c_void, *const c_void, *const c_void, isize, *const c_void) -> i32;
 
 static D3D_CREATE: OnceLock<Direct3DCreate9> = OnceLock::new();
-/// The detour on d3d9.dll's `IDirect3DDevice9::Present` code, set for the first device only.
 static PRESENT: OnceLock<TypedDetour<Present>> = OnceLock::new();
-/// d3d9.dll's own `IDirect3D9` vtable, saved before the object is pointed at the copy.
 static METHODS: OnceLock<[usize; D3D9_METHODS]> = OnceLock::new();
 static ATTEMPTS: AtomicU32 = AtomicU32::new(0);
 static CREATED: AtomicBool = AtomicBool::new(false);
 
-/// Runs in `DllMain`. The transmute turns the slot's old value, the loader-bound address of `Direct3DCreate9`, back
-/// into its signature.
 pub fn attach() {
     let create = direct3d_create_hook as Direct3DCreate9 as usize;
     if let Some(previous) = lookups::patch(c"d3d9.dll", c"Direct3DCreate9", create) {
-        // SAFETY: see above.
+        // SAFETY: the slot's old value is the loader-bound address of `Direct3DCreate9`.
         let original = unsafe { core::mem::transmute::<usize, Direct3DCreate9>(previous) };
         D3D_CREATE.get_or_init(|| original);
     }
 }
 
-/// d3d9.dll's method at `slot`, typed as `F`.
-///
 /// # Safety
 /// `F` must be the signature of `IDirect3D9` method `slot`, and `wrap` must have saved the vtable.
 unsafe fn method<F: Copy>(slot: usize) -> F {
@@ -130,8 +107,7 @@ extern "system" fn direct3d_create_hook(sdk: u32) -> *mut *const usize {
     object
 }
 
-/// Points the object at a copy of its vtable whose query and `CreateDevice` slots are the hooks. d3d9.dll's own
-/// vtable is read-only and shared; the copy touches only this object.
+/// d3d9.dll's own vtable is read-only and shared, so the object gets a copy with the hooks in it.
 fn wrap(object: *mut *const usize) -> bool {
     // SAFETY: a COM object starts with its vtable pointer; IDirect3D9's vtable has `D3D9_METHODS` entries.
     let methods = unsafe { object.read().cast::<[usize; D3D9_METHODS]>().read() };
@@ -164,7 +140,6 @@ extern "system" fn adapter_count_hook(this: *mut c_void) -> u32 {
     count
 }
 
-/// A NUL-padded ANSI field of the identifier.
 fn identifier_text(bytes: &[u8]) -> String {
     let text = CStr::from_bytes_until_nul(bytes).map_or_else(
         |_| String::from_utf8_lossy(bytes).into_owned(),
@@ -173,7 +148,6 @@ fn identifier_text(bytes: &[u8]) -> String {
     trace::string(&text)
 }
 
-/// The adapter's driver file name, description and device name.
 fn identifier_fields(identifier: &[u8; IDENTIFIER_BYTES]) -> String {
     format!(
         "\"driver\":{},\"description\":{},\"device\":{}",
@@ -364,11 +338,8 @@ extern "system" fn create_device_hook(
     result
 }
 
-/// Detours the code the device's `Present` slot points at, so each frame reaches `reveal`. The device's vtable is left
-/// alone. Recorder 17 pointed the device at a copy of the public 119 slots, and the engine's first `Clear` (`0x50fa70`,
-/// returning to `0x63b61d`) faulted inside d3d9 calling through a heap value: d3d9's own vtable is longer than the
-/// public interface and its methods call through the entries the copy lacked. Fails for a second device or a prologue
-/// that cannot be relocated.
+/// Detours the code of `Present` and leaves the vtable alone. d3d9's vtable is longer than the public interface and
+/// its methods call through the extra entries, so a copy of the public slots crashes.
 ///
 /// # Safety
 /// `device` must be a live `IDirect3DDevice9`, created on this thread, and no device has presented yet.
@@ -407,8 +378,7 @@ extern "system" fn present_hook(
     result
 }
 
-/// Loads the adapter's driver DLL by the name `GetAdapterIdentifier` reports and logs the last error: 126 is a
-/// missing file, 127 a missing import such as a function the proxy does not forward.
+/// Error 126 is a missing file, 127 a missing import such as a function the proxy does not forward.
 fn driver_load(object: *mut c_void) {
     let mut identifier = [0_u8; IDENTIFIER_BYTES];
     // SAFETY: slot 5 is GetAdapterIdentifier; the buffer is a whole D3DADAPTER_IDENTIFIER9.
@@ -450,8 +420,6 @@ fn driver_load(object: *mut c_void) {
     }
 }
 
-/// The control program's windows: a visible top-level window and a visible child, both of the system class
-/// `STATIC`. Destroying the parent destroys the child.
 fn control_windows() -> (isize, isize) {
     let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
     let width = i32::try_from(CONTROL_WIDTH).unwrap_or(i32::MAX);
@@ -490,8 +458,6 @@ fn control_windows() -> (isize, isize) {
     }
 }
 
-/// Releases a COM object through its vtable slot 2.
-///
 /// # Safety
 /// `object` must be a live COM object the caller owns a reference to.
 unsafe fn release(object: *mut c_void) {
@@ -503,7 +469,6 @@ unsafe fn release(object: *mut c_void) {
     }
 }
 
-/// `CreateDevice` on `object` with the control program's parameters; any device is released at once.
 fn probe_once(
     object: *mut c_void,
     object_label: &str,
@@ -552,8 +517,6 @@ fn probe_once(
     }
 }
 
-/// Splits "the game's object or windows" from "this process": the control parameters on the game's object, on a
-/// fresh object, with the proxy's visible windows and with the game's focus window.
 fn probe(object: *mut c_void, game_focus: isize) {
     let (parent, child) = control_windows();
     trace::event(&format!(

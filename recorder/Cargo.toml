@@ -1,6 +1,5 @@
-# The reference recorder: a proxy version.dll that traces the original 32-bit Windows engine.
-# Its own workspace, built only for i686-pc-windows-gnu. Besides platform-vita, the one place
-# unsafe code is allowed: each crate denies it and opens it per audited module.
+# The reference recorder: a proxy version.dll that traces the original 32-bit Windows engine. Built only for
+# i686-pc-windows-gnu.
 [workspace]
 resolver = "3"
 members = ["proxy", "smoke-stub"]

@@ -1,7 +1,6 @@
-//! `tools story-check [--all-ages] <data-dir>`: plays each `story.csv` story from the title's Story screen to its end under skip, and
-//! compares the title it comes back to: the draw list with a main-story ending's title, the music, what still sounds and
-//! every script variable with a fresh start's. A save taken inside each story is then loaded from a title and read to the same end. Labels, names,
-//! counts and hashes only.
+//! `tools story-check [--all-ages] <data-dir>`: plays each `story.csv` story to its end under skip and compares the
+//! title it comes back to with a fresh start's. It repeats this from a save inside each story. It never prints game
+//! text.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -16,18 +15,12 @@ use gfx::DrawList;
 use crate::archives::Archives;
 use crate::engine_sweep::{Log, Measure, first_quad_difference, quads, start};
 
-/// Frames after the title takes input at which its draw lists are compared, its fades over.
 const SETTLED: u64 = 300;
-/// Frames a screen's opening may take.
 const OPENING: u64 = 120;
-/// Frames a whole story may take under skip, or a boot to the title.
 const LIMIT: u64 = 400_000;
-/// The page the save inside the story is taken at.
 const SAVE_PAGE: usize = 30;
-/// A main-story label that runs to the title.
 const MAIN_ENDING: &str = "ma_13_13_ed";
 
-/// What plays, from the engine's requests alone.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Playing {
     music: Option<String>,
@@ -40,12 +33,10 @@ struct Run<'a> {
     log: Log,
     pictures: Measure<'a>,
     playing: Playing,
-    /// Message indexes of each page read, in order.
     pages: Vec<Vec<u32>>,
-    /// Which enabled option each choice takes, wrapping; a choice met again on the same page takes the next one.
+    /// Wraps. A choice met again on the same page takes the next option.
     option: usize,
     visits: HashMap<Vec<u32>, usize>,
-    /// The option taken at each choice, in order.
     picks: Vec<u32>,
 }
 
@@ -136,7 +127,6 @@ impl<'a> Run<'a> {
             .is_some_and(|title| title.ready(now))
     }
 
-    /// Runs on, the skip let go, to the title once it takes input and its fades are over.
     fn settled_title(&mut self) -> Result<Title, String> {
         self.step_until("the title", Self::at_title)?;
         self.engine.skip.held = false;
@@ -150,7 +140,6 @@ impl<'a> Run<'a> {
         })
     }
 
-    /// Opens the Story screen and starts story `row`, by taps or by the keys.
     fn pick(&mut self, row: usize, by_tap: bool) -> Result<(), String> {
         if by_tap {
             self.tap("story_btn")?;
@@ -202,7 +191,6 @@ impl<'a> Run<'a> {
     }
 }
 
-/// `list`'s quads under the title's opaque background, `fresh`'s first quad, and from it up: what shows.
 fn split_at_background(fresh: &Title, list: &DrawList) -> (Vec<gfx::Quad>, Vec<gfx::Quad>) {
     let quads = |list: &DrawList| -> Vec<gfx::Quad> {
         list.passes
@@ -220,8 +208,8 @@ fn split_at_background(fresh: &Title, list: &DrawList) -> (Vec<gfx::Quad>, Vec<g
     (under, shown)
 }
 
-/// How the title after a story differs: what shows from a main-story ending's title, which keeps the logo dialog at its
-/// hidden opacity too, the rest from a fresh start's.
+/// A main-story ending's title keeps the logo dialog at its hidden opacity, so what shows is compared with that title
+/// and the rest with a fresh start's.
 fn differences(fresh: &Title, ended: &Title, back: &Title) -> Vec<String> {
     let mut found = Vec::new();
     let (_, expected) = split_at_background(fresh, &ended.list);
@@ -268,7 +256,6 @@ pub fn run(data_dir: &Path, all_ages: bool) -> Result<(), String> {
         fresh.variables.len()
     );
     let mut ending = Run::new(&exec, &archives, &flags)?;
-    // New Game plays the label instead of the first scenario.
     ending.engine.run.jump = Some(MAIN_ENDING.to_owned());
     start_game(&mut ending, "newgame")?;
     ending.step_until("the main ending", |run| run.engine.title.is_none())?;
@@ -313,7 +300,6 @@ pub fn run(data_dir: &Path, all_ages: bool) -> Result<(), String> {
     }
 }
 
-/// Plays story `row`, unbroken and from a save inside it: the report, and whether both titles are a fresh start's.
 fn check(
     exec: &Exec,
     archives: &Archives,
@@ -349,7 +335,6 @@ fn check(
     loaded.pages.clear();
     loaded.engine.skip.held = true;
     loaded.step_until("the loaded story's end", |run| run.engine.title.is_some())?;
-    // The load's own page may be listed again, as the page it stands on.
     let after = &run.pages[read..];
     if !loaded.pages.ends_with(after) || loaded.pages.len() > after.len() + 1 {
         found.push(format!(
@@ -364,7 +349,6 @@ fn check(
             .map(|difference| format!("after the load, {difference}")),
     );
     let clean = found.is_empty();
-    // Files the script names and no archive holds are the game's own gaps.
     let missing = run.engine.run.missing.iter();
     found.extend(missing.map(|(_, error)| format!("missing: {error}")));
     let mut report = format!(
@@ -380,7 +364,6 @@ fn check(
     Ok((report, clean))
 }
 
-/// Each route's button and the first label only its route enters.
 const ROUTE_LABELS: [(title::Route, &str); 4] = [
     (title::Route::Marie, "ma_7_ma_7d"),
     (title::Route::Kasumi, "ka_7_kk_7k2"),
@@ -388,12 +371,12 @@ const ROUTE_LABELS: [(title::Route, &str); 4] = [
     (title::Route::Rea, "ma_7_ma_7c"),
 ];
 
-/// The ending label whose tail the splice extends with Amantes amentes pages, past every route test.
+/// The splice extends this label's tail with Amantes amentes pages, past every route test.
 const SPLICED_ENDING: &str = "re_13_13_e2";
 
-/// `tools route-check [--all-ages] <data-dir>`: starts each route from New Game's dialog with every lock off, skips to its first own
-/// label, and loads a save made there. Then plays New Game with no route picked to its ending, on each of the first two
-/// options at every choice, beside `data4`'s own script, which has no route test.
+/// `tools route-check [--all-ages] <data-dir>`: starts each route from New Game's dialog, skips to its first own label
+/// and loads a save made there. Then compares New Game with no route picked to `data4`'s own script, which has no
+/// route test.
 pub fn run_routes(data_dir: &Path, all_ages: bool) -> Result<(), String> {
     let archives = Archives::open(data_dir)?;
     let exec = archives.script()?;
@@ -441,7 +424,6 @@ pub fn run_routes(data_dir: &Path, all_ages: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// Presses New Game, then `route`'s button when the script has the route dialog, and holds the skip.
 fn start_game(run: &mut Run<'_>, route: &str) -> Result<(), String> {
     run.settled_title()?;
     run.tap("newgame_btn")?;
@@ -521,7 +503,7 @@ fn check_route(
     let changed: Vec<_> = before
         .iter()
         .zip(&after)
-        // The system file holds the globals, no save does.
+        // Only the system file holds the globals.
         .filter(|((_, class, _), _)| *class != engine::GLOBAL)
         .filter(|(before, after)| before != after)
         .map(|((name, _, before), (_, _, after))| format!("{name} {before:?} {after:?}"))

@@ -36,7 +36,6 @@ TITLE_ID = "MARIE0001"
 PROGRESS = SOAK / "progress.txt"
 FPS = 30
 MODES = ("skip", "auto", "click")
-# A skip passes many labels in a run, auto and clicks a few: skip covers the story, the others a sample of it.
 TURNS = ("skip", "skip", "auto", "skip", "skip", "click")
 BOOT_S = 120  # The longest a boot may take before its first memory row.
 HANG_S = 30
@@ -55,7 +54,6 @@ def menu_visit(rng, at, first):
     def button(name, then=()):
         x, y = MENU[name]
         return [(at, "menu"), (at + 20, f"tap {x} {y}"), *[(at + 20 + after, what) for after, what in then]]
-    # The first is a quick save, so that every quick load has one.
     kind = "qsave" if first else rng.choice(["menu", "backlog", "qsave", "qload", "config", "hide", "load"])
     if kind == "menu":
         return [(at, "menu"), (at + 40, "cancel")], at + 70
@@ -71,8 +69,9 @@ def menu_visit(rng, at, first):
         return button("load", [(60, "pagenext"), (90, "pageprev"), (130, "cancel")]), at + 200
     if kind == "qsave":
         return button("qsave"), at + 90
-    # With no quick save the button is dead and the confirm opens the menu's first screen, Save: the cancels leave it.
-    return button("qload", [(40, "confirm"), (110, "cancel"), (140, "cancel"), (160, "confirm")]), at + 200
+    # With no quick save the button is dead and the confirm opens the menu's first screen, Save, which the cancel leaves.
+    # After a load the cancel hides the window, and the last confirm shows it.
+    return button("qload", [(40, "confirm"), (110, "cancel"), (150, "confirm")]), at + 200
 
 
 def inputs(mode, seed, frames):
@@ -94,7 +93,6 @@ def inputs(mode, seed, frames):
                 lines.append((at, "r up"))
             if mode == "auto":
                 lines += [(at, "cancel"), (at + 10, "confirm")]
-            # The menu opens at a page's wait alone: the page shows whole first.
             visit, at = menu_visit(rng, at + 100, first)
             lines += visit
             first = False
@@ -112,7 +110,7 @@ def inputs(mode, seed, frames):
             if mode == "click":
                 lines.append((at + 20, "skip"))
             if mode == "skip":
-                # A press outside a choice stops the skip: R again.
+                # A press outside a choice stops the skip, so R goes down again.
                 lines += [(at + 20, "r up"), (at + 30, "r down")]
             choice = at + (900 if mode == "auto" else 300)
             at += 36
@@ -214,7 +212,7 @@ class Trace:
                 return  # What the next inputs start from the title is not the run's.
             if b'"k":"label"' in line:
                 name = json.loads(line)["name"]
-                # `main@title` before the story is the first boot's.
+                # The first boot enters `main@title` before the story.
                 self.title |= name == "main@title" and self.messages > 0
                 self.labels.append(name)
             elif b'"k":"msg"' in line:
@@ -247,7 +245,8 @@ def play(root, bench, display):
             time.sleep(1)
             now = time.monotonic()
             trace.read()
-            # The game writes in blocks, so a quiet page adds to the trace once in minutes: the frames' rows never stop.
+            # The game writes in blocks, so a quiet page adds to the trace once in minutes. The frames' rows never
+            # stop.
             written = [bench / "out" / name for name in ("memory.csv", "trace.jsonl", "frames.csv")]
             size = sum(each.stat().st_size for each in written if each.exists())
             if size != rows:
@@ -302,12 +301,11 @@ def measure(root, bench):
     missing = re.findall(r"^missing at .*", changes, re.M)
     # A run that starts at a label lacks the dress an earlier label sets.
     found["undressed"] = sum(line.endswith("no dress yet") for line in missing)
-    # The script misnames a few characters: the PC draws nobody there either.
+    # The script misnames a few characters. The PC draws nobody there either.
     found["misnamed"] = sum(line.endswith("is not in the archives") and "/chara/" in line for line in missing)
     found["missing"] = len(missing) - found["undressed"] - found["misnamed"]
     # Without a clean end changes.txt has no such lines.
     found["late"] = len(re.findall(r"^late ", changes, re.M)) if "marie: end ok" in whole else "-"
-    # Pictures that changed under the player's eyes, between their BC pack and their exact copy.
     swaps = re.search(r"^marie: exact views: .* (\d+) swaps in view", whole, re.M)
     found["swaps_in_view"] = int(swaps[1]) if swaps else "-"
     peak = lambda column: max((int(row[column]) for row in memory if row[column].isdigit()), default=0)
@@ -328,11 +326,11 @@ def measure(root, bench):
     found["worst"] = f"{worst[0] // 1000}ms@{worst[1]}:{worst[2]}" if worst[0] else "-"
     mib = lambda count: f"{count / 2**20:.1f}"
     found["heap"] = mib(peak("heap_arena"))
-    # The largest block the heap could still give, at its least; a package from before heap-1 has no such column.
+    # An older package has no such column.
     free_blocks = [int(row["heap_free_block_low"]) for row in memory if "heap_free_block_low" in row]
     found["free_block"] = mib(min(free_blocks)) if free_blocks else "-"
     found["textures"] = mib(peak("tex_main_peak") + peak("tex_cdram_peak"))
-    # A texture the GPU could still read: the renderer waits it out, but our count of finished frames was wrong.
+    # The renderer waits the texture out, but the count of finished frames was wrong.
     if "freed while drawn" in whole:
         faults.append("early-free")
     if lines:
@@ -400,7 +398,6 @@ def done():
                 continue
             count = max(count, int(re.match(r"run-(\d+)", line)[1]) + 1)
             entered = line.rsplit(" entered=", 1)[1].split(",")
-            # The run was cut in its last label, unless it came to the title.
             whole = entered if " end=title " in line else entered[:-1]
             mine = covered[line.split()[2]]
             mine.update(whole)

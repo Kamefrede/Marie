@@ -1,21 +1,14 @@
-//! `vita-install` and `vita-install-check`: the install crate's conversion and its decode check, timed, with the
-//! `FFmpeg` on `PATH`.
-
 use std::path::Path;
 use std::time::Instant;
 
 use install::movie::{self, Encoder};
 
 pub struct Options {
-    /// Convert every `stride`-th DZI only; 1 converts them all.
     pub stride: usize,
     pub check: bool,
-    /// Convert only these DZIs and movies (archive paths, from `--picture` or a `--pictures` file with one per line, as
-    /// `marie`'s `pictures.txt`); empty converts every DZI and every full-screen movie the script can play.
+    /// Archive paths of the DZIs and movies to convert. Empty converts them all.
     pub pictures: Vec<String>,
-    /// List each movie's length, size and sound, and convert nothing.
     pub list_movies: bool,
-    /// Print the estimated bytes still to write, packs and movies apart, and convert nothing.
     pub estimate: bool,
 }
 
@@ -54,7 +47,6 @@ impl Options {
                             .filter(|line| !line.is_empty())
                             .map(str::to_owned),
                     );
-                    // An empty list would otherwise mean "convert every picture".
                     if options.pictures.len() == before {
                         return Err(format!("{list} lists no pictures"));
                     }
@@ -66,7 +58,6 @@ impl Options {
     }
 }
 
-/// Rewrites one line on standard error: done of total and the time left.
 fn show(progress: install::Progress) {
     let left = progress
         .left
@@ -77,7 +68,6 @@ fn show(progress: install::Progress) {
     }
 }
 
-/// Writes into `folder` the folder the player copies to the Vita: `game.dat`, `packs.dat` and the manifest.
 pub fn run(steam_dir: &Path, data4: &Path, folder: &Path, options: &Options) -> Result<(), String> {
     let started = Instant::now();
     let threads = std::thread::available_parallelism().map_or(1, usize::from);

@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
-# Writes hardware session 1's art-bench plan.txt to standard output.
+# Writes the art benchmark's plan.txt to standard output.
 #
 #   tools/art-bench-plan.sh [new] > plan.txt      `new`: only the steps hardware never ran
 #
-# ux0:data/marie-bench/ must hold data4.dat (from the 18+ patch) and the
-# output of `tools bench-prep` for the pictures, the BGM and the movies below (pictures/, audio/, movies/).
+# ux0:data/marie-bench/ must hold data4.dat and the output of `tools bench-prep` (pictures/, audio/, movies/).
 set -euo pipefail
 
 archives=r18-patch

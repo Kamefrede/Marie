@@ -1,15 +1,13 @@
 #!/usr/bin/env bash
-# Draws crates/engine/marks/marks.rgba, the art of the reader's marks (crates/engine/src/marks.rs), with ImageMagick. The
-# look is that of light's own older releases, redrawn at the display's 960x544: no game file goes in.
+# Draws crates/engine/marks/marks.rgba, the art of the reader's marks, with ImageMagick. No game file goes in.
+#
 #
 #   tools/make-marks.sh NotoSerif-ExtraCondensedBlack.ttf [OUT]
 #
 # The font is Noto Serif (SIL Open Font License 1.1), extra condensed and black, from
-# https://github.com/notofonts/notofonts.github.io (fonts/NotoSerif/unhinted/ttf). Only the two words drawn with it ship.
+# https://github.com/notofonts/notofonts.github.io (fonts/NotoSerif/unhinted/ttf).
 #
-# The cells, x y width height, are the constants in marks.rs:
-#   auto's word 0 0 68 24, the skip's word 68 0 68 24, auto's triangle 136 0 20 20, the skip's triangle 156 0 20 20,
-#   the page wait's triangle 176 0 24 16, its bar 200 0 24 10
+# The cells' places must match the constants in crates/engine/src/marks.rs.
 set -euo pipefail
 (($# >= 1)) || { sed -n '5,8p' "$0" >&2; exit 2; }
 font="$1"
@@ -19,7 +17,6 @@ trap 'rm -rf "$tmp"' EXIT
 s=8
 edge='#3a1626'
 
-# word TEXT SIZE GRAVITY AT NAME: letters three quarters of their width, gold to pink.
 word() {
     local text="$1" size="$2" gravity="$3" at="$4" name="$5" w=68 h=24
     local place=(-font "$font" -pointsize $((size * s)) -gravity "$gravity")
@@ -32,7 +29,6 @@ word() {
     shade "$w" "$h" "$name"
 }
 
-# triangle WIDTH HEIGHT TOP-COLOUR BOTTOM-COLOUR POINTS NAME
 triangle() {
     local w="$1" h="$2"
     magick -size $((w * s))x$((h * s)) xc:none -fill white -draw "scale $s,$s polygon $5" "$tmp/mask.png"

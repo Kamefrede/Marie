@@ -1,6 +1,4 @@
-//! Guards on the real script for rules the engine's own tests prove on made-up ones: the mark on a picked option, the
-//! auto save at a choice, `SkipMode` `auto`'s Yes and F8 over text read in part, a film passed by the page after it, and
-//! Extra's scene tiles. `read_marks` runs them. Labels, counts and message indices only.
+//! Guards on the real script for rules the engine's own tests prove on made-up ones. `read_marks` runs them.
 
 use std::collections::BTreeSet;
 use std::sync::Mutex;
@@ -16,21 +14,15 @@ use crate::archives::Archives;
 use crate::engine_sweep::{Measure, start};
 use crate::read_marks::{CAP_FRAMES, Told, store, workers};
 
-/// A label late in the script, read whole before every guard: a mark filed under a name other labels share would count
-/// their unread pages as read.
+/// A mark filed under a name other labels share would count their unread pages as read.
 const READ_ELSEWHERE: &str = "ma_11_11_d";
-/// A film's length here, and the frames a passed one stays far under.
 const FILM: scene::Micros = 3_000_000;
 const FILM_FRAMES: u64 = 90;
 const PASSED_FRAMES: u64 = 45;
-/// Frames a stopped skip gets to go on wrongly.
 const STILL_FRAMES: u64 = 60;
-/// The fewest pages before a choice for a skip to stop halfway.
 const HALVED: usize = 4;
-/// The PC's F8.
 const F8: Input = Input::Shortcut(menu::Command::Skip);
 
-/// A play from a label's start: the engine, what the script told and the store it saves to.
 struct Play<'a> {
     engine: Engine<'a>,
     told: Told,
@@ -41,7 +33,6 @@ struct Play<'a> {
 }
 
 impl<'a> Play<'a> {
-    /// `label` from its start under `mode`, with `read`'s marks and picks.
     fn new(
         exec: &'a Exec,
         archives: &'a Archives,
@@ -80,7 +71,7 @@ impl<'a> Play<'a> {
         self.engine.wants_thumbnail = false;
         self.engine.audio.clear();
         self.engine.pages.clear();
-        // `auto` asks only once the prologue has set `g_pro`, which at the boot would open the title.
+        // `auto` asks only once the prologue has set `g_pro`, which would open the title at boot.
         if self.asks && self.told.entered("main@title") {
             self.engine.load_global(&crate::global_save::bytes(true))?;
             self.asks = false;
@@ -88,7 +79,6 @@ impl<'a> Play<'a> {
         Ok(())
     }
 
-    /// Steps until `done`; false when the label or the frames ran out first.
     fn until(&mut self, done: impl Fn(&Self) -> bool) -> Result<bool, String> {
         let end = self.engine.frame + CAP_FRAMES;
         while !done(self) {
@@ -101,17 +91,14 @@ impl<'a> Play<'a> {
         Ok(true)
     }
 
-    /// Whether a skip stopped at a page's wait.
     fn stands(&self) -> bool {
         !self.engine.skip.on && self.told.entered(self.label) && self.engine.save().is_ok()
     }
 
-    /// Whether message `message` stands at its page's wait.
     fn stands_on(&self, message: u32) -> bool {
         self.engine.page.last() == Some(&message) && self.engine.save().is_ok()
     }
 
-    /// Skips until `done`, the key held once the label runs.
     fn skip_until(&mut self, done: impl Fn(&Self) -> bool) -> Result<bool, String> {
         self.until(|play| play.told.entered(play.label))?;
         self.engine.skip.held = true;
@@ -142,7 +129,6 @@ impl<'a> Play<'a> {
     }
 }
 
-/// What one worker takes at a time.
 #[derive(Debug)]
 enum Job<'a> {
     Choice(&'a str),
@@ -150,11 +136,9 @@ enum Job<'a> {
     Tile(&'a str),
 }
 
-/// The story the guards run on, and what they found wrong.
 struct Guards<'a> {
     exec: &'a Exec,
     archives: &'a Archives,
-    /// The marks of a player who read [`READ_ELSEWHERE`] alone.
     elsewhere: System,
     faults: BTreeSet<String>,
 }
@@ -170,7 +154,6 @@ impl<'a> Guards<'a> {
         }
     }
 
-    /// The first choice of `label`: false when none opens inside it.
     fn choice(&mut self, label: &'a str) -> Result<bool, String> {
         let mut first = self.play(label, "all", &self.elsewhere)?;
         if !first.skip_until(Play::at_choice)? {
@@ -206,8 +189,6 @@ impl<'a> Guards<'a> {
         Ok(true)
     }
 
-    /// Saves by the auto save at `first`'s open choice and loads it into a fresh engine: the same choice, under the
-    /// label the script gave, and the same pages down the same pick, which `first` answers here.
     fn auto_save(&mut self, first: &mut Play<'a>, pick: u32) -> Result<(), String> {
         let label = first.label;
         let slot = Slot {
@@ -267,7 +248,6 @@ impl<'a> Guards<'a> {
         Ok(())
     }
 
-    /// Answers `auto`'s question with Yes.
     fn yes(&mut self, play: &mut Play<'a>) -> Result<(), String> {
         let label = play.label;
         let asked = play.until(|play| play.engine.yes_no.is_some())?;
@@ -280,7 +260,6 @@ impl<'a> Guards<'a> {
         Ok(())
     }
 
-    /// `label` read to the middle of `pages`: Yes and F8 stop on the first page not read, and F8 there starts nothing.
     fn halfway(&mut self, label: &'a str, pages: &[u32]) -> Result<(), String> {
         let unread = pages[pages.len() / 2];
         let mut first = self.play(label, "all", &self.elsewhere)?;
@@ -315,8 +294,8 @@ impl<'a> Guards<'a> {
         Ok(())
     }
 
-    /// The film of `label` after message `before`: a skip lets it play out with `after` unread, and passes it once
-    /// `after` is read. One that plays with `before`'s page still up goes by that page, which the skip has passed.
+    /// A skip passes the film only once `after` is read. A film that plays with `before`'s page still up goes by that
+    /// page.
     fn film(&mut self, label: &'a str, before: u32, after: u32) -> Result<(), String> {
         for read_after in [false, true] {
             let mut first = self.play(label, "all", &self.elsewhere)?;
@@ -350,7 +329,6 @@ impl<'a> Guards<'a> {
         Ok(())
     }
 
-    /// `scene.csv`'s tile of `label`: shut on its first page, open once it is read, with no tile of a scene not entered.
     fn tile(&mut self, label: &'a str, tiles: &[String], adult: bool) -> Result<(), String> {
         let mut play = self.play(label, "all", &self.elsewhere)?;
         play.until(|play| play.told.shown().len() == 1)?;
@@ -367,7 +345,6 @@ impl<'a> Guards<'a> {
         let open = open(&play.system()?);
         let entered = open.iter().all(|tile| play.told.entered(tile));
         self.check(entered, || format!("{label}: tiles {open:?} open"));
-        // With the 18+ scenes off a cut's own pages are never shown.
         self.check(!adult || open.iter().any(|tile| tile == label), || {
             format!("{label}: read, its tile stays shut")
         });
@@ -375,11 +352,6 @@ impl<'a> Guards<'a> {
     }
 }
 
-/// Reads `label` to its first choice or its end, then again under a skip of read text alone, which must get as far.
-/// Returns where it stopped short.
-///
-/// # Errors
-/// When the label does not start or a file of the store does not read.
 pub fn stops_in_read_text(
     exec: &Exec,
     archives: &Archives,
@@ -400,11 +372,6 @@ pub fn stops_in_read_text(
     }))
 }
 
-/// Runs every guard: over the labels in `choices` that hold a choice, the films between two pages of a label, and the
-/// rows of `scene.csv`. Returns the faults.
-///
-/// # Errors
-/// When a label does not start or a file of the store does not read.
 pub fn check(
     exec: &Exec,
     archives: &Archives,

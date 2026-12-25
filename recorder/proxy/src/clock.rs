@@ -1,5 +1,4 @@
-//! The scaled `timeGetTime`: the host's clock runs `scale` times faster from the moment the patch goes in, so scripted
-//! waits finish sooner. Optionally its first call also holds the host until the inline hooks are in.
+//! The scaled `timeGetTime`: the host's clock runs `scale` times faster, so scripted waits finish sooner.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, OnceLock, PoisonError};
@@ -22,9 +21,8 @@ static READY: AtomicBool = AtomicBool::new(false);
 static READY_LOCK: Mutex<bool> = Mutex::new(false);
 static READY_SIGNAL: Condvar = Condvar::new();
 
-/// Patches the host's `WINMM.dll!timeGetTime`. Called from `DllMain`, before any host code runs, so no call can reach
-/// `scaled_time` between the slot swap and `CLOCK` being set.
-/// `log_calls` writes a `time` event per call: right for the smoke stub, a flood for the engine's 100 call sites.
+/// Call from `DllMain`, before any host code runs, so no call reaches `scaled_time` before `CLOCK` is set. `log_calls`
+/// floods the trace of the engine and is for the smoke stub.
 pub fn install(scale: u32, gate: bool, log_calls: bool) -> bool {
     let Some(original) = iat::patch_time_import(c"WINMM.dll", c"timeGetTime", scaled_time) else {
         return false;
@@ -69,7 +67,6 @@ impl Clock {
     }
 }
 
-/// The engine's `timeGetTime` now, without the gate or a `time` event; 0 before the patch.
 pub fn engine_ms() -> u32 {
     CLOCK
         .get()

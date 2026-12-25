@@ -1,8 +1,3 @@
-//! `tools replay`: builds build step 3's scene change (`art_bench::replay`) from `data4`, draws frames 0 to the last
-//! one asked for through the wgpu renderer, and writes each asked frame as `desktop/frame-N.ppm` with its quad-edge
-//! band as `edges-N.pgm`. It also writes `vita/`, the art benchmark's data folder for the same replay: every
-//! archive file the change read, under `replay/` by archive path, and a `plan.txt` naming the same frames.
-
 use std::cell::RefCell;
 use std::fs::{self, File};
 use std::path::Path;
@@ -98,8 +93,6 @@ pub fn run(data4: &Path, out: &Path, frames: &[u32]) -> Result<(), String> {
     Ok(())
 }
 
-/// `tools shade`: draws `art_bench::shade` through wgpu, writes each asked frame as `desktop/shade-N.ppm`, and the art
-/// benchmark's `vita/plan.txt` for the same frames.
 pub fn run_shade(out: &Path, frames: &[u32]) -> Result<(), String> {
     let last_frame = *frames.iter().max().ok_or("no frames asked for")?;
     let mut renderer = render_wgpu::Renderer::headless(render_wgpu::Grid::Display)?;
@@ -134,8 +127,8 @@ pub fn run_shade(out: &Path, frames: &[u32]) -> Result<(), String> {
     )
 }
 
-/// 255 for each pixel whose centre lies within one pixel of a display-pass quad's edge, 0 elsewhere: where two
-/// rasterisers may disagree about coverage.
+/// 255 for each pixel whose centre lies within one pixel of a quad's edge, where two rasterisers may disagree about
+/// coverage.
 fn edge_band(list: &gfx::DrawList) -> Vec<u8> {
     let (width, height) = (WIDTH as usize, HEIGHT as usize);
     let mut band = vec![0; width * height];

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds a release's `marie-converter` for 64-bit Linux; extra arguments go to cargo. tools/build-windows.sh builds Windows'.
+# Builds a release's `marie-converter` for 64-bit Linux. Extra arguments go to cargo.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . tools/converter-parts.sh

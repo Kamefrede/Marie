@@ -1,14 +1,8 @@
-//! `tools text-fit <data-dir> [--short-box | --ppem <n>]`: lays out every page the script shows with the story text's own
-//! layout and split ([`scene::story`]) and fails when one does not fit. Message ids, codes and counts only, never game
-//! text.
+//! `tools text-fit <data-dir> [--short-box | --ppem <n>]`: lays out every page, speaker and choice the script shows
+//! and fails when one does not fit. It never prints game text.
 //!
-//! The pages come from [`crate::script_sweep`]'s two walks, each with its frame, font size, alignment and speaker. A page
-//! whose frame neither walk knows is laid out in both boxes. Each speaker is checked against the name box, and each page
-//! and speaker against the backlog's columns. Each choice's options are checked against their buttons, where the choice
-//! screen itself places them.
-//!
-//! The two options show that the check fails: `--short-box` checks against boxes one line shorter than the layout fills,
-//! `--ppem` draws the text at `n` px on the same lines.
+//! The options show that the check fails: `--short-box` takes boxes one line shorter than the layout fills, `--ppem`
+//! draws the text at `n` px on the same lines.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -29,20 +23,17 @@ use scene::text::{Align, Item, voiced_items};
 
 use install::walk::Shown;
 
-/// A box in display pixels: left, top, right, bottom.
 type Rect = [f32; 4];
 
-/// The part of each frame's panel that is solid art: PC px x 172-1112, y 472-692 and 32-692, at 0.75.
+/// The part of each frame's panel that is solid art.
 const SHORT_PANEL: Rect = [129.0, 354.0, 834.0, 519.0];
 const TALL_PANEL: Rect = [129.0, 24.0, 834.0, 519.0];
-/// The name box of the `normal` frame's SVG: PC px 203, 444, 290x27, whose text wraps at 288.
 const NAME: Column = Column {
     left: 152.25,
     top: 333,
     width: 216.0,
     height: 35,
 };
-/// The backlog's columns: PC px x 275, wrap 867 for the text, and x 118, wrap 157 for a name.
 const BACKLOG: Column = Column {
     left: 206.25,
     top: 0,
@@ -55,24 +46,19 @@ const BACKLOG_NAME: Column = Column {
     width: 117.75,
     height: 28,
 };
-/// A name's size in the backlog, the largest at which every speaker's name stays on one line.
+/// The largest size at which every speaker's name stays on one line.
 const BACKLOG_NAME_STYLE: Style = Style {
     ppem: 16,
     pitch: 28,
 };
-/// How far a letter's ink may hang out of its box's side: an italic's slant, not a letter's width.
 const OVERHANG: f32 = 3.0;
-/// How far a letter's ink may run under the next one's: a kerned italic's.
 const RUN_OVER: f32 = 6.0;
-/// The coverage, of 255, from which a pixel is a letter's: two letters may share a fainter edge.
+/// Two letters may share an edge fainter than this, of 255.
 const INKED: u8 = 64;
-/// After a frame's name: the walk could not tell which frame shows the page.
 const UNKNOWN: &str = " ?";
-/// How far a choice's button is not plain art, from each side and from its top and bottom: `select.svg`'s picture.
+/// The part of `select.svg`'s picture that is not plain art, from each side and from top and bottom.
 const BUTTON_PLAIN: [f32; 2] = [0.0, 0.0];
-/// Room no option's line runs out of, on either side of its button.
 const LINE: f32 = 2000.0;
-/// Ids a failure lists.
 const LISTED: usize = 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -81,9 +67,7 @@ enum Fault {
     LeavesSides,
     PastBottom,
     LinesOverlap,
-    /// Text or its shadow stands where auto's or the skip's word does.
     MeetsMark,
-    /// The page wait's cursor meets a letter or a word, or leaves the panel.
     MeetsCursor,
     MissingGlyph,
     EmptyScreen,
@@ -96,21 +80,16 @@ enum Fault {
     OptionLacksGlyph,
 }
 
-/// The script's choices as the check met them.
 #[derive(Default)]
 struct Choices {
-    /// Choices by their number of enabled options.
     counts: BTreeMap<usize, usize>,
     options: usize,
-    /// Options that do not fit, and the most pixels one lacks.
     over: usize,
     lacks: f32,
-    /// The widest option's ink and the smallest room from the ink to the art's plain part, left or right.
     widest: f32,
     room: f32,
 }
 
-/// The game's screens for [`engine::choice_screen::ChoiceScreen`], and nothing else.
 struct Screens<'a>(&'a crate::archives::Archives);
 
 impl engine::Pictures for Screens<'_> {
@@ -130,12 +109,9 @@ impl engine::Pictures for Screens<'_> {
     }
 }
 
-/// The smallest room left to each edge, in display pixels.
 #[derive(Clone, Copy)]
 struct Margins {
-    /// Ink and shadow to the panel's left, top, right and bottom.
     panel: Rect,
-    /// Ink to the box's left, right and bottom.
     sides: [f32; 3],
 }
 
@@ -148,7 +124,6 @@ impl Default for Margins {
     }
 }
 
-/// Where text must stay: a panel when it has one, and its box.
 #[derive(Clone, Copy)]
 struct Room {
     panel: Option<Rect>,
@@ -178,7 +153,6 @@ fn meet(a: Rect, b: Rect) -> bool {
     a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
 }
 
-/// A letter's ink on the display.
 struct Ink {
     line: usize,
     reading: bool,
@@ -192,14 +166,12 @@ impl Ink {
         meet(self.edges, other.edges)
     }
 
-    /// The pixels the letter inks.
     fn pixels(&self, fonts: &mut Fonts) -> Result<BTreeSet<[i32; 2]>, String> {
         let baked = fonts.bake(self.key).map_err(|error| error.to_string())?;
         Ok(inked(self.origin, &baked.letter).collect())
     }
 }
 
-/// The pixels a letter's `bitmap` inks at `origin`.
 fn inked(origin: [i32; 2], bitmap: &Bitmap) -> impl Iterator<Item = [i32; 2]> {
     let (left, top) = (origin[0] + bitmap.left, origin[1] - bitmap.top);
     let rows = bitmap.buffer.chunks_exact((bitmap.width as usize).max(1));
@@ -209,23 +181,18 @@ fn inked(origin: [i32; 2], bitmap: &Bitmap) -> impl Iterator<Item = [i32; 2]> {
         .filter_map(|(pixel, texel)| (texel >= INKED).then_some(pixel))
 }
 
-/// The corners' words in both aspects.
 fn word_areas() -> impl Iterator<Item = Rect> {
     [Aspect::Wide, Aspect::Standard]
         .into_iter()
         .flat_map(|aspect| [Running::Auto, Running::Skip].map(|mode| mode.area(aspect)))
 }
 
-/// Where the page wait's cursor stands.
 #[derive(Clone, Copy, Default)]
 struct Cursors {
-    /// Beside the last letter, inside the box.
     beside: usize,
-    /// Past the box's right side, in the panel's margin.
     margin: usize,
 }
 
-/// Where the game waits for a press on a page of `items`: how many records show at each click pause and at its end.
 fn waits(items: &[Item]) -> Vec<usize> {
     let mut records = 0;
     let mut waits = Vec::new();
@@ -240,8 +207,6 @@ fn waits(items: &[Item]) -> Vec<usize> {
     waits
 }
 
-/// Checks the page wait's cursor on the screen `placed` at each of its `waits` and at its end: it stands inside `panel`
-/// and meets no letter shown, nor the speaker's `name` or a corner's word.
 fn check_cursor(
     fonts: &mut Fonts,
     (placed, name): (&[Placed], &[Placed]),
@@ -281,7 +246,6 @@ fn check_cursor(
     Ok(clear)
 }
 
-/// Checks one screen's glyphs against `room`.
 fn check_screen(
     fonts: &mut Fonts,
     placed: &[Placed],
@@ -345,7 +309,6 @@ fn check_screen(
             faults.insert(Fault::PastBottom);
         }
     }
-    // Two readings side by side, or a line run back over itself.
     let mut overlap = inks.windows(2).any(|pair| {
         let [one, next] = [&pair[0], &pair[1]];
         (one.line, one.reading) == (next.line, next.reading)
@@ -364,7 +327,6 @@ fn check_screen(
     Ok(())
 }
 
-/// The drawn codes of a page's items, its base and its readings: what the screens must show between them.
 fn codes(items: &[Item]) -> [Vec<u32>; 2] {
     let mut out = [Vec::new(), Vec::new()];
     for item in items {
@@ -377,7 +339,6 @@ fn codes(items: &[Item]) -> [Vec<u32>; 2] {
     out
 }
 
-/// Lays `items` out in `column` as the game does and checks every screen against `room`.
 fn check_page(
     fonts: &mut Fonts,
     items: &[Item],
@@ -407,50 +368,40 @@ fn check_page(
 #[derive(Default)]
 struct Count {
     pages: usize,
-    /// Pages of more than one screen, and the screens past each page's first.
     over: usize,
     extra: usize,
     cuts: BTreeMap<Cut, usize>,
-    /// Pages with a voice whose text goes on past a cut at a click pause, where `VoiceCut` ends it.
     voice_cut: usize,
     margins: Margins,
     cursors: Cursors,
 }
 
-/// What the check found so far.
 struct Check {
     fonts: Fonts,
-    /// How far the boxes checked against end above the ones the layout fills.
     shorter: i32,
-    /// The size to draw at in place of the page's own.
     ppem: Option<u32>,
     faults: BTreeMap<Fault, BTreeSet<u32>>,
     counts: BTreeMap<String, Count>,
     backlog: Margins,
-    /// Characters drawn from the message font, and how often.
     fallbacks: BTreeMap<u32, usize>,
     costs: Costs,
     choices: Choices,
 }
 
-/// What splitting the pages costs, and the pages whose earlier cuts a later message moves.
 #[derive(Default)]
 struct Costs {
     pages: usize,
     total: Duration,
-    /// The slowest split, its page's letters and the letters its passes walked, a pass a screen.
     worst: (Duration, usize, usize),
-    /// The page whose passes walk the most letters, and how many.
     longest: Option<(usize, Page, Column, Style)>,
     joined: BTreeSet<u32>,
     moved: BTreeSet<u32>,
 }
 
 impl Costs {
-    /// Times one more split of a page.
     fn split(&mut self, fonts: &mut Fonts, page: &Page, column: Column, style: Style) {
         let screens = fonts.split(page, column, style);
-        // The fastest of a few, so another program's turn on the processor does not count.
+        // The fastest of a few leaves out another program's turn on the processor.
         let took = (0..5)
             .map(|_| {
                 let started = Instant::now();
@@ -475,7 +426,6 @@ impl Costs {
         }
     }
 
-    /// Whether a message that joins the page of `shown` moves a cut the page had before it, in either box.
     fn grows(&mut self, fonts: &mut Fonts, exec: &Exec, shown: &Shown) -> Result<bool, String> {
         if shown.messages.len() == 1 {
             return Ok(false);
@@ -549,7 +499,6 @@ impl Check {
         }
     }
 
-    /// Checks page `id` of `items`, whose voices start at the items `voices`, in the box of `frame`, [`UNKNOWN`] after its name when the walk could not tell it.
     fn window(
         &mut self,
         id: u32,
@@ -611,7 +560,7 @@ impl Check {
         Ok(())
     }
 
-    /// Checks page `id` of `items` as a backlog entry, whose lines keep the low nibble of the page's `flags`.
+    /// A backlog entry's lines keep the low nibble of the page's `flags`.
     fn entry(&mut self, id: u32, items: &[Item], flags: u8) -> Result<(), String> {
         let align = Align::from_flags(flags & 0xf);
         let style = self.style(None);
@@ -634,7 +583,6 @@ impl Check {
         Ok(())
     }
 
-    /// Checks speaker `name`, met on page `id`, against the name box and the backlog's name column.
     fn name(&mut self, id: u32, name: &str) {
         let letters: Vec<Item> = name.chars().map(|c| Item::Char(c.into())).collect();
         let name = Page::new(&letters);
@@ -648,8 +596,6 @@ impl Check {
         }
     }
 
-    /// Checks choice `id`, whose options the choice screen places as `options`: each on one line, its ink inside
-    /// [`BUTTON_PLAIN`] of its button.
     fn choice(&mut self, id: u32, options: &[OptionText]) -> Result<(), String> {
         *self.choices.counts.entry(options.len()).or_default() += 1;
         let style = Style {
@@ -658,7 +604,6 @@ impl Check {
         };
         for option in options {
             let [left, top, right, bottom] = option.button;
-            // Unbroken, so a text too wide says by how much.
             let line = [left - LINE, top, right + LINE, bottom];
             let mut ink = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
             for one in self.fonts.place_option(&option.text, line, style) {
@@ -695,7 +640,6 @@ impl Check {
         Ok(())
     }
 
-    /// Prints the counts, and fails when anything did not fit.
     fn report(&self) -> Result<(), String> {
         for (frame, count) in &self.counts {
             println!(
@@ -755,7 +699,6 @@ impl Check {
     }
 }
 
-/// Prints how many of the all-ages versions' messages the walked pages hold.
 fn print_all_ages(exec: &Exec, frames: &BTreeMap<&[u32], BTreeSet<&str>>) {
     let editions = Editions::of(exec);
     let all_ages = |id: &u32| editions.edition(*id) == Edition::AllAges;
@@ -869,7 +812,6 @@ pub fn run(data_dir: &Path, options: &[String]) -> Result<(), String> {
     check.report()
 }
 
-/// Whether one of the `voices` starting at those of `items` reads on past a cut of `screens` at a click pause.
 fn voice_over_pause(items: &[Item], voices: &[usize], screens: &[Screen]) -> bool {
     let letters_before = |item: usize| {
         items[..item]
@@ -887,7 +829,6 @@ fn voice_over_pause(items: &[Item], voices: &[usize], screens: &[Screen]) -> boo
         })
 }
 
-/// The items of the page `shown`, and those its voices start at.
 fn page_items(exec: &Exec, shown: &Shown) -> Result<(Vec<Item>, Vec<usize>), String> {
     let mut page = Vec::new();
     let mut voices = Vec::new();
@@ -1011,7 +952,6 @@ mod tests {
         assert_eq!(found(40), BTreeSet::new());
     }
 
-    /// The cursor at a pause and at the end of a page that breaks its line, and against a panel too narrow for it.
     #[test]
     fn a_cursor_stands_beside_the_last_letter_or_in_the_margin() {
         let mut fonts = fonts();

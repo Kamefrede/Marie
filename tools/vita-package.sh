@@ -3,15 +3,14 @@
 #
 #   tools/vita-package.sh              out/eboot.bin, PROFILE (default dev)
 #   tools/vita-package.sh --vpk        and out/lang-check.vpk, the development package (title id LCHK00001)
-#   tools/vita-package.sh --release    out/eboot.bin and out/$release_id.vpk: the release profile, the release title and id,
-#                                      the workspace's version in param.sfo, and NOTICES (tools/notices.sh)
+#   tools/vita-package.sh --release    out/eboot.bin and out/$release_id.vpk with the release profile and NOTICES
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export VITASDK="${VITASDK:-/usr/local/vitasdk}"
 export PATH="$VITASDK/bin:$PATH"
 
-# The release's name on the home screen, its title id (nine upper-case letters or digits, outside the retail PCS range;
-# installing a VPK replaces the app of the same id) and where its source is.
+# A title id is nine upper-case letters or digits, outside the retail PCS range. Installing a VPK replaces the app of
+# the same id.
 release_title="Dies irae"
 release_id=MARIE0001
 export MARIE_SOURCE_URL=https://github.com/Kamefrede/Marie
@@ -46,7 +45,6 @@ case "$mode" in
     stage vita-pack-vpk vita-pack-vpk -s out/param.sfo -b out/eboot.bin out/lang-check.vpk >/dev/null
     ;;
 --release)
-    # param.sfo's APP_VER is XX.YY: the workspace's major and minor version.
     version="$(cargo metadata -q --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "vita-app") | .version')"
     IFS=. read -r major minor _ <<<"$version"
     app_ver="$(printf '%02d.%02d' "$major" "$minor")"

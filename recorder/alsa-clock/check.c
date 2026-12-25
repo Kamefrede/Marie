@@ -1,7 +1,5 @@
-// The checks run-reference.sh runs on alsa-clock before a Wine run, on the default device ALSA_CONFIG_PATH names.
-// 1. A writer that starves past a whole buffer still finds room afterwards: ioplug once read that drain as no progress
-//    and froze the stream (leftovers-21 r2: every voice's play cursor stopped at 28.8 s).
-// 2. One second of frames is taken in one second of wall time, within 1 %.
+// Checks alsa-clock on the default device ALSA_CONFIG_PATH names: a writer that starves past a whole buffer still
+// finds room afterwards, and one second of frames takes one second within 1 %.
 #include <alsa/asoundlib.h>
 #include <time.h>
 #include <unistd.h>

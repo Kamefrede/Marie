@@ -1,21 +1,8 @@
-//! `tools script-sweep <data-dir> <out.txt>`: runs marie's natives over the whole 18+ script headless and counts every
-//! tag, message code and native they do not take, with the labels that send it. Labels, codes, names and counts only,
-//! never game text.
+//! `tools script-sweep <data-dir> <out.txt>`: runs marie's natives over the whole script headless and counts every
+//! tag, message code and native they do not take. It never prints game text.
 //!
-//! Two walks. The label walk starts at every named label with every global at 0 and runs until the code crosses into
-//! another named label, so each label's own code runs from its own start. The play walk starts where the title's
-//! Prologue and New Game start (`f` 0 and 1) and follows the script across labels with its variables as they evolve,
-//! up to `install::walk::PLAY_PASSES` scenario ends; a label it already passed in the same pass ends that branch. Both walks take
-//! every enabled option at each choice; waits end at once. Branches on anything but a choice follow the values the run
-//! holds, so the play walk's set is what a player reaches by choices alone: a lower bound of what play reaches.
-//! A `<char pl>` that, as the commands leave the screen, places a character where another stands counts as kind `screen`,
-//! as does a `<layer parent='chara'>` that moves a standing character to an x no slot stands at: marie draws a
-//! character by its slot's depth, which such a move leaves unknown.
-//! A reader's wait reached while a `<char>` crossfade still runs counts as kind `save` (the save's picture takes the
-//! displayed frame, scoreboard row 113): only timed waits count their ms, any other wait ends the crossfade.
-//! Then the CG tab's variants no command draws, whose tiles could never unlock.
-//! Last, every picture, mask, movie, sound and effect a command names that marie resolves to nothing
-//! ([`crate::script_assets`]), by id.
+//! The label walk starts at every named label with every global at 0. The play walk starts at the title and keeps its
+//! variables, so it finds a lower bound of what play reaches. Both take every enabled option at each choice.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -26,42 +13,30 @@ use install::walk::{Cuts, Walk, Walks, Watch, named_labels};
 use natives::{Natives, Wait};
 use trace::{Event, Sink};
 
-/// `(kind, name)` of a gap.
 type Gap = (String, String);
 
-/// The time an untimed wait stands for on an [`EffectClock`]: longer than any effect fade.
+/// The time an untimed wait stands for, longer than any effect fade.
 const BREAK_MS: u64 = 1_000_000;
-/// The fade a played effect gives the one before it (`0x6277d0` -> `0x627850(ch, 0x12c)`).
+/// The PC fades the effect before a new one over this time.
 const EFFECT_CUT_MS: u64 = 300;
 
-/// One branch's script clock and `<se>` channel, to find a third effect inside a set-aside effect's fade: marie keeps
-/// two effect lanes, the PC a growing list. Waits end at once in the walks, so durations come from the waits:
-/// `loose` counts only key waits as a break (transitions, layer waits and `<ef>` count 0 ms: an upper bound),
-/// `strict` every untimed wait.
+/// Finds a third effect inside a set-aside effect's fade. Marie keeps two effect lanes, the PC a growing list. `loose`
+/// counts only key waits as a break, `strict` every untimed wait.
 #[derive(Clone, Default)]
 struct EffectClock {
     loose: u64,
     strict: u64,
     sounding: bool,
-    /// The clock readings when the last effect set one aside.
     aside: Option<(u64, u64)>,
-    /// While a track plays: the loose reading at which its volume stops moving.
     track_steady_at: Option<u64>,
-    /// The loose reading when the last track start set a steady one aside.
     track_aside: Option<u64>,
-    /// The playing track's source.
     track_src: Option<String>,
-    /// The strict reading at which the last `<char>` crossfade ends.
     char_ends_at: Option<u64>,
-    /// The strict reading at which the last `<sestop>` fade ends.
     se_stop_ends_at: Option<u64>,
-    /// Whether the `<cg>` picture's filter and the characters' are set (messages 190, 191).
     filters: [bool; 2],
-    /// Whether a track plays, a looping effect plays, and a voice line started since the last key wait.
     sounds: [bool; 3],
 }
 
-/// The save kinds a key wait can stand in (scoreboard rows 50 and 113), in [`EffectClock::wait`]'s order.
 const SAVE_WAITS: [&str; 6] = [
     "reader wait while a char crossfade runs",
     "reader wait while a picture filter is set",
@@ -71,16 +46,14 @@ const SAVE_WAITS: [&str; 6] = [
     "reader wait with no music and no looping effect",
 ];
 
-/// A `<sound>` start over a playing track, as the PC takes it (`0x6277d0` fades a steady old track over 300 ms).
 #[derive(Debug, PartialEq, Eq)]
 enum TrackStart {
-    /// The old track plays at a steady volume.
     OverSteady,
-    /// The source is the playing track's own: the PC stops its buffer at once and plays it again from the start
-    /// (main-2 run `track`, `ka_9_ka_9c`: no volume steps between the stop and the play).
+    /// The PC stops a track started again at once and plays it from the start, with no fade.
     Restart,
-    /// The old track still fades in, out or to a new volume, or is a set-aside track's 300 ms fade.
-    OverFading { third: bool },
+    OverFading {
+        third: bool,
+    },
 }
 
 impl EffectClock {
@@ -105,7 +78,6 @@ impl EffectClock {
         }
     }
 
-    /// Takes one wait; for a key wait, which of [`SAVE_WAITS`] it stands in.
     fn wait(&mut self, wait: &Wait) -> [bool; SAVE_WAITS.len()] {
         let running = |end: Option<u64>| end.is_some_and(|end| end > self.strict);
         let key = *wait == Wait::Key;
@@ -134,8 +106,6 @@ impl EffectClock {
         stands
     }
 
-    /// Takes one command. When it sets an effect aside, returns the ms since the set-aside before, `[loose,
-    /// strict]` (`BREAK_MS` when there was none).
     fn take(&mut self, command: &natives::Command) -> Option<[u64; 2]> {
         match command {
             natives::Command::Se { cut_ms, .. } => {
@@ -158,8 +128,7 @@ impl EffectClock {
         }
     }
 
-    /// Takes one music command. The loose clock counts transitions as 0 ms, so a track counts as steady late: the
-    /// `OverSteady` count is a lower bound.
+    /// The loose clock counts transitions as 0 ms, so the `OverSteady` count is a lower bound.
     fn track(&mut self, command: &natives::Command) -> Option<TrackStart> {
         let fade_ms = |fade: f32| {
             let millis =
@@ -206,36 +175,25 @@ impl EffectClock {
 
 #[derive(Default)]
 struct Tally {
-    /// The label the branch is in now.
     label: String,
-    /// Gap -> label -> count.
     gaps: BTreeMap<Gap, BTreeMap<String, u64>>,
-    /// Each file a command names, by label.
     asked: crate::script_assets::Asked,
-    /// Label -> effects that crowd a fading effect, `[loose, strict]` (see [`EffectClock`]).
+    /// Label -> effects that crowd a fading effect, `[loose, strict]`.
     crowded: BTreeMap<String, [u64; 2]>,
-    /// Label -> track starts `[over a steady track, over a fading one, inside a set-aside track's 300 ms, a restart of the
-    /// playing track]`.
+    /// Label -> starts `[over a steady track, over a fading one, inside a set-aside track's fade, of the playing
+    /// track]`.
     tracks: BTreeMap<String, [u64; 4]>,
-    /// Effects set aside, and the shortest loose time between two set-asides.
     asides: u64,
     closest: Option<u64>,
-    /// Label -> the rarer tags a skip passes ([`RARE`]), counted before the branch's [`EARLY_WAITS`]th key wait.
     rare: BTreeMap<String, [u64; RARE.len()]>,
-    /// Key waits since the branch started.
     waits: u32,
-    /// [`SAVE_WAITS`] name -> label -> the fewest key waits a branch from it passes before one that stands in it: where
-    /// a PC quick save started at that label aims.
+    /// [`SAVE_WAITS`] name -> label -> the fewest key waits before one that stands in it.
     save_waits: BTreeMap<&'static str, BTreeMap<String, u32>>,
-    /// `<shake>` as taken, `shake amp=.. ms=..` -> label -> count.
     shakes: BTreeMap<String, BTreeMap<String, u64>>,
-    /// What the open `<imgblk>` has held so far: its tags, and `(key wait)`.
     block: Option<Vec<String>>,
-    /// What a whole `<imgblk>` holds -> label -> count.
     blocks: BTreeMap<String, BTreeMap<String, u64>>,
 }
 
-/// The tags skip's leftovers name (scoreboard row 41), in the order the report gives them.
 const RARE: [&str; 8] = [
     "layerwait",
     "cg msg-hide",
@@ -246,7 +204,7 @@ const RARE: [&str; 8] = [
     "shake",
     "voice",
 ];
-/// The key waits a label's start counts as early: about a minute of skip at the PC's speeds.
+/// About a minute of skip at the PC's speeds.
 const EARLY_WAITS: u32 = 60;
 
 impl Tally {
@@ -507,7 +465,6 @@ pub fn run(data_dir: &Path, out: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// The CG tab's variants that no `<cg>` or `<layer>` of the script names.
 fn render_undrawn(gallery: &engine::extra::Gallery, asked: &crate::script_assets::Asked) -> String {
     let drawn: BTreeSet<&str> = asked
         .keys()
@@ -529,7 +486,6 @@ fn render_undrawn(gallery: &engine::extra::Gallery, asked: &crate::script_assets
     )
 }
 
-/// What makes a story SVG move or sound: `animate`, `cells@<fps>`, `query`, `audio`.
 fn story_kinds(src: &str, text: &str) -> Vec<String> {
     let mut kinds = Vec::new();
     if text.contains("<animate") {
@@ -561,10 +517,8 @@ fn story_kinds(src: &str, text: &str) -> Vec<String> {
     kinds
 }
 
-/// Label -> the kinds of shake and moving story SVG it holds.
 type Motion = BTreeMap<String, BTreeSet<String>>;
 
-/// Writes `head`'s calls, label count and soonest labels, and files `kinds` under each label.
 fn motion_row(
     text: &mut String,
     by_label: &mut Motion,
@@ -591,8 +545,6 @@ fn motion_row(
     }
 }
 
-/// Every `<shake>` by its arguments and every story SVG that moves or sounds, each with its labels in script order
-/// (soonest first); then the labels holding the most of those kinds, soonest first among equals.
 fn render_motion(
     exec: &Exec,
     all: &Tally,
@@ -666,7 +618,6 @@ fn render_motion(
     text
 }
 
-/// What every `<imgblk>` holds, most often first.
 fn render_blocks(all: &Tally) -> String {
     let mut ranked: Vec<(u64, &String, &BTreeMap<String, u64>)> = all
         .blocks
@@ -687,7 +638,6 @@ fn render_blocks(all: &Tally) -> String {
     text
 }
 
-/// The labels holding the most rarer tags early, by kinds present then total.
 fn render_rare(all: &Tally) -> String {
     let mut ranked: Vec<(&String, &[u64; RARE.len()])> = all.rare.iter().collect();
     ranked.sort_by_key(|(label, counts)| {

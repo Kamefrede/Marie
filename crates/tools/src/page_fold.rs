@@ -1,16 +1,5 @@
-//! `tools page-fold <pages.jsonl> <out.jsonl>`: our settled pages as the `page` records the recorder writes on the
-//! PC (`recorder/proxy/src/drawlist/page.rs`), for `tools page-diff`, from the lists `marie --drawlist <file>
-//! --at-pages` writes. The input may be a FIFO, so a whole route's lists never touch the disk.
-//!
-//! Each frame's `page_key` lines name the page calls it ran, and its `dl_*` lines are read as `drawlist-diff` reads
-//! them ([`crate::drawlist_diff::page_quads`]). A picture is its file's [`picture_hash`], its rect in 1/256 px, its
-//! fill's alpha as the record's `alpha` (`factor` 255), its blend and its fill's RGB tint; the glyphs fold into a count,
-//! their box, a hash of every glyph rect in draw order and a count per fill and edge ARGB pair (`glyph_colours`), as the
-//! recorder folds the PC's; `clear` is the display clear's ARGB.
-//!
-//! `tools page-fold --frames <pages.jsonl> <out.jsonl>` reads the lists `marie --at-frames` writes and also folds every
-//! frame into a `frame` record (its frame and ms, then the page record's fields), so a moving picture can be followed
-//! around a page.
+//! `tools page-fold [--frames] <pages.jsonl> <out.jsonl>`: folds the draw lists `marie --at-pages` or `--at-frames`
+//! writes into the `page` records the recorder writes on the PC, for `tools page-diff`. Rects are in 1/256 px.
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, BufWriter, Write as _};
@@ -30,8 +19,8 @@ fn fnv(seed: u64, bytes: &[u8]) -> u64 {
     })
 }
 
-/// The hash both sides give a picture's name: FNV-1a 64 of its lowercase path with `/` separators, no leading `./`
-/// and nothing from its first `@`.
+/// FNV-1a 64 of the lowercase path with `/` separators, no leading `./` and nothing from its first `@`. The recorder
+/// hashes names the same way.
 pub fn picture_hash(name: &str) -> u64 {
     let file = name.split('@').next().unwrap_or(name);
     let file = file.replace('\\', "/").to_lowercase();
@@ -60,8 +49,6 @@ pub fn main(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// Writes a `page` record for every `page_key` line of `input` to `out`, and with `frames` a `frame` record for every
-/// list, and returns how many page records.
 fn fold(input: impl BufRead, out: &mut impl std::io::Write, frames: bool) -> Result<u64, String> {
     let mut keys: Vec<Value> = Vec::new();
     let mut events: Vec<Value> = Vec::new();
@@ -100,7 +87,6 @@ fn fold(input: impl BufRead, out: &mut impl std::io::Write, frames: bool) -> Res
     Ok(written)
 }
 
-/// The record's `pictures`, `glyphs`, `glyph_box`, `glyph_hash`, `glyph_lines` and `left_out`, the other quads by kind.
 fn record(page: &PageQuads, captures: &str) -> String {
     let pictures: Vec<String> = page.pictures.iter().map(picture_json).collect();
     let mut glyph_box: Option<[f32; 4]> = None;
@@ -180,8 +166,6 @@ fn record(page: &PageQuads, captures: &str) -> String {
     )
 }
 
-/// Each capture target the frame's last list draws into, in first-draw order: its draw count and their box in 1/256 px,
-/// as the PC's record counts its draws into a render-target texture.
 fn captures(events: &[Value]) -> String {
     let last = events
         .iter()
@@ -229,7 +213,6 @@ fn captures(events: &[Value]) -> String {
         .join(",")
 }
 
-/// One picture of the record, in the PC's field order.
 fn picture_json(picture: &PagePicture) -> String {
     let file = picture
         .texture
@@ -252,7 +235,7 @@ fn picture_json(picture: &PagePicture) -> String {
             format!("[{left},{top},{right},{bottom}]")
         },
     );
-    // Marie has no alpha test (D3D's off, reference 0, `ALWAYS`) and writes every colour channel; its sampling is the backend's, not the list's.
+    // Marie has no alpha test and writes every colour channel. The list does not carry its sampling.
     format!(
         "[\"{:016x}\",{left},{top},{right},{bottom},{},255,{},{},\"{:06x}\",{uv},{},null,[{},0,15,0,8]]",
         picture_hash(file),
@@ -265,9 +248,8 @@ fn picture_json(picture: &PagePicture) -> String {
     )
 }
 
-/// How a picture sits on screen from its texture's top-left, bottom-left, top-right and bottom-right corners, as the
-/// PC's record writes it (`recorder/proxy/src/drawlist/page.rs` `turn`): 4 for a quarter turn, plus 2 when the
-/// screen's `x` runs against the texture, plus 1 when its `y` does.
+/// The recorder's encoding: 4 for a quarter turn, plus 2 when the screen's `x` runs against the texture, plus 1 when
+/// its `y` does.
 fn turn([top_left, bottom_left, top_right, _]: [[f64; 2]; 4]) -> u8 {
     let across = [top_right[0] - top_left[0], top_right[1] - top_left[1]];
     let down = [bottom_left[0] - top_left[0], bottom_left[1] - top_left[1]];
@@ -292,9 +274,6 @@ mod tests {
         assert_ne!(picture_hash("data/picture/a/b_2.dzi"), archive);
     }
 
-    /// Two calls on one frame: both records carry its picture and its glyph, the glyph's fill moved back one unit and
-    /// its edge copy folded away, keyed as the desktop keyed them, name the fill by its colour as the recorder names an untextured quad, and count
-    /// the crossfade's slot quad they leave out.
     #[test]
     fn each_page_key_gets_its_frame_folded() {
         let quad = |order: u32, texture: &str, dest: [f64; 4]| {
@@ -374,8 +353,7 @@ mod tests {
         }
     }
 
-    /// An italic glyph's record box is its rect before the shear, as the PC logs it: `ma_8_8_b` 14831's last glyph
-    /// ended at 583 on the PC and at 588.36 in marie's sheared corners (moving-3, moving-4).
+    /// The PC logs an italic glyph's rect before the shear.
     #[test]
     fn an_italic_glyph_folds_unsheared() {
         let input = [
@@ -390,7 +368,6 @@ mod tests {
         let mut out = Vec::new();
         assert_eq!(fold(input.as_bytes(), &mut out, false), Ok(1));
         let record: Value = serde_json::from_slice(&out).unwrap();
-        // Its fill moved back one unit, as the PC logs a glyph's fill.
         assert_eq!(record["glyph_box"], serde_json::json!([570, 71, 582, 91]));
     }
 

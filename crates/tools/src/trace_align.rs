@@ -1,25 +1,20 @@
-//! `tools trace-align <marie.jsonl> <reference.jsonl>`: lines Marie's script calls, natives and `tag` strings up
-//! against a recorder trace of the PC reference, in order, and reports per-kind matched counts and the first mismatch.
-//! Both sides also yield `label`, `msg` and `choice` anchors, derived alike from the natives both traces log, and the
-//! matched `MALIE_WAIT`s are timed against the reference's clock.
+//! `tools trace-align <marie.jsonl> <reference.jsonl>`: lines Marie's script calls, natives and tags up against a
+//! recorder trace of the PC and reports the first mismatch.
 //!
-//! Native arguments compare as `VM_DATA` offsets, plain integers, or opaque host handles. The reference passes
-//! `VM_DATA` constants as host pointers; its base is the pointer its first native received minus the offset Marie's
-//! first native received, which both traces push from the same `out_debug` call in `run`.
+//! The PC passes `VM_DATA` constants as host pointers. Their base is the pointer its first native received minus the
+//! offset Marie's first native received.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde_json::Value;
 
-/// Integers at or above this are host pointers on the PC (screen handles) and opaque handles in Marie.
+/// Integers at or above this are host pointers on the PC and opaque handles in Marie.
 const HANDLE_MIN: u64 = 0x0100_0000;
-/// Events of context printed on each side of the first mismatch.
 const CONTEXT: usize = 5;
 
-/// `FrameLayer_SendMessage` codes the anchors come from. `MALIE_LABLE` sends `LABEL` with the label name's `VM_DATA`
-/// offset in its fourth argument, `_ms_message` sends `MESSAGE` with the message index there. A choice is `CHOICE_OPEN`,
-/// one `CHOICE_OPTION` per option, `CHOICE_SHOW`, then `System_GetResult`, whose return value is the pick.
+/// The codes the anchors come from. A label's name or a message's index is the fourth argument. A choice is
+/// `CHOICE_OPEN`, one `CHOICE_OPTION` per option, `CHOICE_SHOW`, then `System_GetResult`, which returns the pick.
 const SEND_MESSAGE: &str = "FrameLayer_SendMessage";
 const LABEL: &str = "250";
 const MESSAGE: &str = "224";
@@ -27,20 +22,18 @@ const CHOICE_OPEN: &str = "115";
 const CHOICE_OPTION: &str = "116";
 const CHOICE_SHOW: &str = "117";
 const GET_RESULT: &str = "System_GetResult";
-/// `MALIE_WAIT` sends this code with the declared wait in ms as its third argument.
+/// `MALIE_WAIT` sends this code with the wait in ms as its third argument.
 const WAIT: &str = "106";
-/// The recorder's scaled `timeGetTime` import, whose `iat` event carries the clock scale.
+/// Its `iat` event carries the clock scale.
 const CLOCK_IMPORT: &str = "WINMM.dll!timeGetTime";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Item {
     kind: &'static str,
     text: String,
-    /// The event's `seq` in its own trace.
     seq: u64,
-    /// The reference's real time stamp in µs; Marie's items carry none.
+    /// Only the reference has a real time stamp.
     t_us: Option<u64>,
-    /// A `MALIE_WAIT` native's declared ms.
     wait_ms: Option<u64>,
 }
 
@@ -56,19 +49,14 @@ impl Item {
     }
 }
 
-/// Derives the anchors both traces share from their natives, so neither side needs the other's bookkeeping events.
 #[derive(Default)]
 struct Anchors {
-    /// Options added since the last `CHOICE_OPEN`.
     building: Option<u32>,
-    /// The option count of the choice on screen, until `System_GetResult`.
     shown: Option<u32>,
-    /// The option count of the choice whose `System_GetResult` came last, until its pick is known.
     answering: Option<u32>,
 }
 
 impl Anchors {
-    /// The `label` or `msg` anchor a native carries, and the choice bookkeeping.
     fn native(&mut self, name: &str, args: &[String], seq: u64) -> Option<Item> {
         if name == GET_RESULT {
             self.answering = self.shown.take();
@@ -95,7 +83,6 @@ impl Anchors {
         None
     }
 
-    /// The `choice` anchor once the pick of the choice just answered is known.
     fn pick(&mut self, picked: u64, seq: u64) -> Option<Item> {
         let count = self.answering.take()?;
         Some(Item::new(
@@ -225,7 +212,6 @@ fn marie_items(lines: &[Value]) -> (Vec<Item>, Option<u64>, u64) {
     (items, first_data, data_len)
 }
 
-/// The reference's items, and its clock scale: how many engine ms pass per real ms.
 fn reference_items(lines: &[Value], first_data: Option<u64>, data_len: u64) -> (Vec<Item>, u64) {
     let data_base = lines
         .iter()
@@ -276,8 +262,6 @@ fn reference_items(lines: &[Value], first_data: Option<u64>, data_len: u64) -> (
     (items, scale)
 }
 
-/// A matched `MALIE_WAIT`: the ms Marie's script declared, and the engine ms the reference spent from that native to
-/// its next item (real µs times the clock scale).
 #[derive(Debug, PartialEq, Eq)]
 struct WaitTiming {
     position: usize,
@@ -288,7 +272,7 @@ struct WaitTiming {
 #[derive(Debug)]
 struct Alignment {
     matched: usize,
-    /// Per kind: items in Marie's trace, in the reference, and matched in order.
+    /// Items in Marie's trace, in the reference, and matched in order.
     kinds: BTreeMap<&'static str, [usize; 3]>,
     waits: Vec<WaitTiming>,
 }
@@ -344,8 +328,7 @@ pub fn run(marie: &Path, reference: &Path) -> Result<(), String> {
     report(["marie", "reference"], &ours, &theirs, &alignment)
 }
 
-/// Lines two recorder traces up with each other. Their `VM_DATA` pointers differ per run, so each side's base comes
-/// from its own first native and Marie's trace, which gives the offset that native received and the data length.
+/// `VM_DATA` pointers differ per run, so each side's base comes from its own first native and from Marie's trace.
 pub fn run_references(marie: &Path, a: &Path, b: &Path) -> Result<(), String> {
     let (_, first_data, data_len) = marie_items(&read_lines(marie)?);
     let (a_items, a_scale) = reference_items(&read_lines(a)?, first_data, data_len);
@@ -406,7 +389,7 @@ mod tests {
         json!({"ev": "native", "t_us": t_us, "name": SEND_MESSAGE, "args": [7, code, third, fourth]})
     }
 
-    /// The first native's first argument fixes the reference's `VM_DATA` base on both sides.
+    /// The first native's first argument fixes the reference's `VM_DATA` base.
     fn traces(pick: u64) -> (Vec<Value>, Vec<Value>) {
         let marie = vec![
             json!({"vm_data_len": "4096"}),
@@ -461,7 +444,6 @@ mod tests {
         );
     }
 
-    /// Two runs of the reference place `VM_DATA` at different host addresses, and still match.
     #[test]
     fn two_references_match_through_their_own_data_bases() {
         let (marie, reference) = traces(1);

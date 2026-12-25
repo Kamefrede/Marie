@@ -1,6 +1,5 @@
 // An ALSA output that plays nothing and keeps real time. ALSA's `type null` takes samples as fast as they come, so
-// DirectSound's play cursor under Wine ran about 3.7 times the wall clock. This device consumes frames at the
-// stream's own rate by CLOCK_MONOTONIC, never ahead of what was written.
+// DirectSound's play cursor under Wine runs ahead of the clock.
 #include <alsa/asoundlib.h>
 #include <alsa/pcm_external.h>
 #include <stdint.h>
@@ -16,9 +15,8 @@ struct clock_pcm {
   uint64_t played;
   uint64_t last_ns;
   uint64_t rest; // frames * 1e9 not yet whole
-  // ioplug reads a pointer inside the buffer as progress modulo the buffer, so a whole buffer drained between two
-  // reads (a late writer) looked like none and froze the stream. With SND_PCM_IOPLUG_FLAG_BOUNDARY_WA the pointer runs
-  // to the boundary instead.
+  // ioplug reads a pointer modulo the buffer, so a whole buffer drained between two reads looks like no progress and
+  // freezes the stream. With SND_PCM_IOPLUG_FLAG_BOUNDARY_WA the pointer runs to the boundary instead.
   snd_pcm_uframes_t boundary;
 };
 
@@ -103,7 +101,6 @@ static int clock_poll_revents(snd_pcm_ioplug_t *io, struct pollfd *pfd, unsigned
   (void)pfd;
   (void)nfds;
   if (read(c->timer, &expirations, sizeof expirations) < 0) {
-    // Nothing expired yet: the caller polled early.
   }
   *revents = POLLOUT;
   return 0;

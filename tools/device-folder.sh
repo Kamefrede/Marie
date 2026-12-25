@@ -3,19 +3,19 @@
 #
 #   tools/device-folder.sh GAME_DIR RUNS_DIR OUT_DIR
 #
-# GAME_DIR holds the player's data1.dat-data4.dat, which the converter reads. RUNS_DIR has one folder per run; each holds that run's control files
-# as vita-app reads them (load.dat, inputs.txt, play.txt, save.txt, frames.txt, shots.txt, compare.txt, global.dat), art-bench's
-# plan.txt with its packs/ and replay/ folders, and a
-# pictures.txt: every picture the run requests, from `marie`'s pictures.txt of the same run on the desktop (several
-# runs' lists may be concatenated).
+# GAME_DIR holds the player's data1.dat-data4.dat.
+# RUNS_DIR has one folder per run, with any of:
+#   load.dat, inputs.txt, play.txt, save.txt, frames.txt, shots.txt, compare.txt, global.dat: vita-app's control files
+#   plan.txt, packs/, replay/: art-bench's
+#   pictures.txt: every picture the run requests, as `marie` writes it for the same run on the desktop
+#
 # OUT_DIR gets:
-#   common/    pushed once: the converter's folder (`tools vita-install --pictures`): game.dat, packs.dat with
-#              the picture packs and movies for the union of every run's pictures.txt, and their manifest; and the empty file
-#              `bench`, which makes vita-app a benchmark run
-#   runs/NAME/ each run's control files, pushed before that run by `tools/hw-session.sh stage`, which first moves the previous run's away
-#   pictures.txt the union, and manifest.sha256: SHA-256 of every file under common/ and runs/
-# game.dat, 2.5 GB, is shared: common/game.dat links to VITA_GAME (default ~/.cache/marie/evidence/vita-game/game.dat),
-# which the converter keeps when it is whole and made from GAME_DIR's archives, and replaces with its own otherwise.
+#   common/       pushed once: game.dat, packs.dat, their manifest and the file `bench`, which makes a benchmark run
+#   runs/NAME/    each run's control files, pushed before that run by `tools/hw-session.sh stage`
+#   pictures.txt  the union of the runs' lists
+#   manifest.sha256
+#
+# VITA_GAME: a game.dat to share between sessions. The converter replaces it unless it is whole and made from GAME_DIR.
 # TOOLS: the `tools` binary (default target/release/tools).
 set -euo pipefail
 (($# == 3)) || { sed -n 4,20p "$0" >&2; exit 2; }

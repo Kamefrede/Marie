@@ -1,15 +1,13 @@
 #!/usr/bin/env bash
-# Builds the converter's own `ffmpeg` and `ffprobe` from pinned sources: static, with only what `crates/install`'s command
-# lines use, for 64-bit Linux and Windows.
+# Builds the converter's own static `ffmpeg` and `ffprobe` from pinned sources, with only what `crates/install` uses.
 #
 #   tools/build-encoder.sh [linux] [windows]     (both when none is named)
 #
-# out/encoder/<rust target>/    ffmpeg.gz and ffprobe.gz: what `MARIE_ENCODER=out/encoder` makes the converter's build embed
-# out/encoder/source/           FFmpeg's and x264's exact source archives, this script, the configure lines and the
-#                               compilers' versions: the GPL's "complete corresponding source". Attach it to a release.
+# out/encoder/<rust target>/    ffmpeg.gz and ffprobe.gz, which `MARIE_ENCODER=out/encoder` embeds in the converter
+# out/encoder/source/           the GPL's "complete corresponding source". Attach it to a release.
 #
-# Needs gcc, nasm, make, pkg-config, curl and, for Windows, MinGW-w64 13 or later. MARIE_DOWNLOADS names a folder that may
-# hold the archives already. A target already built by this same script is left as it is.
+# Needs gcc, nasm, make, pkg-config, curl and, for Windows, MinGW-w64 13 or later.
+# MARIE_DOWNLOADS: a folder that may hold the source archives already.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root="$PWD"
@@ -49,7 +47,6 @@ fetch() {
     echo "$sha256  $file" | sha256sum -c --quiet
 }
 
-# Runs a configure line and keeps it for the source folder.
 configure() {
     echo "(cd $(basename "$PWD") && $(printf '%q ' "$@"))" >>"$out/source/configure-$name.txt"
     "$@" >configure.log 2>&1 || { tail -20 configure.log >&2; exit 1; }

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The Vita build plays the whole game by itself in Vita3K; tools/soak.py says how.
+# Plays the whole game by itself in Vita3K.
 #
 #   soak.sh [--jobs N] [--seconds S] [--labels FILE] | soak.sh again NAME | soak.sh status
 set -euo pipefail

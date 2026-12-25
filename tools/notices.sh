@@ -1,12 +1,9 @@
 #!/usr/bin/env bash
-# Writes the licences of every piece of code linked into one of our programs.
+# Writes the licences of every piece of code linked into a program. Fails when a linked crate ships no licence file.
 #
-#   tools/notices.sh vita OUT                 vita-app's eboot.bin: the NOTICES file a release VPK carries
-#   tools/notices.sh converter TARGET OUT     the converter for the Rust target TARGET, with the FFmpeg and x264 inside it
+#   tools/notices.sh vita OUT                 vita-app's eboot.bin
+#   tools/notices.sh converter TARGET OUT     the converter for the Rust target TARGET and its encoder
 #                                             (after tools/build-encoder.sh)
-#
-# Ours (GPL-3.0, with where its source is), each crates.io package `cargo tree` links with its own licence files, Rust's
-# standard library, and the C libraries whose texts sit in tools/notices/. Fails when a linked crate ships no licence file.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 case "$#:${1:-}" in

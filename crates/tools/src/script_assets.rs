@@ -1,7 +1,5 @@
-//! The files the script's commands name, resolved as marie's desktop loader resolves them, for `tools script-sweep`.
-//! A name marie finds no file for is drawn or played as nothing, with only a log line. Each such name is split by
-//! whether a file of that stem sits elsewhere in the archives (another folder, extension or dress: a candidate for a PC
-//! lookup rule marie lacks) or nowhere (missing on the PC too). Names leave the report only as hashes.
+//! Resolves the files the script's commands name as the desktop loader does, for `tools script-sweep`. Reports carry
+//! names only as hashes.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -10,7 +8,6 @@ use format::tf::Transform;
 use natives::{Command, LayerSource};
 use res::picture::{self, Kind};
 
-/// What a command asks for: `(kind, name)`. Characters are `name/dress/expression`.
 pub fn requests(command: &Command) -> Vec<(&'static str, String)> {
     match command {
         Command::Cg { src, mask, .. } => {
@@ -59,21 +56,15 @@ pub fn requests(command: &Command) -> Vec<(&'static str, String)> {
     }
 }
 
-/// Why marie shows or plays nothing for a name.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Gap {
-    /// No file at the path marie builds.
     NoFile,
-    /// The file is there but marie's reader takes another (an SVG shape it does not read, an image href absent).
     Unread(&'static str),
-    /// Marie has nothing for it (a `<char>` with no dress, an `<ef>` with no builder).
     Unbuilt,
 }
 
-/// The archive's paths as the merged index folds them, for lookups by path and by file stem.
 pub struct Files<'a> {
     paths: HashSet<&'a str>,
-    /// Lowercased stem -> lowercased paths.
     stems: BTreeMap<String, Vec<String>>,
 }
 
@@ -91,13 +82,11 @@ impl<'a> Files<'a> {
         Self { paths, stems }
     }
 
-    /// The archive index's own match: ASCII case and `\\` against `/` folded (`format::libp`).
     fn exists(&self, path: &str) -> bool {
         self.paths
             .contains(path.to_ascii_lowercase().replace('\\', "/").as_str())
     }
 
-    /// Whether a file named like `name`'s last part sits anywhere (for a character: in its own folder, any dress).
     pub fn elsewhere(&self, kind: &str, name: &str) -> bool {
         let lower = name.to_lowercase();
         let (file, _) = format::screen::split_query(&lower);
@@ -116,7 +105,6 @@ impl<'a> Files<'a> {
         }
     }
 
-    /// Whether marie resolves `(kind, name)` to something it shows or plays; `read` gives a file's bytes.
     pub fn resolve(
         &self,
         kind: &str,
@@ -144,7 +132,6 @@ impl<'a> Files<'a> {
         self.exists(path).then_some(()).ok_or(Gap::NoFile)
     }
 
-    /// `Pictures::picture`: the PC's search order on the name as given, query and all.
     fn flat(&self, name: &str, read: &mut impl FnMut(&str) -> Option<Vec<u8>>) -> Result<(), Gap> {
         match picture::find(name, |path| self.exists(path)) {
             None => Err(Gap::NoFile),
@@ -153,7 +140,6 @@ impl<'a> Files<'a> {
         }
     }
 
-    /// `story_source`, for `<cg>` and `<layer>`: a story SVG by the name without its query, else the flat picture.
     fn layer(&self, src: &str, read: &mut impl FnMut(&str) -> Option<Vec<u8>>) -> Result<(), Gap> {
         if self.story_svg(src, read).is_some() {
             return Ok(());
@@ -161,7 +147,6 @@ impl<'a> Files<'a> {
         self.flat(src, read)
     }
 
-    /// The text of the story SVG a `<cg>` or `<layer>` of `src` shows, by the name without its query.
     pub fn story_svg(
         &self,
         src: &str,
@@ -175,7 +160,6 @@ impl<'a> Files<'a> {
         svg::story(&text).then_some(text)
     }
 
-    /// `decode_svg`: a picture SVG's one image, which must sit at its href.
     fn svg(&self, path: &str, read: &mut impl FnMut(&str) -> Option<Vec<u8>>) -> Result<(), Gap> {
         if !self.exists(path) {
             return Err(Gap::NoFile);
@@ -200,7 +184,7 @@ fn stem(path: &str) -> &str {
     file.rsplit_once('.').map_or(file, |(stem, _)| stem)
 }
 
-/// A stable short id for a name, so reports carry no game names (FNV-1a, 32 bits).
+/// FNV-1a, 32 bits, so reports carry no game names.
 pub fn id(name: &str) -> String {
     let hash = name.bytes().fold(0x811c_9dc5_u32, |hash, byte| {
         (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
@@ -208,10 +192,8 @@ pub fn id(name: &str) -> String {
     format!("{hash:08x}")
 }
 
-/// `(kind, name)` -> label -> calls.
 pub type Asked = BTreeMap<(&'static str, String), BTreeMap<String, u64>>;
 
-/// The report's lines: per kind and gap, how many names, calls and labels (in play), then one line per name by id.
 pub fn render(
     files: &Files<'_>,
     all: &Asked,

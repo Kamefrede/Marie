@@ -1,6 +1,6 @@
-# Sourced by the scripts that build a release's converter. `converter_parts linux|windows` builds the FFmpeg it carries and
-# its licences, and names them and the release VPK to `crates/converter/build.rs`. Without out/MARIE0001.vpk
-# (tools/vita-package.sh --release) the converter is built without one, and says so when it runs.
+# Sourced by the scripts that build a release's converter. `converter_parts linux|windows` builds the FFmpeg and
+# licences it carries and names them to `crates/converter/build.rs`. Without out/MARIE0001.vpk the converter carries no
+# VPK.
 converter_parts() {
     local target=x86_64-unknown-linux-gnu vpk="$PWD/out/MARIE0001.vpk"
     [[ "$1" == windows ]] && target=x86_64-pc-windows-gnu

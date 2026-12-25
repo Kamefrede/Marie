@@ -1,5 +1,3 @@
-//! Splits a tag string such as `<cg src='a' time='500'>` into its name and attributes, quotes removed.
-
 pub fn parse(text: &str) -> (&str, Vec<(&str, &str)>) {
     let inner = text.trim().trim_start_matches('<').trim_end_matches('>');
     let (name, mut rest) = inner.split_once(char::is_whitespace).unwrap_or((inner, ""));

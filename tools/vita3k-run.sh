@@ -1,23 +1,22 @@
 #!/usr/bin/env bash
-# Runs a Vita bench app once in a fresh, headless Vita3K and copies its results out. It is muted unless asked to record.
+# Runs a Vita bench app once in a fresh, headless Vita3K and copies its results out.
 #
 #   tools/vita3k-run.sh ROOT VPK TITLE_ID DATA_DIR [TIMEOUT_S]
 #
-# ROOT is created fresh: the firmware (os0, vs0, sa0) comes from the seed, the settings file is written here.
-# DATA_DIR's files are copied into ux0:data/marie-bench/, with the file `bench` that makes vita-app a benchmark run; links
-# are copied as links, and a DATA_DIR whose game.dat or packs.dat is not a link is refused: every run shares the converter's
-# folder, 4.7 GB (`tools vita-install` writes it). The run
-# ends when the app writes out/done.txt there or after TIMEOUT_S seconds (default 120); the app's outputs,
-# ux0:data/marie-bench/out/, are then copied to ROOT/out/.
-# MARIE_VITA3K_PLAYER=1: a player's run instead: DATA_DIR's files go into ux0:data/marie/dies-irae/, there is no `bench`
-# file, and the run is meant to last until TIMEOUT_S, which then counts as its end.
-# MARIE_VITA3K_SEED: a folder holding pref/{os0,vs0,sa0} (default ~/.cache/marie/vita3k-seed).
-# VITA3K_APPRUN: the Vita3K binary (default the shared build).
-# MARIE_VITA3K_GALLIUM: Mesa's OpenGL driver, d3d12 (default: the host GPU through D3D12, needs Mesa 26.2.6 or newer) or llvmpipe
-# (Mesa's CPU rasteriser). The run fails when Vita3K's logged GPU is not the chosen driver, as Mesa falls back to llvmpipe silently.
-# MARIE_VITA3K_SAVES: a folder copied into ux0:data/marie/dies-irae/saves/ before the run, as a system file `marie` wrote.
-# MARIE_VITA3K_AUDIO=1: record the emulator's mixed output, at full volume, to ROOT/audio.wav through SDL's disk driver. The
-# driver paces itself by the clock, not by a sound card, so the file is the samples in order, not a wall-clock record.
+# ROOT is created fresh. DATA_DIR's files are copied into ux0:data/marie-bench/.
+# Its game.dat and packs.dat must be links.
+# The run ends when the app writes out/done.txt or after TIMEOUT_S seconds (default 120).
+# ux0:data/marie-bench/out/ is then copied to ROOT/out/.
+# MARIE_VITA3K_PLAYER=1: a player's run until TIMEOUT_S.
+# DATA_DIR then goes into ux0:data/marie/dies-irae/.
+# MARIE_VITA3K_SEED: a folder holding pref/{os0,vs0,sa0}.
+# VITA3K_APPRUN: the Vita3K binary.
+# MARIE_VITA3K_GALLIUM: Mesa's OpenGL driver, d3d12 (default, needs Mesa 26.2.6 or newer) or llvmpipe.
+# Mesa falls back to llvmpipe silently, so the run fails when Vita3K logs another GPU.
+# MARIE_VITA3K_SAVES: a folder copied into ux0:data/marie/dies-irae/saves/ before the run.
+# MARIE_VITA3K_AUDIO=1: record the emulator's output to ROOT/audio.wav through SDL's disk driver.
+# The file holds the samples in order. The driver keeps no wall-clock time.
+#
 set -euo pipefail
 (($# >= 4)) || { sed -n 4,18p "$0" >&2; exit 2; }
 root="$(realpath -m "$1")" vpk="$(realpath "$2")" title_id="$3" data="$(realpath "$4")" timeout_s="${5:-120}"
@@ -56,10 +55,8 @@ if [[ -n "${MARIE_VITA3K_SAVES:-}" ]]; then
     cp -a "$MARIE_VITA3K_SAVES/." "$pref/ux0/data/marie/dies-irae/saves/"
 fi
 
-# Keys from Vita3K's config.h; the rest keep their defaults. Asynchronous compilation is off because Vita3K drops
-# every draw whose shader is still compiling (renderer/src/gl/draw.cpp), which blanks a bench's first frames.
-# Surface sync is on because without it Vita3K never copies a drawn scene back to the app's memory
-# (renderer/src/scene.cpp), so every frame read-back reads the buffer's zeroed start.
+# Vita3K drops every draw whose shader is still compiling, so asynchronous compilation is off. Without surface sync it
+# never copies a drawn scene back to the app's memory, and frame read-backs come out zeroed.
 cat >"$root/config/Vita3K/config.yml" <<EOF
 pref-path: $pref/
 backend-renderer: OpenGL

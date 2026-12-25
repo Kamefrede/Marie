@@ -1,6 +1,5 @@
-//! `tools sound-rates <game-dir>`: counts the sample rates and channel counts of every Ogg Vorbis file under
-//! `data/bgm`, `data/se` and `data/voice`, read from each file's Vorbis identification header, and lists the files
-//! not at 44.1 kHz. With names after the folder, prints instead each named file's length, from its last page's granule.
+//! `tools sound-rates <game-dir> [<name>...]`: counts the sample rates and channels of every Ogg Vorbis file and lists
+//! those not at 44.1 kHz. With names, prints each named file's length instead.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -51,7 +50,6 @@ pub fn run(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// The channel count and sample rate in the Vorbis identification header that opens the first Ogg page.
 fn identification(head: &[u8]) -> Option<(u32, u8)> {
     if head.get(..4)? != b"OggS" {
         return None;
@@ -66,7 +64,6 @@ fn identification(head: &[u8]) -> Option<(u32, u8)> {
     Some((rate, channels))
 }
 
-/// Each named sound's length in ms: the last Ogg page's granule position over the sample rate.
 fn lengths(archives: &Archives, names: &[String]) -> Result<(), String> {
     for name in names {
         let wanted = format!("/{name}.ogg");

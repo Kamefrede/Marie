@@ -1,18 +1,9 @@
-//! The settled page (`page` event): at each `_ms_page` and `_ms_pause` the next presented frame, folded small enough
-//! that a whole route's 30,000 pages fit in a few MB. Each picture quad (`Sprite3D` textured draw outside the glyph
-//! path) is its file's FNV-1a hash ([`name_hash`]), its projected rect in 1280x720 px to 1/256 px, its vertex alpha, its
-//! blend and its vertex RGB; the glyphs are a count, their box (window units, as `dl_quad.dest`), a hash of every
-//! glyph's rect and a count per fill and edge ARGB pair; `clear` is the frame clear's ARGB (moving-9). From moving-10
-//! each picture adds its texture part, turn, sampling and states, the page its glyph lines and its captures
-//! (research/drawlist.md section 8).
+//! The settled page (`page` event): the next presented frame after each `_ms_page` and `_ms_pause`, folded small
+//! enough to log a whole route. Rects are in 1/256 px of 1280x720.
 //!
-//! A page is `moving` when the frame after it folds differently: a `<layer>` pan or an animated picture that skip does
-//! not end at once. A second page call before that frame leaves `moving` null; a page call followed by another before
-//! any frame was presented is a record with `frame` null: that page was never on screen.
-//!
-//! Each record carries its key, so pages pair by name across runs: `label`, the last `[MALIE_LABEL]` log line's name
-//! (null before the first); `message`, the last `FrameLayer_SendMessage` 224's message index (`_ms_message`); and
-//! `segment`, the page calls since that message, from 0.
+//! A page is `moving` when the frame after it folds differently, and null when another page call came first. `frame`
+//! is null for a page that was never on screen. Pages pair across runs by `label`, `message` and `segment`, the page
+//! calls since that message.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
@@ -24,12 +15,10 @@ const VIEWPORT: [f64; 2] = [1280.0, 720.0];
 const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME: u64 = 0x0100_0000_01b3;
 
-/// One picture quad as the page keeps it.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Picture {
-    /// The picture file's hash, a colour's for no texture; 0 for a texture no loader named (capture, blank).
+    /// The picture file's hash, a colour's for no texture, 0 for a texture no loader named.
     pub file: u64,
-    /// Left, top, right, bottom in 1/256 px.
     pub rect: [i64; 4],
     /// The first vertex's diffuse alpha, 255 without one.
     pub alpha: u8,
@@ -39,17 +28,16 @@ pub struct Picture {
     pub blend: [u32; 2],
     /// The first vertex's diffuse RGB, white without one.
     pub tint: u32,
-    /// The texture part shown, left, top, right, bottom in its level 0's texels to 1/256; `None` without a texture.
+    /// The texture part shown, left, top, right, bottom in 1/256 texel. `None` without a texture.
     pub uv: Option<[i64; 4]>,
-    /// The picture's turn and mirror ([`turn`]).
     pub turn: u8,
-    /// Stage 0's `D3DSAMP_MAGFILTER`, `MINFILTER`, `MIPFILTER`.
+    /// `D3DSAMP_MAGFILTER`, `MINFILTER`, `MIPFILTER`.
     pub sampling: [u32; 3],
     /// `D3DRS_BLENDOP`, `D3DRS_ALPHATESTENABLE`, `D3DRS_COLORWRITEENABLE`, `D3DRS_ALPHAREF`, `D3DRS_ALPHAFUNC`.
     pub states: [u32; 5],
 }
 
-/// One line of glyphs: a new line starts at a glyph wholly below or above the line so far.
+/// A new line starts at a glyph wholly below or above the line so far.
 #[derive(Clone, PartialEq)]
 pub struct GlyphLine {
     pub hash: u64,
@@ -57,9 +45,8 @@ pub struct GlyphLine {
     pub glyphs: u32,
 }
 
-/// How a picture sits on screen from its vertices' places and UVs: 4 when the texture's `u` runs up or down the
-/// screen (a quarter turn), plus 2 when the screen's `x` runs against the texture, plus 1 when its `y` does. Upright
-/// is 0, a horizontal mirror 2, a half turn 3. A quad with fewer than four distinct UV corners is 0.
+/// 4 for a quarter turn, plus 2 when the screen's `x` runs against the texture, plus 1 when its `y` does. A quad with
+/// fewer than four distinct UV corners is 0.
 #[must_use]
 pub fn turn(placed: &[([f64; 2], [f64; 2])]) -> u8 {
     let middle = [0, 1].map(|axis| {
@@ -97,15 +84,11 @@ pub fn turn(placed: &[([f64; 2], [f64; 2])]) -> u8 {
 pub struct Fold {
     pub pictures: Vec<Picture>,
     pub glyphs: u32,
-    /// Left, top, right, bottom of every glyph rect.
     pub glyph_box: Option<[f32; 4]>,
     pub glyph_hash: u64,
     pub glyph_lines: Vec<GlyphLine>,
-    /// Each glyph's fill and edge ARGB pair, with its count.
     pub glyph_colours: BTreeMap<(u32, u32), u32>,
-    /// The frame clear's (`0x517106`) ARGB.
     pub clear: Option<u32>,
-    /// Each render-target texture drawn into (a capture), in first-draw order: its draw count and their box.
     pub captures: Vec<(usize, u32, [i64; 4])>,
 }
 
@@ -128,7 +111,7 @@ impl Fold {
         ];
     }
 
-    /// A glyph quad with no width is left out: the PC draws a 0x1 px quad for each blank glyph, and nothing shows.
+    /// The PC draws a quad with no width for each blank glyph, and nothing shows.
     pub fn glyph(&mut self, dest: [f32; 4], fill: u32, edge: u32) {
         if dest[2] <= dest[0] {
             return;
@@ -233,9 +216,7 @@ impl Fold {
         )
     }
 
-    /// `moving` weighs what moved before moving-9 added the colours and the clear (and moving-10 the texture part, turn,
-    /// sampling and states), so a glyph's reveal fade under a
-    /// still page leaves it still, as the records before it.
+    /// Ignores colours and texture state, so a glyph's reveal fade under a still page leaves it still.
     fn moved(&self, after: &Self) -> bool {
         let tintless = |fold: &Self| -> Vec<Picture> {
             fold.pictures
@@ -262,8 +243,8 @@ pub fn fnv(seed: u64, bytes: &[u8]) -> u64 {
     })
 }
 
-/// A loader name's hash in the form our engine names the same file (`tools` `engine_pages::picture_hash`): lowercase,
-/// `/` separators, no leading `./`, nothing from the first `@`.
+/// Lowercase, `/` separators, no leading `./`, nothing from the first `@`. `picture_hash` in `tools` hashes names the
+/// same way.
 pub fn name_hash(name: &str) -> u64 {
     let file = name.split('@').next().unwrap_or(name);
     let file = file.replace('\\', "/").to_lowercase();
@@ -271,7 +252,7 @@ pub fn name_hash(name: &str) -> u64 {
     fnv(FNV_OFFSET, file.as_bytes())
 }
 
-/// An `XYZ` vertex through row-vector world, view and projection matrices to 1/256 px of the 1280x720 viewport.
+/// Row-vector matrices, to 1/256 px of the 1280x720 viewport.
 pub fn project(matrices: &[[f32; 16]; 3], x: f32, y: f32, z: f32) -> (i64, i64) {
     let mut v = [f64::from(x), f64::from(y), f64::from(z), 1.0];
     for m in matrices {
@@ -284,7 +265,6 @@ pub fn project(matrices: &[[f32; 16]; 3], x: f32, y: f32, z: f32) -> (i64, i64) 
     (snap(screen_x), snap(screen_y))
 }
 
-/// Where a page call stands in the script.
 #[derive(Clone, Default)]
 struct Key {
     label: Option<String>,
@@ -308,9 +288,8 @@ impl Key {
     }
 }
 
-/// The clocks a frame's moving values read: the animators' `[0x7e56fc]` (ms), the tween pass's `[0x88f384]` and the
-/// story SVGs' `[0x88f6a0]` (ms), with the trace's own `t_us`: under skip the animators' clock ran about twice as fast
-/// as `t_us` and the SVG clock stands through loads (main-32).
+/// The animators', the tweens' and the story SVGs' clocks in ms, beside the trace's own `t_us`. Under skip and through
+/// loads they run apart.
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
 pub struct Clocks {
     pub t_us: u128,
@@ -338,18 +317,15 @@ impl Clocks {
 }
 
 struct State {
-    /// D3D texture address to picture-file hash, from the loader's `dl_picture`.
+    /// D3D texture address to picture-file hash.
     names: HashMap<usize, u64>,
     frame: Fold,
-    /// The page call waiting for its frame: name, the page's ordinal, key and the clocks at the call.
     asked: Option<(&'static str, u32, Key, Clocks)>,
-    /// The page's frame, waiting for the frame after it.
     shown: Option<Shown>,
     count: u32,
     key: Key,
 }
 
-/// A page's presented frame: the call's name, ordinal, key and clocks, then the frame's number, fold and clocks.
 struct Shown {
     name: &'static str,
     page: u32,
@@ -388,8 +364,8 @@ pub fn named(texture: usize, name: &str) {
     with_state(|state| state.names.insert(texture, hash));
 }
 
-/// With `MARIE_RECORDER_PAGE_FILTERS=1` a picture's hash keeps its `@` filter, so a blurred copy hashes apart from its
-/// sharp file. Off by default: our engine's page hashes name the file only.
+/// With `MARIE_RECORDER_PAGE_FILTERS=1` a blurred copy hashes apart from its sharp file. Off by default, as our
+/// engine's page hashes name the file only.
 fn keeps_filters() -> bool {
     static KEEPS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *KEEPS.get_or_init(|| {
@@ -397,7 +373,6 @@ fn keeps_filters() -> bool {
     })
 }
 
-/// [`name_hash`] of the file, then `@` and the filter as the loader spelt it.
 pub fn filtered_name_hash(name: &str) -> u64 {
     let Some((_, filter)) = name.split_once('@') else {
         return name_hash(name);
@@ -405,10 +380,7 @@ pub fn filtered_name_hash(name: &str) -> u64 {
     fnv(name_hash(name), format!("@{filter}").as_bytes())
 }
 
-/// A picture quad: `corners` are its untransformed `XYZ` vertices, `colour` its first vertex's ARGB diffuse (white
-/// without one) and `factor` `D3DRS_TEXTUREFACTOR`'s alpha. A quad with no texture is a colour: its file is the hash of
-/// `colour:rrggbb`, as our engine names its fill quads (pages-5: every file-0 quad of the route's pages was an untextured
-/// black `Sprite3D`).
+/// A quad with no texture is a colour: its file is the hash of `colour:rrggbb`, as our engine names its fill quads.
 pub fn picture(
     texture: usize,
     corners: &[[f32; 3]],
@@ -459,13 +431,10 @@ pub fn picture(
     });
 }
 
-/// What a picture draw shows of its texture and how, beside its place.
 pub struct Look {
     /// The texture the draw renders into, 0 for the back buffer.
     pub target: usize,
-    /// Each corner's UV, in `corners`' order; empty without texture coordinates.
     pub uvs: Vec<[f32; 2]>,
-    /// Stage 0's texture level 0 width and height; `None` without a texture.
     pub size: Option<[u32; 2]>,
     pub sampling: [u32; 3],
     pub states: [u32; 5],
@@ -490,7 +459,6 @@ fn texel_box(uvs: &[[f32; 2]], size: Option<[u32; 2]>) -> Option<[i64; 4]> {
     ])
 }
 
-/// An engine log line: a label's start names the pages after it.
 pub fn log_line(text: &str) {
     let Some((_, label)) = text.split_once("[MALIE_LABEL] : ") else {
         return;
@@ -498,7 +466,6 @@ pub fn log_line(text: &str) {
     with_state(|state| state.key.label = Some(label.trim().to_owned()));
 }
 
-/// A `FrameLayer_SendMessage` 224: the script starts message `index`.
 pub fn message(index: u32) {
     with_state(|state| {
         state.key.message = Some(index);
@@ -510,12 +477,10 @@ pub fn glyph(dest: [f32; 4], fill: u32, edge: u32) {
     with_state(|state| state.frame.glyph(dest, fill, edge));
 }
 
-/// The frame clear `0x517106` cleared the back buffer to `colour`.
 pub fn clear(colour: u32) {
     with_state(|state| state.frame.clear = Some(colour));
 }
 
-/// The VM is about to call `name`: a page wait asks for the next frame.
 pub fn call(name: &'static str) {
     let now = Clocks::now();
     with_state(|state| {
@@ -532,7 +497,6 @@ pub fn call(name: &'static str) {
     });
 }
 
-/// A frame was presented: `frame` is its number.
 pub fn frame_end(frame: u32) {
     let now = Clocks::now();
     with_state(|state| {
@@ -555,7 +519,6 @@ pub fn frame_end(frame: u32) {
     });
 }
 
-/// A page call that another followed before any frame was presented.
 fn unshown(name: &str, page: u32, key: &Key, asked_at: Clocks) -> String {
     format!(
         "\"ev\":\"page\",\"call\":{},\"page\":{page},{},\"frame\":null,\"asked_at\":{}",
@@ -686,7 +649,6 @@ mod tests {
         );
     }
 
-    /// A glyph fading in and a clear's colour are recorded but leave a page still, as `moving` read before moving-9.
     #[test]
     fn colours_are_recorded_and_do_not_move_a_page() {
         let mut shown = Fold::default();

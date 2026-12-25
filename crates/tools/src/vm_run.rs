@@ -1,5 +1,5 @@
-//! `tools vm-run`: runs the 18+ script headless from the reference's start point, with stub natives that log their
-//! calls, and writes Marie's behaviour trace.
+//! `tools vm-run`: runs the script headless with stub natives that log their calls, and writes Marie's behaviour
+//! trace.
 
 use std::fs::File;
 use std::io::BufWriter;
@@ -9,24 +9,19 @@ use format::exec::{Exec, Function};
 use trace::{Arg, Event, Sink, WaitKind, Writer};
 use vm::{DATA_BASE, Natives, Outcome, Stop, Vm};
 
-/// Instructions per frame before the VM yields to the frame step.
 const STEP_BUDGET: u32 = 200_000;
-/// Message codes the script's helpers send through `FrameLayer_SendMessage` (`_ms_page`, `_ms_pause`, `MALIE_WAIT`).
 const MESSAGE_PAGE: u32 = 220;
 const MESSAGE_PAUSE: u32 = 221;
 const MESSAGE_WAIT: u32 = 106;
-/// The choice messages: open a choice, add one option, show it. An option's third argument is its index, with
-/// `OPTION_ENABLED` set when the reader may pick it (the `g_ex`/`g_ma` option locks). `System_GetResult` then returns
-/// the picked index: the script compares `result` against plain indices.
+/// Open a choice, add one option, show it. An option's third argument is its index, with `OPTION_ENABLED` set when the
+/// reader may pick it.
 const MESSAGE_CHOICE_OPEN: u32 = 115;
 const MESSAGE_CHOICE_OPTION: u32 = 116;
 const MESSAGE_CHOICE_SHOW: u32 = 117;
 const OPTION_ENABLED: u32 = 0x1_0000;
-/// `MALIE_END` sends 1000; [`engine::return_to_title`] carries it out.
 const MESSAGE_SCENARIO_END: u32 = 1000;
 
 enum Wait {
-    /// A key wait; headless runs advance it on the next frame.
     Key,
     Time(u32),
     Dialog(u32),
@@ -41,15 +36,10 @@ enum Unanswered {
 struct Stubs<'a> {
     exec: &'a Exec,
     arguments: Vec<Arg>,
-    /// The choice being built, its option words in the order the script added them.
     options: Option<Vec<u32>>,
-    /// The choice on screen, waiting for `System_GetResult`.
     shown: Option<Vec<u32>>,
-    /// The input log's picks, in order.
     picks: std::vec::IntoIter<u32>,
-    /// Set when a choice found no usable pick in the input log; the run stops there.
     unanswered: Option<Unanswered>,
-    /// What the next `System_GetResult` outside a choice returns.
     result: u32,
 }
 
@@ -178,17 +168,13 @@ fn read_picks(inputs: &Path) -> Result<Vec<u32>, String> {
         .collect()
 }
 
-/// Starts `main` with every global at 0. The recorder's save tree gives the exe's route-clear gate `g_ex = 1` in the
-/// Amantes amentes `global.dat`, but the engine loads the script's globals from the Acta est Fabula `global.dat`,
-/// which a fresh tree lacks: the reference reads `g_ex == 0` at the first story choice (research/pc-data.md).
+/// Starts with every global at 0, as the PC does without a `global.dat`.
 fn start(exec: &Exec) -> Result<Vm<'_>, String> {
     let mut vm = Vm::new(exec);
     vm.start_label("main").map_err(|error| error.to_string())?;
     Ok(vm)
 }
 
-/// Opens the title and carries out what it does. Headless, the title is pressed at once on its focused button, as
-/// the recorder's Return does. Returns why the run stops, if it does.
 fn open_title(vm: &mut Vm<'_>, exec: &Exec) -> Result<Option<String>, String> {
     let address = |name: &str| {
         exec.variable(name)

@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# Times the edit-build loop after a one-line change in the leaf crate (scene's CLEAR colour), N rounds.
-# Each round flips CLEAR's red channel between 51 and 52, then times every stage. Prints one line per stage per
-# round: "<round> <stage> <ms>", plus the linker time rustc reports for each binary (-Ztime-passes).
+# Times the edit-build loop after a one-line change in the leaf crate, N rounds. Prints "<round> <stage> <ms>" lines
+# and the linker time rustc reports for each binary.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export VITASDK="${VITASDK:-/usr/local/vitasdk}"
@@ -31,7 +30,7 @@ mkdir -p out
 exec 3>&1
 cp crates/scene/src/lib.rs out/scene-lib.rs.orig
 trap 'cp out/scene-lib.rs.orig crates/scene/src/lib.rs' EXIT
-# Warm both targets so round 1 measures an incremental build, not a cold one.
+# Warm both targets so round 1 measures an incremental build.
 cargo build -q -p desktop --profile "$profile"
 cargo build -q -p vita-app --profile "$profile" --target "$vita" -Zbuild-std=std,panic_abort
 for round in $(seq "$rounds"); do

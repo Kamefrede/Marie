@@ -1,24 +1,5 @@
-//! The animators' clock under skip, behind `MARIE_RECORDER_ANIMATORS=1` (moving-4).
-//!
-//! Static reading (`objdump` on the reference exe): `0x6568b0(animator, now, out x, out y, out z)` hands its animator's
-//! curve `[animator+0x24]` to `0x6568d0(animator, curve, now, out x, out y, out z)` (cdecl). The animator holds running
-//! `+0`, start `+4`, from `+8..+0x10`, to `+0x14..+0x1c` and duration `+0x20`. While it has no start, `0x633930`
-//! (`[0x88c294]` > 0) holds it at its from (to when its duration is 0); otherwise its start becomes the clock
-//! `0x657330()`, which is `[0x7e56fc]`. The camera's view `0x656ca0(camera, now, ...)` reads its pan, rotation and zoom
-//! animators at `camera+0x34`, `+0x5c` and `+0x84`.
-//!
-//! `anim_read` logs each animator read that is running or was before it, with its fields before the read, its curve
-//! and the point it wrote, the start after, the `now` it is handed, the clock, `[0x88c294]` and the skip check
-//! `0x5096f0`. `camera_view` logs each view.
-//!
-//! An SVG reads another clock (moving-5): `0x62f790(svg, seconds)` sets an SVG document's time, which the story
-//! layer's caller `0x62f3f0` takes from `0x6492d0()` = `[0x88f6a0]`. `0x649370` sets that from `[0x88f6b4]`, which
-//! `0x517d06` fills with `timeGetTime() - [0x88f6ac]` (the time `0x649310` paused, around loads) each frame, plus 66 ms
-//! under skip while `[0x88c01c]` or `[0x88f9a0]` is set. `svg_time` logs each set with those words.
-//!
-//! A `<shake>`'s tweens (`0x5605c0`: `time`, `delay`, `transition`) run on a third clock: the frame loop's
-//! `0x642440` -> `0x641630` sets `[0x88f384]` = `timeGetTime() - [0x88f388]` while `[0x88f380]` holds, then steps
-//! the tweens (`0x642390`). `tweener` logs each step that runs, with that time after it.
+//! The animators' clock under skip, behind `MARIE_RECORDER_ANIMATORS=1`. Animators, story SVGs and `<shake>` tweens
+//! each run on their own clock. The events log each read with the clock it used.
 #![allow(unsafe_code)]
 
 use std::sync::OnceLock;
@@ -56,7 +37,7 @@ pub fn enabled() -> bool {
     std::env::var("MARIE_RECORDER_ANIMATORS").is_ok_and(|value| value == "1")
 }
 
-/// Adds the four detours to `reference::install`'s transaction. `at` maps a VA to its address.
+/// `at` maps a VA to its address.
 ///
 /// # Safety
 /// `at` must map into the allow-listed exe, whose functions sit at these VAs with these signatures.
@@ -65,15 +46,13 @@ pub unsafe fn enable(
     transaction: &mut Transaction<'static>,
 ) -> Result<(), detour::Error> {
     AT.get_or_init(|| at);
-    // SAFETY: cdecl, six stack arguments, `ret`; `push ebp; mov ebp,esp; push esi; mov esi,[ebp+8]` relocates.
+    // SAFETY: cdecl, six stack arguments, and the prologue relocates.
     let read = unsafe { core::mem::transmute::<usize, Read>(at(READ)) };
-    // SAFETY: cdecl (its callers pop); the hook passes on the eight argument slots it reads, `0x8`-`0x24`, and the
-    // prologue `push ebp; mov ebp,esp; sub esp,0x194` relocates.
+    // SAFETY: cdecl. The hook passes on the eight argument slots it reads, and the prologue relocates.
     let view = unsafe { core::mem::transmute::<usize, View>(at(VIEW)) };
-    // SAFETY: cdecl (its callers pop eight bytes), no return value read; `push ebp; mov ebp,esp; sub esp,0xc;
-    // push esi` relocates.
+    // SAFETY: cdecl, no return value read, and the prologue relocates.
     let svg_time = unsafe { core::mem::transmute::<usize, SvgTime>(at(SVG_TIME)) };
-    // SAFETY: no arguments, no return value read; `cmp byte [0x88f380],0` relocates.
+    // SAFETY: no arguments, no return value read, and the prologue relocates.
     let tweener = unsafe { core::mem::transmute::<usize, Tweener>(at(TWEENER)) };
     // SAFETY: each target and hook share the signature.
     let read = unsafe { TypedDetour::new(read, read_hook as Read) }?;

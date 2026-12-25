@@ -1,7 +1,5 @@
-//! `tools read-marks-check [--all-ages] <data-dir> [<label>...]`: plays every label of the real script under the skip, each choice's
-//! options in turn, to the label after it, and compares the read marks, the remembered picks and the labels of slots
-//! saved on the way with the names the script itself gives its label (message 250). Labels, counts and message indices
-//! only, never game text.
+//! `tools read-marks-check [--all-ages] <data-dir> [<label>...]`: plays every label under the skip and checks that
+//! read marks, picks and slots carry the label name the script gives. It never prints game text.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -19,37 +17,30 @@ use crate::archives::Archives;
 use crate::engine_sweep::{Measure, start};
 
 pub const CAP_FRAMES: u64 = 60_000;
-/// `MALIE_MOVIE`'s message.
 const MOVIE: u32 = 240;
-/// The labels before the story's first are the system scenario's, which play nothing alone.
+/// The labels before this one belong to the system scenario and play nothing alone.
 const FIRST_STORY_LABEL: &str = "r_0_1_pro";
-/// A label read whole and one left unread, before it in the script but for the first, which opens with a film the skip ends
-/// only in read text.
+/// A label read whole and an unread one. The first opens with a film, which the skip ends only in read text.
 const SKIPS: [(&str, &str); 3] = [
     ("r_0_1_pro", "r_1_1_c"),
     ("r_4_4_a", "r_1_1_c"),
     ("ma_11_11_d", "r_2_2_e"),
 ];
-/// Frames a load gets to stand at its page.
 const LOAD_FRAMES: u64 = 600;
 const LABEL_RUNS: usize = 64;
 
-/// The script's own word on where it is: each label it enters with the messages it shows there, in order.
 #[derive(Default)]
 pub struct Told {
     pub visits: Vec<(String, Vec<u32>)>,
-    /// Each film: the visits entered before it and the last message shown before it.
     pub films: Vec<(usize, Option<u32>)>,
 }
 
 impl Told {
-    /// The messages shown so far, in order.
     pub fn shown(&self) -> Vec<u32> {
         let visits = self.visits.iter().flat_map(|(_, messages)| messages);
         visits.copied().collect()
     }
 
-    /// The messages around each film that plays between two pages of one label, with that label.
     fn films_between_pages(&self) -> Vec<(String, u32, u32)> {
         let between = |&(visits, before): &(usize, Option<u32>)| {
             let (label, messages) = self.visits.get(visits.checked_sub(1)?)?;
@@ -61,7 +52,6 @@ impl Told {
         self.films.iter().filter_map(between).collect()
     }
 
-    /// Whether the script went from `label` on to another.
     pub fn crossed(&self, label: &str) -> bool {
         let entered = self.visits.iter().position(|(name, _)| name == label);
         entered.is_some_and(|at| at + 1 < self.visits.len())
@@ -101,12 +91,9 @@ pub struct Tally {
     picks: usize,
     slots: usize,
     loads: usize,
-    /// Labels whose messages do not show in the order of their indices.
     unordered: BTreeSet<String>,
     pub faults: BTreeSet<String>,
-    /// The films between two pages of a label, by the label and those pages' messages.
     films: BTreeSet<(String, u32, u32)>,
-    /// Each choice, by its label and the message shown before it, with the places picks in it were filed at.
     places: BTreeMap<(String, Option<u32>), BTreeSet<u32>>,
 }
 
@@ -137,7 +124,6 @@ pub fn store() -> Memory {
     }
 }
 
-/// Loads the slot `walk` saved last and saves it again: both name one label.
 fn check_load(
     exec: &Exec,
     engine: &mut Engine<'_>,
@@ -170,7 +156,6 @@ fn check_load(
     Ok(())
 }
 
-/// The system file after a run of `label`: every mark on a page shown under its name, every pick under its choice's label.
 fn check_system(
     engine: &mut Engine<'_>,
     store: &mut Memory,
@@ -196,8 +181,8 @@ fn check_system(
     };
     for (name, mark) in &system.read {
         tally.marks += 1;
-        // The version played instead of a cut's own `h` label ends in the pages both ways show, at the end of a label the
-        // script did not enter that way. They count there both ways.
+        // A cut's shared pages show at the end of a label the script did not enter that way. They count as read both
+        // ways.
         if name.ends_with("#shared") && shown.values().any(|messages| messages.contains(mark)) {
             continue;
         }
@@ -240,7 +225,6 @@ fn check_system(
     Ok(())
 }
 
-/// One run of `label`: what it told, and each choice it met past `picks` with its enabled options.
 fn walk(
     exec: &Exec,
     archives: &Archives,
@@ -304,12 +288,8 @@ fn walk(
     Ok(choices)
 }
 
-/// Frames a read-only skip gets, past any label's opening transitions.
 const SKIP_FRAMES: u64 = 1_500;
 
-/// Reads `read` whole, then starts it and `unread`, a label before it in the script, each with that system file and the
-/// skip held in `SkipMode` `readonly`, at both speeds, and in `auto` with no key: the skip passes pages and `auto` asks in
-/// `read` alone.
 fn check_skip(
     exec: &Exec,
     archives: &Archives,
@@ -334,7 +314,7 @@ fn check_skip(
     let Found::Read(mut system) = saves::system::load(&mut store)? else {
         return Err("no system file".into());
     };
-    // The run's globals would open the title; the marks alone are asked of here.
+    // The run's globals would open the title.
     system.globals.clear();
     saves::system::store(&mut store, &system)?;
     for (label, passes) in [(read, true), (unread, false)] {
@@ -356,7 +336,7 @@ fn check_skip(
             {
                 engine.skip.held = mode == "readonly" && told.entered(label);
                 engine.step(&mut told, &mut pictures)?;
-                // `auto` asks only once the prologue has set `g_pro`, which at the boot would open the title.
+                // `auto` asks only once the prologue has set `g_pro`, which would open the title at boot.
                 if !past_prologue && told.entered("main@title") {
                     engine.load_global(&crate::global_save::bytes(true))?;
                     past_prologue = true;
@@ -416,8 +396,6 @@ fn check(exec: &Exec, archives: &Archives, label: &str) -> Tally {
     tally
 }
 
-/// # Errors
-/// When the data cannot be read or a mark, a pick or a slot goes under another name than the script's label.
 pub fn run(data_dir: &Path, only: &[String], all_ages: bool) -> Result<(), String> {
     let archives = Archives::open(data_dir)?;
     let mut exec = archives.script()?;

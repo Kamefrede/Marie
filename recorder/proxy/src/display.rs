@@ -1,11 +1,5 @@
-//! The reference exe's windows and display mode. These events show which step of the display setup fails before the
-//! Direct3D init (`direct3d.rs`):
-//!
-//! - `desktop`: on the first `CreateWindowExW`, the process's session, the active console session, and the names of
-//!   its window station and desktop. Only `WinSta0` in the console session can show a window or drive the GPU.
-//! - `window`: each `CreateWindowExW` class (name or atom), style, size, parent, result and last error.
-//! - `display_settings`: each `ChangeDisplaySettingsW` / `ChangeDisplaySettingsExW` call (static callers `0x50685a`,
-//!   `0x5071fe`, `0x507239`) with the requested mode and the result.
+//! Logs the reference exe's windows and display mode. Only `WinSta0` in the console session can show a window or drive
+//! the GPU.
 #![allow(unsafe_code)]
 
 use core::ffi::c_void;
@@ -55,30 +49,27 @@ static CHANGE_SETTINGS: OnceLock<ChangeDisplaySettingsW> = OnceLock::new();
 static CHANGE_SETTINGS_EX: OnceLock<ChangeDisplaySettingsExW> = OnceLock::new();
 static DESKTOP_LOGGED: AtomicBool = AtomicBool::new(false);
 
-/// Runs in `DllMain`. Each transmute turns the slot's old value, the loader-bound address of that import, back into
-/// the import's own signature.
 pub fn attach() {
     let window = create_window_hook as CreateWindowExW as usize;
     if let Some(previous) = lookups::patch(c"USER32.dll", c"CreateWindowExW", window) {
-        // SAFETY: see above.
+        // SAFETY: the slot's old value is the loader-bound address of `CreateWindowExW`.
         let original = unsafe { core::mem::transmute::<usize, CreateWindowExW>(previous) };
         CREATE_WINDOW.get_or_init(|| original);
     }
     let change = change_settings_hook as ChangeDisplaySettingsW as usize;
     if let Some(previous) = lookups::patch(c"USER32.dll", c"ChangeDisplaySettingsW", change) {
-        // SAFETY: see above.
+        // SAFETY: the slot's old value is the loader-bound address of `ChangeDisplaySettingsW`.
         let original = unsafe { core::mem::transmute::<usize, ChangeDisplaySettingsW>(previous) };
         CHANGE_SETTINGS.get_or_init(|| original);
     }
     let change_ex = change_settings_ex_hook as ChangeDisplaySettingsExW as usize;
     if let Some(previous) = lookups::patch(c"USER32.dll", c"ChangeDisplaySettingsExW", change_ex) {
-        // SAFETY: see above.
+        // SAFETY: the slot's old value is the loader-bound address of `ChangeDisplaySettingsExW`.
         let original = unsafe { core::mem::transmute::<usize, ChangeDisplaySettingsExW>(previous) };
         CHANGE_SETTINGS_EX.get_or_init(|| original);
     }
 }
 
-/// The name of a window station or desktop handle.
 fn object_name(handle: *mut c_void) -> String {
     if handle.is_null() {
         return "null".to_owned();
@@ -105,7 +96,7 @@ fn object_name(handle: *mut c_void) -> String {
     trace::string(&String::from_utf16_lossy(&name[..length]))
 }
 
-/// Runs on the host's first window: by then the process is fully started and out of the loader lock.
+/// Runs on the host's first window, when the process is out of the loader lock.
 fn log_desktop() {
     if DESKTOP_LOGGED.swap(true, Ordering::Relaxed) {
         return;
@@ -171,7 +162,6 @@ extern "system" fn create_window_hook(
     window
 }
 
-/// The requested mode from a `DEVMODEW`: fields mask, bits per pixel, size and frequency.
 fn mode_fields(mode: *const u8) -> String {
     if mode.is_null() {
         return "null".to_owned();

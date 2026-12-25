@@ -1,15 +1,12 @@
 #!/usr/bin/env bash
-# Rebuilds the shipped GXP files from their Cg sources with open-shacccg (MIT), built here from pinned sources.
-# No Sony code takes part. The first run clones and builds the compiler into build/open-shacccg (a few minutes);
-# later runs reuse it.
+# Rebuilds the shipped GXP files from their Cg sources with open-shacccg, built here from pinned sources.
 #
-#   tools/build-shaders.sh            recompile every shaders/open-shacccg/NAME.gxp from crates/vita-app/shaders/NAME.cg
-#   tools/build-shaders.sh --check    compile into build/shaders and compare with the committed GXP; exit 1 on a difference
+#   tools/build-shaders.sh            recompile every shaders/open-shacccg/NAME.gxp
+#   tools/build-shaders.sh --check    compile into build/shaders and compare with the committed GXP
 #
-# Only the shaders open-shacccg ships, the ones with a GXP in shaders/open-shacccg/. The draw-list shaders beside them
-# use what open-shacccg 26da8eb refuses (several varyings, arithmetic on a sampled texel); tools/build-shaders-vita3k.sh
-# compiles those into shaders/shacccg/.
-# A shader's stage comes from its name: *_v.cg is a vertex shader, *_f.cg a fragment shader.
+# open-shacccg refuses several varyings and arithmetic on a sampled texel. tools/build-shaders-vita3k.sh compiles the
+# shaders that need them.
+# NAME ends in _v for a vertex shader, _f for a fragment shader.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

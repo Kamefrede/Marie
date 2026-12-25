@@ -1,8 +1,6 @@
-//! `tools engine-sweep --presses <data-dir> <seed> <runs> <out.txt>`: runs marie's engine headless from random labels
-//! and from the title under a seeded stream of the Vita's inputs, and counts what goes wrong: panics (debug assertions
-//! among them, the step's check of a drawn texture [`Engine::textures`] does not hold too), `Err`s, and a stall that
-//! Cancel, Forward and Confirm presses do not end. Each find is cut down to its shortest input list. Labels, kinds, counts and
-//! frame numbers only, never game text.
+//! `tools engine-sweep --presses <data-dir> <seed> <runs> <out.txt>`: runs the engine headless under a seeded stream
+//! of inputs, counts panics, errors and stalls, and cuts each down to its shortest input list. It never prints game
+//! text.
 
 use std::fmt::Write as _;
 use std::panic::{self, AssertUnwindSafe};
@@ -19,46 +17,30 @@ use scene::text::BacklogItem;
 use crate::archives::Archives;
 use crate::engine_sweep::{Log, Measure, start};
 
-/// Frames of presses a run takes.
 const FRAMES: u64 = 3_000;
-/// The most frames between two presses.
 const GAP: u64 = 8;
-/// Frames of Cancel, Forward and Confirm after the presses in which a script event must come, or the run stalled.
+/// A script event must come within this many frames after the presses, or the run stalled.
 const RECOVER: u64 = 1_800;
-/// Runs of the engine one find's cutting down may take.
 const SHRINK_TRIES: usize = 2_000;
-/// Replays of a cut-down list, to tell a find that always comes back from one that does not.
 const REPLAYS: usize = 4;
-/// The height in SVG px each backlog line is laid out at.
 const ENTRY_HEIGHT: f32 = 40.0;
-/// The Vita's display, the space of a tap.
 const DISPLAY: [f32; 2] = [960.0, 544.0];
 
-/// One press of the stream, at its frame.
 #[derive(Clone, Copy, Debug)]
 enum Act {
     Input(Input),
-    /// A touch down, a drag and a lift: a flick.
     Flick([f32; 2], [f32; 2]),
     Hold(bool),
-    /// A save read back at once into the same engine, as a save and a load from the file screen.
     SaveLoad,
-    /// A tap at the centre of one of the open screen's places ([`Engine::tap_targets`]), picked by this number.
     Aim(u32),
-    /// The presses after this one wait, at most [`AWAIT`] frames, until the story reaches the moment, Confirm and
-    /// Forward driving it there, so they land on a choice's fade in, its pick and the auto save the pick leaves.
+    /// Holds the presses after it back, at most [`AWAIT`] frames, until the story reaches the moment.
     Await(Moment),
-    /// A press and its tap at the centre of the open screen's place of this id, the presses after it held back until the
-    /// place shows, at most [`AWAIT`] frames: nothing when it never does.
     AimAt(&'static str),
-    /// Only the press at the centre of the place of this id, its lift left to a later tap: a held slider.
     PressAt(&'static str),
 }
 
-/// A route's step: an act, after at most this many frames' wait.
 type Step = (Act, u64);
 
-/// Routes a run may open with, each to a place no random stream reaches often, a hide put among its steps.
 const ROUTES: [(&str, &[Step]); 6] = [
     (
         "config closed under the preview's sound, reopened",
@@ -130,25 +112,18 @@ const ROUTES: [(&str, &[Step]); 6] = [
     ),
 ];
 
-/// Whether a route starts where a choice comes, else at the title.
 const fn route_at_choice(steps: &[Step]) -> bool {
     matches!(steps.first(), Some((Act::Await(Moment::Picked), _)))
 }
 
-/// A moment of the story the presses aim at.
 #[derive(Clone, Copy, Debug)]
 enum Moment {
-    /// A choice is shown: its options load and fade in.
     Choice,
-    /// A choice was shown and is gone: its pick was taken and its auto save may still be pending.
     Picked,
-    /// The title takes input: its fade in has ended.
     TitleReady,
-    /// The menu is open, Menu pressed to open it.
     Menu,
 }
 
-/// Frames an [`Act::Await`] holds the presses after it back at most.
 const AWAIT: u64 = 1_500;
 
 struct Rng(u64);
@@ -168,7 +143,6 @@ impl Rng {
     #[allow(clippy::cast_precision_loss, reason = "a coordinate below 2^24")]
     fn point(&mut self) -> [f32; 2] {
         if self.below(2) == 0 {
-            // A coarse grid, so the buttons' places are hit again and again.
             let x = self.below(16) as f32 * DISPLAY[0] / 16.0 + 30.0;
             let y = self.below(16) as f32 * DISPLAY[1] / 16.0 + 17.0;
             return [x, y];
@@ -211,13 +185,10 @@ impl Rng {
     }
 }
 
-/// Per screen and place, how often an aimed tap hit it: every place an aim saw, so a place never hit counts 0.
 type Pressed = std::collections::BTreeMap<(&'static str, String), u64>;
 
-/// The text the Vita's keyboard gives back when a screen asks for it: none, or a short name.
 const KEYBOARD: [Option<&str>; 2] = [None, Some("ab")];
 
-/// What a run found.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Find {
     Panic(String),
@@ -252,7 +223,6 @@ impl std::fmt::Display for Find {
     }
 }
 
-/// Where a run starts: a label, or the boot to the title.
 fn start_at<'a>(
     exec: &'a Exec,
     archives: &Archives,
@@ -271,7 +241,7 @@ fn start_at<'a>(
     if label.is_some() {
         return Ok(engine);
     }
-    // The title's runs open on a system file with everything seen, so Extra's every tab, tile and viewer is there.
+    // A system file with everything seen opens every tab, tile and viewer of Extra.
     engine.run.jump = None;
     engine.load_global(&crate::global_save::bytes(true))?;
     let names: Vec<String> = engine
@@ -289,7 +259,6 @@ fn start_at<'a>(
     Ok(engine)
 }
 
-/// Taps the centre of the open screen's place `pick` picks, counting the screen's places in `pressed`.
 fn aim(
     engine: &mut Engine,
     pick: u32,
@@ -314,7 +283,6 @@ fn aim(
     engine.input(Input::Tap { x, y }, log)
 }
 
-/// Presses, and with `tap` taps, the centre of the open screen's place `id`, counting whether it was there.
 fn aim_at(
     engine: &mut Engine,
     id: &'static str,
@@ -344,7 +312,6 @@ fn aim_at(
     Ok(())
 }
 
-/// Plays one act of the stream into `engine`.
 fn do_act(
     engine: &mut Engine,
     act: Act,
@@ -381,7 +348,6 @@ fn do_act(
     Ok(())
 }
 
-/// What `acts` find, and the frame the run ended at.
 fn play(
     exec: &Exec,
     archives: &Archives,
@@ -431,7 +397,6 @@ fn play_acts(
     let mut last_state = String::new();
     let end = FRAMES + RECOVER;
     let mut events_at_end = None;
-    // Frames the acts' own frames lag the engine's by, as awaits held them back.
     let mut held_back = 0;
     let mut awaiting = Awaiting::default();
     while engine.frame < end && engine.end.is_none() {
@@ -476,7 +441,7 @@ fn play_acts(
                 return Ok(None);
             }
             engine.skip.held = false;
-            // A shown choice with no focus takes no Confirm: Forward focuses its first option, as a player's Down.
+            // A choice with no focus takes no Confirm. Forward focuses its first option.
             let input = if engine.frame - FRAMES < 300 {
                 Input::Cancel
             } else if engine.frame % 20 == 0 {
@@ -524,7 +489,6 @@ fn play_acts(
     })
 }
 
-/// One [`Act::Await`]'s wait: its frames so far, and whether a choice showed during it.
 #[derive(Default)]
 struct Awaiting {
     frames: u64,
@@ -532,8 +496,6 @@ struct Awaiting {
 }
 
 impl Awaiting {
-    /// Whether the wait ended, as `moment` holds or the wait ran out, counting which in `pressed`: then the next await
-    /// starts afresh. Otherwise this frame's drive toward it: Confirm through pages, Forward and Confirm on a choice.
     fn ended(
         &mut self,
         engine: &mut Engine,
@@ -585,8 +547,7 @@ impl Awaiting {
     }
 }
 
-/// The platform's part, as vita-app plays it without a font: a line a voice in each entry (one with none), so a tap
-/// replays each voice.
+/// Lays out one line per voice, as vita-app does, so a tap can replay each voice.
 fn show_backlog(engine: &mut Engine) {
     let Some(voices) = engine
         .backlog_wanted()
@@ -603,7 +564,6 @@ fn show_backlog(engine: &mut Engine) {
     engine.show_backlog(&heights, &lines, &items, 0);
 }
 
-/// An entry's lines, one [`ENTRY_HEIGHT`] high for each of its `voices` (one when it has none).
 fn entry_lines(voices: usize) -> Vec<[f32; 4]> {
     let mut top = 0.0;
     (0..voices.max(1))
@@ -615,7 +575,6 @@ fn entry_lines(voices: usize) -> Vec<[f32; 4]> {
         .collect()
 }
 
-/// An entry's items: a voice on each of its lines, or one item with no voice.
 fn entry_items(voices: usize) -> Vec<BacklogItem> {
     if voices == 0 {
         return vec![BacklogItem {
@@ -631,7 +590,6 @@ fn entry_items(voices: usize) -> Vec<BacklogItem> {
         .collect()
 }
 
-/// `acts` cut down, chunk by chunk, to a shorter list that still finds the same kind.
 fn shrink(
     exec: &Exec,
     archives: &Archives,
@@ -663,20 +621,16 @@ struct Found {
     run: u64,
     label: Option<String>,
     find: Find,
-    /// The frame the cut-down list finds it at.
     at: u64,
-    /// Of [`REPLAYS`] replays of the cut-down list, how many find it again.
     replayed: usize,
     acts: Vec<(u64, Act)>,
 }
 
-/// Where runs start: every named label, and those that reach a choice ([`reaching_a_choice`]).
 struct Starts<'a> {
     labels: Vec<&'a str>,
     choice: Vec<&'a str>,
 }
 
-/// Run `run` of `seed`: its find, cut down and replayed, if any.
 fn one_run(
     exec: &Exec,
     archives: &Archives,
@@ -690,7 +644,6 @@ fn one_run(
         Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15)
             ^ (run + 1).wrapping_mul(0xff51_afd7_ed55_8ccd));
     rng.next();
-    // A third of the runs open with a route.
     let route = (rng.below(3) == 0)
         .then(|| ROUTES[usize::try_from(rng.below(ROUTES.len() as u64)).unwrap_or(0)]);
     if let Some((name, steps)) = route {
@@ -719,7 +672,6 @@ fn one_run(
         *pressed.entry(("route", name.to_owned())).or_default() += 1;
         return found_in(exec, archives, label, acts, run, debug, pressed);
     }
-    // Half the runs start where a choice comes and hold their presses at one moment of it, in their first third.
     let moment = (rng.below(2) == 0 && !starts.choice.is_empty()).then(|| {
         if rng.below(2) == 0 {
             Moment::Choice
@@ -751,7 +703,6 @@ fn one_run(
     found_in(exec, archives, label, acts, run, debug, pressed)
 }
 
-/// What `acts` find from `label`, cut down and replayed, if anything.
 fn found_in(
     exec: &Exec,
     archives: &Archives,
@@ -764,7 +715,6 @@ fn found_in(
     let (Some(find), at) = play(exec, archives, label, &acts, false, Some(pressed)) else {
         return None;
     };
-    // A find with no press at all is the label's own, which the plain sweep counts.
     if play(exec, archives, label, &[], false, None).0.is_some() {
         return None;
     }
@@ -790,7 +740,6 @@ fn found_in(
     })
 }
 
-/// The labels whose story, Confirm driving it, shows a choice within [`AWAIT`] frames.
 fn reaching_a_choice<'a>(
     exec: &Exec,
     archives: &Archives,
@@ -839,7 +788,6 @@ fn merge(all: &Mutex<Pressed>, mine: Pressed) {
     }
 }
 
-/// The aimed taps' counts, a line a place.
 fn write_pressed(report: &mut String, pressed: &Pressed) {
     let never = pressed.values().filter(|&&count| count == 0).count();
     let mut screens: Vec<_> = pressed.keys().map(|(screen, _)| *screen).collect();
@@ -874,7 +822,7 @@ pub fn run(data_dir: &Path, seed: &str, runs: &str, out: &Path) -> Result<(), St
     let next = AtomicUsize::new(0);
     let found = Mutex::new(Vec::new());
     let pressed = Mutex::new(Pressed::new());
-    // `PRESSES_DEBUG=<run>` prints that run's screens frame by frame on the first replay of its cut-down list.
+    // `PRESSES_DEBUG=<run>` prints that run's screens frame by frame.
     let debug: Option<u64> = std::env::var("PRESSES_DEBUG")
         .ok()
         .and_then(|run| run.parse().ok());

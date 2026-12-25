@@ -1,7 +1,5 @@
-//! `tools text-atlas <data-dir>`: how many glyphs the story text bakes and how big their atlas must be, counted over the
-//! script in the order the walk plays it. Counts and sizes only, never game text.
-//!
-//! Every page is placed as the game places it, a screen at a time, with its speaker's name and its backlog entry.
+//! `tools text-atlas <data-dir>`: counts the glyphs the story text bakes and how often an atlas of each size fills up.
+//! It never prints game text.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -15,12 +13,9 @@ use scene::text::{Align, items};
 
 use install::walk::Shown;
 
-/// The entries the backlog holds.
 const WINDOW: usize = 32;
-/// The atlas sides tried, in texels.
 const SIDES: [u32; 3] = [512, 1024, 2048];
 
-/// What a page bakes: its screens' and its name's glyphs, and its backlog entry's.
 struct Bakes {
     page: Vec<Key>,
     entry: Vec<Key>,
@@ -89,7 +84,6 @@ pub fn run(data_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// How often a `side` x `side` atlas fills up and is cleared as the pages and their entries go by.
 fn clears(side: u32, bakes: &[Bakes], fonts: &mut Fonts) -> Result<usize, String> {
     let mut sheet = (glyph::Shelves::new(side), HashSet::new());
     let mut clears = 0;

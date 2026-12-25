@@ -1,15 +1,5 @@
-//! Which window each draw belongs to (research/drawlist.md): the per-frame dispatcher `0x622160` calls every window's
-//! 3D draw callback through `mov eax,[eax+0x54]; call eax` at `0x6221f4`, with `eax` the class table
-//! `[window+0xc]` and the arguments `(window, draw state)` pushed. Those five bytes become a call to a naked thunk that
-//! logs the window, calls the callback and marks its end, so every draw in between belongs to that window. The `ebp`
-//! walk cannot do this: the glyph path's frames end it before it reaches the dispatcher. Callbacks may nest (a window
-//! drawing its children through the dispatcher), so the open windows form a stack.
-//!
-//! The class table is the 0x7c-byte registration `0x6216a0` copies: the UTF-16 class name at `+0`, callbacks from
-//! `+0x40`. The draw state is the dispatcher's 0x54-byte copy of the sorted-list entry: a 4x4 world matrix, then the
-//! inherited alpha (float, `+0x40`). `[window+0x2c]` is the value the dispatcher switches state on (`0x6228e0`).
-//! For `Sprite3D` (draw `0x62c9c0`), the node `[window+0x1c]` holds the picture at `+0`, the colour bytes B, G, R, A at
-//! `+4..+8`, a rect at `+8..+0x18` and the mask at `+0x84`; other classes' window layouts are not read.
+//! Which window each draw belongs to. The call of each window's draw callback in the engine's dispatcher becomes a
+//! call to a thunk that marks the callback's start and end. Callbacks may nest, so the open windows form a stack.
 #![allow(unsafe_code)]
 
 use std::cell::RefCell;
@@ -32,15 +22,12 @@ const SPRITE_CLASS: &str = "Sprite3D";
 
 #[derive(Default)]
 struct Windows {
-    /// Class name per class table.
     classes: HashMap<usize, String>,
-    /// The identity last logged per window.
     logged: HashMap<usize, String>,
 }
 
 thread_local! {
     static WINDOWS: RefCell<Windows> = RefCell::new(Windows::default());
-    /// The windows whose draw callbacks run now, innermost last, each with its class table.
     static OPEN: RefCell<Vec<(usize, usize)>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -85,7 +72,7 @@ pub unsafe fn hook() -> Result<(), String> {
     Ok(())
 }
 
-/// Entered by `call` from `0x6221f4` with `eax` = class table, `[esp+4]` = window, `[esp+8]` = draw state.
+/// Entered with `eax` = class table, `[esp+4]` = window, `[esp+8]` = draw state.
 #[unsafe(naked)]
 extern "C" fn thunk() {
     core::arch::naked_asm!(
@@ -111,8 +98,6 @@ extern "C" fn thunk() {
     )
 }
 
-/// Reads a value the engine owns.
-///
 /// # Safety
 /// `address` must be mapped and hold a `T`.
 const unsafe fn read<T: Copy>(address: usize) -> T {
@@ -155,7 +140,7 @@ extern "C" fn begin(table: usize, window: usize, state: usize) {
             unsafe { read::<f32>(state + 0x40) }
         );
         if class == SPRITE_CLASS {
-            // SAFETY: the Sprite3D draw `0x62c9c0` reads its node at `[window+0x1c]` and these fields of it.
+            // SAFETY: the Sprite3D draw reads its node at `[window+0x1c]` and these fields of it.
             let (node, picture, color, mask) = unsafe {
                 let node: usize = read(window + 0x1c);
                 (node, read::<usize>(node), read::<u32>(node + 4), read::<usize>(node + 0x84))
@@ -180,7 +165,6 @@ extern "C" fn end() {
     OPEN.with_borrow_mut(Vec::pop);
 }
 
-/// `dl_draw`'s window members: the innermost window whose callback is running, else null.
 pub fn owner() -> String {
     let current = OPEN.with_borrow(|open| open.last().copied());
     match current {

@@ -1,10 +1,5 @@
-//! `texture-compare`: each candidate texture format's decoded texels against the source, per picture, for the Vita's
-//! picture packs.
-//!
-//! Every non-empty tile of a picture's `codec::tiles` cut is encoded both levels in each candidate, decoded as the GPU
-//! (and, for the colour-space candidates, a small shader) would, and level 0's shown texels compared with the source.
-//! Opaque tiles compare R, G, B; translucent ones compare premultiplied R, G, B and A, which is what blending shows.
-//! Memory is both levels' bytes; LZ4 is both levels compressed in one block, block formats swizzled as packs store them.
+//! `texture-compare`: each candidate texture format's decoded texels against the source, per picture. Translucent
+//! tiles compare premultiplied, which is what blending shows.
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -64,10 +59,6 @@ impl Stats {
     }
 }
 
-/// Writes one CSV line per picture, class and candidate to `out`.
-///
-/// # Errors
-/// When the archives, a picture or `out` cannot be read or written.
 pub fn run(steam: &Path, data4: &Path, list: &Path, out: &Path) -> Result<(), String> {
     let vfs = install::mount(steam, data4)?;
     let pictures: Vec<String> = std::fs::read_to_string(list)
@@ -176,7 +167,6 @@ fn picture_lines(dzi: &str, picture: &Level) -> String {
     text
 }
 
-/// Level 0's shown texels of `decoded` against `source`.
 fn compare(source: &Level, decoded: &Level, shown: [u32; 2], premultiply: bool) -> Stats {
     let mut stats = Stats {
         tiles: 1,
@@ -208,7 +198,7 @@ fn compare(source: &Level, decoded: &Level, shown: [u32; 2], premultiply: bool) 
                 if off >= 10.0 {
                     stats.off10 += 1;
                 }
-                // off is a rounded value in 0..=255.
+                // `off` is a rounded value in 0..=255.
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                 let off = off as u32;
                 stats.max = stats.max.max(off);
@@ -218,7 +208,7 @@ fn compare(source: &Level, decoded: &Level, shown: [u32; 2], premultiply: bool) 
     stats
 }
 
-/// `(decoded level 0, memory bytes of both levels, LZ4 bytes of both levels)`; `None` for an unknown name.
+/// `(decoded level 0, memory bytes of both levels, LZ4 bytes of both levels)`. `None` for an unknown name.
 fn encode_opaque(name: &str, levels: &[Level; 2]) -> Option<(Level, u64, u64)> {
     let encoded: Vec<(Vec<u8>, Level)> = match name {
         "bc1" => levels
@@ -321,7 +311,6 @@ fn blank(level: &Level) -> Level {
     }
 }
 
-/// Swizzled blocks and their decode.
 fn bc(level: &Level, format: Format, linear: &[u8]) -> (Vec<u8>, Level) {
     let (w, h) = (level.width as usize, level.height as usize);
     let mut decoded = blank(level);
@@ -337,10 +326,8 @@ fn compress(rgba: &[u8], w: usize, h: usize, format: Format) -> Vec<u8> {
     out
 }
 
-/// Endpoint hill climb on each BC1 colour block (at `colour` within blocks of `block_bytes`): every endpoint channel
-/// one step up or down, indices re-chosen as the decoder's palette fits best, kept while the block's squared error
-/// falls. Alpha weighs nothing here: a translucent tile's colour error is compared premultiplied, so the climb may
-/// trade a little there; it is the measure of how far cluster fit sits from a local optimum.
+/// Hill climb on each BC1 colour block's endpoints, to measure how far cluster fit sits from a local optimum. It
+/// ignores alpha.
 fn refine(level: &Level, blocks: &mut [u8], format: Format) {
     let block_bytes = format.block_size();
     let colour = block_bytes - 8;
@@ -371,7 +358,7 @@ fn refine(level: &Level, blocks: &mut [u8], format: Format) {
                             continue;
                         }
                         let mut trial = ends;
-                        // value is within 0..=mask, a u16.
+                        // `value` is within 0..=mask, a u16.
                         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                         let value = value as u16;
                         trial[e] = (trial[e] & !(mask << shift)) | (value << shift);
@@ -393,7 +380,6 @@ fn refine(level: &Level, blocks: &mut [u8], format: Format) {
     }
 }
 
-/// The squared error and best indices of `ends` for `texels`, through texpresso's own palette.
 fn fit(format: Format, ends: [u16; 2], texels: &[[i32; 3]; 16]) -> (i64, u32) {
     let mut probe = [0u8; 16];
     let colour = format.block_size() - 8;
@@ -420,7 +406,7 @@ fn fit(format: Format, ends: [u16; 2], texels: &[[i32; 3]; 16]) -> (i64, u32) {
     (error, indices)
 }
 
-/// Y, Co, Cg (`YCoCg`), each in 0..=255 with chroma offset by 128.
+/// Each in 0..=255, with chroma offset by 128.
 fn to_ycocg(rgb: [u8; 3]) -> [f32; 3] {
     let [r, g, b] = rgb.map(f32::from);
     [
@@ -430,7 +416,6 @@ fn to_ycocg(rgb: [u8; 3]) -> [f32; 3] {
     ]
 }
 
-/// The shader's way back: RGB from Y, Co, Cg, rounded to 8 bits as the render target stores it.
 fn from_ycocg(y: u8, co: u8, cg: u8) -> [u8; 3] {
     let (y, co, cg) = (f32::from(y), f32::from(co) - 128.0, f32::from(cg) - 128.0);
     [y + co - cg, y + cg, y - co - cg].map(byte)
@@ -442,7 +427,6 @@ const fn byte(value: f32) -> u8 {
     value.round().clamp(0.0, 255.0) as u8
 }
 
-/// `YCoCg` in BC3: Co, Cg in the colour block, Y in the alpha block (8 bits a texel).
 fn ycocg_bc3(level: &Level) -> (Vec<u8>, Level) {
     let (w, h) = (level.width as usize, level.height as usize);
     let mut packed = vec![0; level.rgba.len()];
@@ -474,8 +458,7 @@ fn ycocg_bc3(level: &Level) -> (Vec<u8>, Level) {
     (swizzled, decoded)
 }
 
-/// Y in BC4, Co and Cg in `chroma` (BC1's red and green, or BC5), and with `alpha` A in a second BC4: two or three
-/// textures, one shader.
+/// Y in BC4, Co and Cg in `chroma`, and with `alpha` A in a second BC4.
 fn ycocg_split(level: &Level, chroma: Format, alpha: bool) -> (Vec<u8>, Level) {
     let (w, h) = (level.width as usize, level.height as usize);
     let mut luma = vec![0; level.rgba.len()];
@@ -525,8 +508,7 @@ fn ycocg_split(level: &Level, chroma: Format, alpha: bool) -> (Vec<u8>, Level) {
     (bytes, decoded)
 }
 
-/// Uncompressed texels at `bits` per channel (0 drops the channel as opaque), with an ordered 4x4 dither when
-/// `dither`; the GPU widens each channel by bit replication.
+/// `bits` per channel, where 0 drops the channel as opaque. The GPU widens each channel by bit replication.
 fn texels(level: &Level, bits: [u32; 4], dither: bool) -> (Vec<u8>, Level) {
     const BAYER: [f32; 16] = [
         0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0,
@@ -571,8 +553,8 @@ fn texels(level: &Level, bits: [u32; 4], dither: bool) -> (Vec<u8>, Level) {
     (bytes, decoded)
 }
 
-/// RGBA8 stored as each byte minus the same channel of the texel to its left (wrapping), as PNG's Sub filter: exact
-/// texels, the bytes LZ4 sees differ. Memory counts the RGBA8 texture the inflate writes, not the stored deltas.
+/// Each byte minus the same channel of the texel to its left, wrapping. Memory counts the RGBA8 texture, not the
+/// stored deltas.
 fn delta(level: &Level) -> (Vec<u8>, Level) {
     let w = level.width as usize * 4;
     let mut stored = level.rgba.clone();

@@ -1,37 +1,30 @@
 #!/usr/bin/env bash
-# Drives a hardware session on a Vita through vita-agent, from WSL.
+# Drives a hardware session on a Vita through vita-agent.
 #
-#   tools/hw-session.sh check                  serve up, server status, console snapshot, ux0 free space, existing bench
-#                                              folder and data*.dat, game.dat and packs.dat files (read-only)
-#   tools/hw-session.sh push DATA_DIR          copies DATA_DIR's files into ux0:data/marie-bench/, skipping files the
-#                                              Vita already holds with the same size and SHA-256, and adds the empty
-#                                              file `bench` that makes vita-app a benchmark run (job)
-#   tools/hw-session.sh stage RUN_DIR          moves the previous run's control files (inputs.txt, load.dat, ...), and the
-#                                              player folder's saves/ and log.txt, into ux0:data/marie-bench/prev/STAMP/,
-#                                              then pushes RUN_DIR's files; its saves/ goes to the player folder, where
-#                                              every run keeps its saves (job)
-#   tools/hw-session.sh install VPK            uploads VPK to ux0:data/marie-bench-pkg/ and installs it (job)
-#   tools/hw-session.sh run TITLE_ID TIMEOUT_S launches TITLE_ID (art-bench ARTB*, needing plan.txt, vita-app LCHK*,
-#                                              needing game.dat and packs.dat, or the release MARIE0001, needing bench
-#                                              too), waits for ux0:data/marie-bench/out/done.txt or TIMEOUT_S, records
-#                                              performance samples and events, then pulls the out/ folder, and
-#                                              MARIE0001's log.txt and saves/ (job)
-#   tools/hw-session.sh status [JOB_DIR]       the newest (or given) job's state and log tail
-#   tools/hw-session.sh poweroff               powers the Vita off once no app and no job runs
+#   tools/hw-session.sh check                  print the server's status, free space and files (read-only)
 #
-# A job runs detached and returns at once; `status` follows it. One job runs at a time. Nothing on the Vita is deleted:
-# a changed input is overwritten (vita-agent keeps the replaced file as a hidden .old copy), and a run first moves the
-# previous run's outputs into ux0:data/marie-bench/prev/STAMP/, and stage moves the previous run's control files there.
-# Inputs live in ux0:data/marie-bench/ (push), outputs in ux0:data/marie-bench/out/ (the app writes results.jsonl,
-# done.txt and frames there). Run touches only out/: it archives and pulls that folder and never moves an input.
-# vita-agent has no command that hashes a file already on the Vita, so the PC keeps a ledger of every file it
-# uploaded or verified (path, bytes, SHA-256, Vita modification time). A file the ledger does not know but whose size
-# matches is downloaded once and hashed.
+#   tools/hw-session.sh push DATA_DIR          copy DATA_DIR into ux0:data/marie-bench/, but for files the Vita
+#                                              already holds, and add the file `bench` that makes vita-app a
+#                                              benchmark run (job)
+#   tools/hw-session.sh stage RUN_DIR          move the previous run's control files, saves/ and log.txt into
+#                                              ux0:data/marie-bench/prev/STAMP/, then push RUN_DIR's files. Its
+#                                              saves/ goes to the player folder (job)
+#   tools/hw-session.sh install VPK            upload VPK to ux0:data/marie-bench-pkg/ and install it (job)
+#   tools/hw-session.sh run TITLE_ID TIMEOUT_S launch TITLE_ID, wait for ux0:data/marie-bench/out/done.txt or
+#                                              TIMEOUT_S, then pull the out/ folder, and MARIE0001's log.txt
+#                                              and saves/ (job)
+#   tools/hw-session.sh status [JOB_DIR]       print the newest (or given) job's state and log tail
+#   tools/hw-session.sh poweroff               power the Vita off once no app and no job runs
+#
+# A job runs detached and returns at once. One job runs at a time.
+#
+# Nothing on the Vita is deleted: an overwritten file stays as a hidden .old copy, and old outputs move to prev/STAMP/.
+# vita-agent cannot hash a file on the Vita, so the PC keeps a ledger of every file it uploaded or verified.
 #
 # VITA_AGENT_CONFIG_DIR: the vita-agent config directory (required).
-# VITA_AGENT: the launcher (default ~/tools/vita-agent-use/vita-agent).
-# MARIE_HW_EVIDENCE: where jobs and pulled results go (default ~/.cache/marie/evidence/hw1).
-# MARIE_HW_STATE: the ledger and the measured transfer rate (default ~/.cache/marie/hw-state).
+# VITA_AGENT: the launcher.
+# MARIE_HW_EVIDENCE: where jobs and pulled results go.
+# MARIE_HW_STATE: the ledger and the measured transfer rate.
 set -euo pipefail
 
 va_bin="${VITA_AGENT:-$HOME/tools/vita-agent-use/vita-agent}"
@@ -45,11 +38,10 @@ outputs=$bench/out
 player=ux0:data/marie/dies-irae
 release_title=MARIE0001
 pkg_dir=ux0:data/marie-bench-pkg
-# Files the apps read from $bench to pick a run's mode; a file left over from an earlier run changes the next one.
+# A file left over from an earlier run changes the next one's mode.
 control_files=(inputs.txt play.txt save.txt load.dat shots.txt compare.txt plan.txt frames.txt global.dat
     label.txt exact.txt budget.txt grains.txt skips.txt stop.txt dump-copies.txt vita-films.txt)
 protected_title=P3VB00001
-# No transfer rate has been measured yet; the first upload over 8 MiB replaces this guess in $state/rate.
 assumed_rate=1500000
 call_limit_s="${MARIE_HW_CALL_LIMIT_S:-250}"
 
@@ -57,8 +49,8 @@ die() { echo "hw-session: $*" >&2; exit 1; }
 usage() { sed -n 4,19p "$0" >&2; exit 2; }
 note() { echo "[$(date +%H:%M:%S)] $*"; }
 
-# Runs vita-agent and prints only its final JSON line; fails when that line is missing or its status is not ok.
-# `fs upload` ends with the native reply itself, which has no status field; vita-agent's exit code already covers it.
+# Prints only vita-agent's final JSON line. `fs upload` ends with a reply that has no status field, so there the exit
+# code decides.
 va() {
     local out last
     out="$(timeout "$call_limit_s" "$va_bin" "$@")" || {
@@ -117,7 +109,6 @@ ux0_free_bytes() {
     va system snapshot | jq -r '[.. | objects | .ux0? | objects | .free_bytes? | select(. != null)] | first // empty'
 }
 
-# Entries of one Vita directory as "kind<TAB>name<TAB>bytes<TAB>modified" lines; nothing when it does not exist.
 vita_entries() {
     local listing
     listing="$(va fs list "$1" 2>/dev/null)" || return 0
@@ -143,7 +134,6 @@ ledger_has() {
         "$ledger" >/dev/null
 }
 
-# Records PATH with SHA256, taking its size and modification time from the parent's listing, as every comparison does.
 ledger_add() {
     local path="$1" sha="$2" kind name bytes modified
     while IFS=$'\t' read -r kind name bytes modified; do
@@ -172,7 +162,6 @@ transfer_rate() {
 
 seconds_for() { echo $(($1 / $(transfer_rate) + 1)); }
 
-# Uploads SRC to the Vita path DEST and records it in the ledger; OVERWRITE is yes or no.
 upload() {
     local src="$1" dest="$2" overwrite="$3" sha bytes started elapsed flags=()
     sha="$(local_sha256 "$src")"
@@ -189,7 +178,6 @@ upload() {
     note "uploaded $dest in $elapsed s"
 }
 
-# Hashes a Vita file the ledger does not know by downloading it; prints its SHA-256.
 vita_sha256() {
     local tmp="$state/verify.tmp" sum
     rm -f "$tmp"
@@ -353,7 +341,6 @@ cmd_stage() {
     start_job stage "$run_dir"
 }
 
-# Moves every file the previous run left in out/ into prev/STAMP/.
 archive_outputs() {
     local stamp="$1" kind name bytes modified moved=0
     vita_exists "$outputs" || return 0
@@ -365,7 +352,6 @@ archive_outputs() {
     done < <(vita_entries "$outputs")
 }
 
-# Downloads every file under DIR, mirroring the layout under OUT.
 pull() {
     local dir="$1" out="$2" kind name bytes modified
     mkdir -p "$out"

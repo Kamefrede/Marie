@@ -1,12 +1,9 @@
-//! The PC's draw list (research/drawlist.md): with `MARIE_RECORDER_DRAWLIST=1`, every `IDirect3DDevice9` draw call
-//! (`DrawPrimitive`, `DrawIndexedPrimitive`, their `UP` forms, plus `Clear` and `StretchRect`) is one `dl_draw` event,
-//! every call to the sprite draw `0x515720` one `dl_quad` event, and each `Present` one `dl_frame` event with the
-//! frame's counts. Draws and quads share one per-frame `order`, so a quad's draws follow it.
+//! The PC's draw list, with `MARIE_RECORDER_DRAWLIST=1`: every device draw is one `dl_draw` event, every sprite draw
+//! one `dl_quad`, each `Present` one `dl_frame`. Draws and quads share one `order` per frame, so a quad's draws follow
+//! it.
 //!
-//! A draw is attributed to the quad path when it runs inside `0x515720`; otherwise its call site names the path. The
-//! device methods are reached through naked entries that save the return address and the caller's `ebp` before
-//! jumping to the hook, since a Rust hook cannot read its own return address. `stack` walks the caller's `ebp` chain:
-//! every engine function seen so far starts `push ebp; mov ebp,esp`; a frame without one ends the walk early.
+//! A Rust hook cannot read its own return address, so naked entries save it and the caller's `ebp` before jumping to
+//! the hook. `stack` walks the `ebp` chain and ends early at a function without a frame pointer.
 #![allow(unsafe_code)]
 
 use core::ffi::c_void;
@@ -35,10 +32,9 @@ const CLEAR_SLOT: usize = 43;
 const STRETCH_RECT_SLOT: usize = 34;
 const GET_RENDER_TARGET_SLOT: usize = 38;
 const GET_TRANSFORM_SLOT: usize = 45;
-/// `IDirect3DSurface9` vtable slots: `GetContainer`, `GetDesc`.
 const SURFACE_GET_CONTAINER_SLOT: usize = 11;
 const SURFACE_GET_DESC_SLOT: usize = 12;
-/// `IID_IDirect3DTexture9`, {85C31227-3DE5-4f00-9B3A-F11AC38C18B5}, as its sixteen bytes.
+/// {85C31227-3DE5-4f00-9B3A-F11AC38C18B5}.
 static IID_TEXTURE: [u8; 16] = [
     0x27, 0x12, 0xc3, 0x85, 0xe5, 0x3d, 0x00, 0x4f, 0x9b, 0x3a, 0xf1, 0x1a, 0xc3, 0x8c, 0x18, 0xb5,
 ];
@@ -48,7 +44,6 @@ const GET_TEXTURE_STAGE_STATE_SLOT: usize = 66;
 const GET_SAMPLER_STATE_SLOT: usize = 68;
 const RESOURCE_GET_TYPE_SLOT: usize = 10;
 const D3DRTYPE_TEXTURE: u32 = 3;
-/// `IDirect3DTexture9::GetLevelDesc`.
 const TEXTURE_GET_LEVEL_DESC_SLOT: usize = 17;
 /// `D3DRS_ALPHATESTENABLE`, `D3DRS_COLORWRITEENABLE`, `D3DRS_ALPHAREF`, `D3DRS_ALPHAFUNC`.
 const ALPHA_TEST_ENABLE: u32 = 15;
@@ -68,11 +63,9 @@ const BLEND_STATES: [u32; 4] = [27, 19, 20, 171];
 /// `ALPHAARG0`, `RESULTARG`.
 const STAGE_STATES: [u32; 10] = [1, 2, 3, 4, 5, 6, 11, 26, 27, 28];
 const D3DTOP_DISABLE: u32 = 1;
-/// Fixed-function texture stages in D3D9.
 const MAX_STAGES: u32 = 8;
 /// `D3DSAMP_MAGFILTER`, `D3DSAMP_MINFILTER`, `D3DSAMP_MIPFILTER`.
 const SAMPLER_STATES: [u32; 3] = [5, 6, 7];
-/// The samplers a pixel-shader draw's samplers are read from.
 const PS_SAMPLERS: u32 = 3;
 const D3DRS_TEXTUREFACTOR: u32 = 60;
 /// `D3DTS_WORLD`, `D3DTS_VIEW`, `D3DTS_PROJECTION`.
@@ -87,7 +80,6 @@ const FVF_PSIZE: u32 = 0x20;
 const FVF_DIFFUSE: u32 = 0x40;
 const FVF_SPECULAR: u32 = 0x80;
 const FVF_TEXCOUNT_MASK: u32 = 0xf00;
-/// Vertices logged per `UP` draw: a quad is four (strip) or six (list).
 const MAX_VERTICES: usize = 6;
 const STACK_DEPTH: usize = 6;
 /// Texture creation sits deeper below the loaders that name it than a draw sits below its window callback.
@@ -145,11 +137,9 @@ static CREATE_TEXTURE: OnceLock<TypedDetour<CreateTexture>> = OnceLock::new();
 static CLEAR: OnceLock<TypedDetour<Clear>> = OnceLock::new();
 static STRETCH_RECT: OnceLock<TypedDetour<StretchRect>> = OnceLock::new();
 static ENABLED: OnceLock<bool> = OnceLock::new();
-/// The return address of the PC's frame clear, the back buffer's (`tools drawlist-diff`'s `FRAME_CLEAR`).
 const FRAME_CLEAR_RETURN: usize = 0x0051_7106;
 
-/// The return address and caller `ebp` the naked entry saw last. Drawing runs on one thread: a draw from a second
-/// thread between an entry and its hook would mix two calls' sites.
+/// What the naked entry saw last. Drawing runs on one thread: a second one would mix two calls' sites.
 static RETURN: AtomicUsize = AtomicUsize::new(0);
 static CALLER_EBP: AtomicUsize = AtomicUsize::new(0);
 static ENTRY_ESP: AtomicUsize = AtomicUsize::new(0);
@@ -160,17 +150,14 @@ struct Frame {
     quads: u32,
     draws: BTreeMap<&'static str, u32>,
     in_quad: u32,
-    /// Draws outside a quad, per call site.
     sites: BTreeMap<usize, u32>,
 }
 
 static FRAME: Mutex<Option<Frame>> = Mutex::new(None);
 
-/// The transforms the last `dl_transform` logged, and its id: draws carry the id, a change logs a new record.
 static TRANSFORM: Mutex<Option<(u32, [[f32; 16]; 3])>> = Mutex::new(None);
 
 thread_local! {
-    /// Inside a `0x515720` call: its order in the frame.
     static QUAD: Cell<Option<u32>> = const { Cell::new(None) };
 }
 
@@ -179,7 +166,7 @@ fn with_frame<R>(f: impl FnOnce(&mut Frame) -> R) -> R {
     f(guard.get_or_insert_with(Frame::default))
 }
 
-/// `MARIE_RECORDER_PAGES=1` with the draw list: only the `page` records, no `dl_draw`, `dl_quad` or `dl_frame`.
+/// With `MARIE_RECORDER_PAGES=1`, only the `page` records are written.
 pub fn pages_only() -> bool {
     static PAGES_ONLY: OnceLock<bool> = OnceLock::new();
     *PAGES_ONLY
@@ -191,8 +178,6 @@ pub fn enabled() -> bool {
         .get_or_init(|| std::env::var("MARIE_RECORDER_DRAWLIST").is_ok_and(|value| value == "1"))
 }
 
-/// The device's method at `slot`, typed as `F`.
-///
 /// # Safety
 /// `device` must be a live `IDirect3DDevice9` and `F` the signature of its method `slot`.
 const unsafe fn method<F: Copy>(device: *mut c_void, slot: usize) -> F {
@@ -203,8 +188,6 @@ const unsafe fn method<F: Copy>(device: *mut c_void, slot: usize) -> F {
     }
 }
 
-/// Detours d3d9.dll's code for the six draw methods of `device`, as `direct3d` does for `Present`.
-///
 /// # Safety
 /// `device` must be a live `IDirect3DDevice9`, created on this thread, that has not drawn yet.
 pub unsafe fn hook(device: *mut c_void) -> Result<(), String> {
@@ -305,7 +288,6 @@ entry!(
     (a: *mut c_void, b: *mut c_void, c: *const c_void, d: *mut c_void, e: *const c_void, f: u32)
 );
 
-/// The return addresses above the entry's caller, read along its `ebp` chain.
 fn stack(depth: usize) -> Vec<usize> {
     let esp = ENTRY_ESP.load(Ordering::Relaxed);
     let mut ebp = CALLER_EBP.load(Ordering::Relaxed);
@@ -331,7 +313,6 @@ fn in_exe(address: usize) -> bool {
     (EXE_START..EXE_END).contains(&address)
 }
 
-/// The device's render state `state`, or `u32::MAX` on failure.
 fn render_state(device: *mut c_void, state: u32) -> u32 {
     let mut value = u32::MAX;
     // SAFETY: slot 58 is `GetRenderState(this, state, DWORD*)`.
@@ -340,7 +321,7 @@ fn render_state(device: *mut c_void, state: u32) -> u32 {
     value
 }
 
-/// Calls a getter that hands back an `AddRef`ed interface and releases it at once: only its address is kept.
+/// Releases the `AddRef`ed interface at once and keeps only its address.
 fn interface_address(get: impl FnOnce(*mut *mut c_void) -> i32) -> usize {
     let mut object = core::ptr::null_mut();
     if get(&raw mut object) < 0 || object.is_null() {
@@ -352,7 +333,6 @@ fn interface_address(get: impl FnOnce(*mut *mut c_void) -> i32) -> usize {
     object.expose_provenance()
 }
 
-/// A surface as a JSON object: its address, the texture it is a level of (0 for none) and its size.
 fn surface(surface: *mut c_void) -> String {
     let address = surface.expose_provenance();
     if surface.is_null() {
@@ -371,7 +351,6 @@ fn surface(surface: *mut c_void) -> String {
     )
 }
 
-/// The device's render target 0 as a `surface` object.
 fn render_target(device: *mut c_void) -> String {
     // SAFETY: slot 38 is `GetRenderTarget(this, index, IDirect3DSurface9**)`.
     let get = unsafe { method::<GetRenderTarget>(device, GET_RENDER_TARGET_SLOT) };
@@ -386,7 +365,6 @@ fn render_target(device: *mut c_void) -> String {
     fields
 }
 
-/// Stage-0 texture, pixel shader, FVF, blend states and every active texture stage (up to the first `DISABLE`), as JSON members.
 fn state_fields(device: *mut c_void) -> String {
     // SAFETY: slot 64 is `GetTexture(this, stage, IDirect3DBaseTexture9**)`.
     let get_texture = unsafe { method::<GetTexture>(device, GET_TEXTURE_SLOT) };
@@ -429,7 +407,6 @@ fn state_fields(device: *mut c_void) -> String {
             ))
         })
         .collect();
-    // A pixel shader reads samplers the fixed-function stages above do not name: the movie's `yuv.fx` reads Y, U and V.
     let samplers: Vec<String> = if shader == 0 {
         Vec::new()
     } else {
@@ -454,7 +431,6 @@ fn state_fields(device: *mut c_void) -> String {
     )
 }
 
-/// The id of the device's world, view and projection transforms; logs a `dl_transform` when they changed.
 fn transform_id(device: *mut c_void) -> u32 {
     // SAFETY: slot 45 is `GetTransform(this, D3DTRANSFORMSTATETYPE, D3DMATRIX*)`.
     let get = unsafe { method::<GetTransform>(device, GET_TRANSFORM_SLOT) };
@@ -500,8 +476,7 @@ const fn vertex_count(primitive: u32, count: u32) -> u32 {
     }
 }
 
-/// Position, diffuse colour and first texture coordinate of the first vertices, decoded by `fvf`; `null` when the
-/// FVF has no position this decodes.
+/// `null` when the FVF has no position this decodes.
 fn vertices(device: *mut c_void, data: *const u8, stride: u32, count: u32) -> String {
     let mut fvf = 0;
     // SAFETY: slot 90 is `GetFVF(this, DWORD*)`.
@@ -546,8 +521,6 @@ fn vertices(device: *mut c_void, data: *const u8, stride: u32, count: u32) -> St
     format!("[{list}]")
 }
 
-/// Folds a picture or fill draw outside the glyph path into the page record: its `XYZ` corners through the
-/// device's transforms, its first vertex's alpha, the texture factor's alpha and its blend.
 fn page_picture(device: *mut c_void, data: *const u8, stride: u32, count: u32) {
     let mut fvf = 0;
     // SAFETY: slot 90 is `GetFVF(this, DWORD*)`.
@@ -631,7 +604,6 @@ fn page_picture(device: *mut c_void, data: *const u8, stride: u32, count: u32) {
     page::picture(texture, &corners, &matrices, colour, factor, blend, &look);
 }
 
-/// The texture render target 0 is a level of, 0 for the back buffer.
 fn target_texture(device: *mut c_void) -> usize {
     // SAFETY: slot 38 is `GetRenderTarget(this, index, IDirect3DSurface9**)`.
     let get = unsafe { method::<GetRenderTarget>(device, GET_RENDER_TARGET_SLOT) };
@@ -648,7 +620,6 @@ fn target_texture(device: *mut c_void) -> usize {
     texture
 }
 
-/// Stage 0's texture's level 0 width and height.
 fn texture_size(device: *mut c_void) -> Option<[u32; 2]> {
     // SAFETY: slot 64 is `GetTexture(this, stage, IDirect3DBaseTexture9**)`.
     let get_texture = unsafe { method::<GetTexture>(device, GET_TEXTURE_SLOT) };
@@ -672,7 +643,6 @@ fn texture_size(device: *mut c_void) -> Option<[u32; 2]> {
     described.then_some([width, height])
 }
 
-/// Logs one draw call `kind` with its call site and the device state it draws with.
 fn record(kind: &'static str, device: *mut c_void, fields: &str) {
     if pages_only() {
         return;
@@ -841,7 +811,6 @@ extern "system" fn create_texture_hook(
     result
 }
 
-/// `Clear`'s rects as `[[x1,y1,x2,y2],...]`, or `null` when it clears the whole viewport.
 fn clear_rects(count: u32, rects: *const c_void) -> String {
     if rects.is_null() {
         return "null".to_owned();
@@ -908,7 +877,6 @@ extern "system" fn stretch_rect_hook(
         .call(device, source, source_rect, dest, dest_rect, filter)
 }
 
-/// One call to the sprite draw `0x515720` begins: the draws until `quad_end` belong to it.
 pub fn quad_begin(dest: *const f32, src: *const f32, texture: usize, flags: u32, colors: [u32; 3]) {
     let order = with_frame(|frame| {
         frame.order += 1;
@@ -920,7 +888,7 @@ pub fn quad_begin(dest: *const f32, src: *const f32, texture: usize, flags: u32,
         if pointer.is_null() {
             return "null".to_owned();
         }
-        // SAFETY: `0x515720` reads four floats at each of its rect arguments.
+        // SAFETY: the sprite draw reads four floats at each of its rect arguments.
         let values = unsafe { core::slice::from_raw_parts(pointer, 4) };
         format!(
             "[{}]",
@@ -952,7 +920,6 @@ pub fn quad_end() {
     QUAD.with(|quad| quad.set(None));
 }
 
-/// A `Present` returned: logs the frame's counts and starts the next frame.
 pub fn frame_end() {
     let frame = with_frame(core::mem::take);
     page::frame_end(reveal::frames());

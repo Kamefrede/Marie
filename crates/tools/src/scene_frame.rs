@@ -1,5 +1,4 @@
-//! The frame the art benchmark's `scene` step should draw, as raw 960x544 RGBA for `desktop compare-rgba`: every
-//! grid cell's tile at 1:1 from the top-left corner, blended over black, decoded on the desktop.
+//! The frame the art benchmark's `scene` step should draw, as raw 960x544 RGBA for `desktop compare-rgba`.
 
 use std::fs;
 use std::path::Path;
@@ -13,8 +12,7 @@ const WIDTH: usize = 960;
 const HEIGHT: usize = 544;
 const TILE: usize = 256;
 
-/// Composes `level` of `dzi` from the `tools bench-prep` tiles under `bench`, reading `<NN>.<ext>` per tile: `webp`
-/// through the `codec` crate, `rgba` as is, `bc` through texpresso, anything else through ffmpeg.
+/// `ext` picks the decoder: `webp` the `codec` crate, `rgba` none, `bc` texpresso, anything else ffmpeg.
 pub fn run(bench: &Path, dzi: &Path, level: usize, ext: &str, out: &Path) -> Result<(), String> {
     let text = fs::read(dzi).map_err(|error| format!("{}: {error}", dzi.display()))?;
     let dzi = Dzi::parse(&text).map_err(|error| format!("{}: {error}", dzi.display()))?;
@@ -50,7 +48,6 @@ pub fn run(bench: &Path, dzi: &Path, level: usize, ext: &str, out: &Path) -> Res
                 let alpha = u32::from(texel[3]);
                 let pixel = &mut frame[(y * WIDTH + x) * 4..][..3];
                 for (to, &from) in pixel.iter_mut().zip(texel) {
-                    // Source alpha over black: the colour scaled by alpha, rounded to nearest.
                     *to = u8::try_from((u32::from(from) * alpha + 127) / 255).unwrap_or(u8::MAX);
                 }
             }
@@ -91,8 +88,7 @@ fn decode(file: &Path, ext: &str) -> Result<(usize, Vec<u8>), String> {
     }
 }
 
-/// A bench-prep `.bc` tile: width and height as little-endian u16s, then swizzled BC1 or BC3 blocks, told apart by
-/// their size.
+/// Width and height as little-endian u16s, then swizzled BC1 or BC3 blocks, told apart by their size.
 fn decode_bc(file: &[u8]) -> Option<(usize, Vec<u8>)> {
     let (size, swizzled) = file.split_at_checked(4)?;
     let width = usize::from(u16::from_le_bytes([size[0], size[1]]));

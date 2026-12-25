@@ -1,25 +1,14 @@
-//! `tools text-codes <data-dir> <message>...`: each message's label, its place in that label and the runs of each code
-//! it holds, nothing else.
+//! `tools text-codes <data-dir> [<message>...]`: the runs of each inline text code in the given messages, or without
+//! messages how often each code appears and which label shows it soonest. It never prints game text.
 //!
-//! `tools text-codes <data-dir>`: how often each inline text code the scene does not draw yet appears in data4's
-//! exec, and where a run of the PC can meet it soonest.
-//!
-//! Per code: the messages holding it and its runs. Then, of the labels holding it, the one where it shows in the
-//! fewest messages from the label's start: that message's place in its label, and the label. A message belongs to the
-//! label whose code calls `_ms_message` with its index: `push index; call _ms_message`, found by a byte scan of the
-//! code (`0D u32` or `11 u8`, then `2D u32`). Then the label where an italic run and a ruby reading both show soonest.
-//! Last, every `r_` and `re_` label holding a ruby reading (the recorder starts those), by its first such message,
-//! and each `<message color>` value in the exec's string constants with the strings that hold it. Then each inline
-//! image `06 n` the messages name, with its runs and the bytes and pixel size of the picture the PC loads for it.
-//! Labels, indexes and counts only, never game text.
+//! A message belongs to the label whose code calls `_ms_message` with its index, found by a byte scan for `0D u32` or
+//! `11 u8`, then `2D u32`.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use format::exec::Exec;
 
-/// The codes counted: a name and the test on a message's units at a position, which returns the units the code's
-/// opening spans, or 0.
 const CODES: [&str; 9] = [
     "07 0F italic on",
     "07 10 italic off",
@@ -32,7 +21,6 @@ const CODES: [&str; 9] = [
     "07 08 voice start",
 ];
 
-/// The code at `units[at]`, as an index into [`CODES`], and the units it spans.
 fn code_at(units: &[u16], at: usize) -> Option<(usize, usize)> {
     let next = units.get(at + 1).copied();
     match (units[at], next) {
@@ -62,7 +50,6 @@ fn code_at(units: &[u16], at: usize) -> Option<(usize, usize)> {
     }
 }
 
-/// Runs of each code in one message.
 fn runs(units: &[u16]) -> [usize; CODES.len()] {
     let mut counts = [0; CODES.len()];
     let mut at = 0;
@@ -83,7 +70,6 @@ fn runs(units: &[u16]) -> [usize; CODES.len()] {
     counts
 }
 
-/// Each message index's label and place in it (0 is the label's first message), from the code's message calls.
 fn message_places(exec: &Exec) -> BTreeMap<u32, (String, usize)> {
     let Some(call) = exec.function("_ms_message").map(|function| function.id) else {
         return BTreeMap::new();
@@ -220,7 +206,7 @@ pub fn run(data_dir: &Path) -> Result<(), String> {
             |(place, label)| format!("{label}, both by its message {place}")
         )
     );
-    // The recorder starts `r_` and `re_` labels; `ma_` ones did not reach their pages (text-forms-1).
+    // The recorder starts only `r_` and `re_` labels.
     let mut ruby: Vec<((usize, u32), &String)> = ruby_messages
         .iter()
         .filter(|(label, _)| label.starts_with("r_") || label.starts_with("re_"))
@@ -247,8 +233,7 @@ pub fn run(data_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// The inline images `06 n` inside an italic run `07 0F` .. `07 10` of one message, and whether the message ends with
-/// its italic run still open.
+/// Also returns whether the message ends inside an italic run, `07 0F` .. `07 10`.
 fn images_in_italic(units: &[u16]) -> (usize, bool) {
     let mut italic = false;
     let mut images = 0;
@@ -269,8 +254,7 @@ fn images_in_italic(units: &[u16]) -> (usize, bool) {
     (images, italic)
 }
 
-/// Each inline image `06 n` the messages name, with its runs, and the bytes, PNG size, depth and colour type of `screen/char/NN.png`, the
-/// picture the PC loads for it at start (`0x62bbc0`).
+/// The PC loads `screen/char/NN.png` for the inline image `06 n`.
 fn print_images(exec: &Exec, archives: &crate::archives::Archives) {
     let mut images: BTreeMap<u16, usize> = BTreeMap::new();
     let (mut italic_images, mut italic_messages, mut open_italic) = (0, 0, 0);
@@ -317,7 +301,6 @@ fn print_images(exec: &Exec, archives: &crate::archives::Archives) {
     }
 }
 
-/// Each `<message color='…'>` value in the UTF-16LE constants of `data`, with how many constants carry it.
 fn message_colours(data: &[u8]) -> BTreeMap<String, usize> {
     let opening: Vec<u8> = "<message "
         .encode_utf16()

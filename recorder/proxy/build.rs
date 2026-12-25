@@ -1,5 +1,3 @@
-//! Links the forwarded exports and checks the smoke stub's allow-list entry, which `build-smoke.sh` passes in.
-
 const SMOKE_VARS: [&str; 3] = [
     "MARIE_SMOKE_SHA256",
     "MARIE_SMOKE_CDECL_RVA",
@@ -8,8 +6,8 @@ const SMOKE_VARS: [&str; 3] = [
 
 fn main() {
     let dir = std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR");
-    // MARIE_PROXY_EXPORTS=minimal forwards only the three functions the exe imports, as slices 1 to 6 did. It is the
-    // control for the Direct3D failure: a driver DLL importing any other VERSION.dll function binds to this proxy.
+    // MARIE_PROXY_EXPORTS=minimal forwards only the three functions the exe imports. A driver DLL importing any other
+    // VERSION.dll function binds to this proxy.
     println!("cargo:rerun-if-env-changed=MARIE_PROXY_EXPORTS");
     let exports = match std::env::var("MARIE_PROXY_EXPORTS").as_deref() {
         Ok("minimal") => "exports-minimal.def",
@@ -18,7 +16,7 @@ fn main() {
     };
     println!("cargo:rustc-cdylib-link-arg={dir}/{exports}");
     println!("cargo:rerun-if-changed={exports}");
-    // MinGW names the DLL entry `_DllMain` and Rust emits the stdcall `_DllMain@12`; the fixup links the two on purpose.
+    // MinGW names the DLL entry `_DllMain` and Rust emits the stdcall `_DllMain@12`. The fixup links the two.
     println!("cargo:rustc-cdylib-link-arg=-Wl,--enable-stdcall-fixup");
 
     let values = SMOKE_VARS.map(|name| {

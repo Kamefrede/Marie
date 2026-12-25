@@ -1,14 +1,13 @@
 #!/usr/bin/env bash
-# Compiles the Cg shaders open-shacccg refuses with Sony's runtime compiler, libshacccg.suprx, run in Vita3K through
-# art-bench's `shacccg` steps, and writes their GXP to crates/vita-app/shaders/shacccg/.
+# Compiles the Cg shaders open-shacccg refuses with Sony's runtime compiler, run in Vita3K.
 #
 #   tools/build-shaders-vita3k.sh NAME...    compile crates/vita-app/shaders/NAME.cg into shaders/shacccg/NAME.gxp
 #
-# A shader's stage comes from its name: *_v is a vertex shader, *_f a fragment shader. The shaders in PRECISE compile
-# with fast math and fast precision off: their output bytes must be exact.
-# MARIE_LIBSHACCCG (required): your own Vita's libshacccg.suprx. It is Sony's code: it is copied into the run's
-# temporary folder only, never into the repository.
+# NAME ends in _v for a vertex shader, _f for a fragment shader.
+# The shaders in PRECISE need exact output bytes, so they compile with fast math and fast precision off.
+# MARIE_LIBSHACCCG (required): your own Vita's libshacccg.suprx. It is Sony's code and never enters the repository.
 # MARIE_KEEP: when set, the run's folder (Vita3K log, results.jsonl) is kept and printed.
+#
 set -euo pipefail
 (($# >= 1)) || { sed -n 4,10p "$0" >&2; exit 2; }
 cd "$(dirname "$0")/.."
