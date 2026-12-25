@@ -9,7 +9,7 @@ use std::task::{Context, Poll, Waker};
 use scene::probe::{CLEAR, HEIGHT, Rgba, TEXTURE_SIZE, WIDTH};
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
-/// Backends may round a blend differently by one level; the brief's pass bar.
+/// Backends may round a blend differently by one level.
 const TOLERANCE: u8 = 1;
 const SHADER: &str = "
 struct Varyings { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32> }

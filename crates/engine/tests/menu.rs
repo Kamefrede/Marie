@@ -1358,11 +1358,7 @@ fn the_save_and_load_tabs_switch_the_screen_on_its_page_or_page_1() {
     step(&mut engine, &mut store, &mut pictures, 1);
     input(&mut engine, at(400.0, 40.0));
     step(&mut engine, &mut store, &mut pictures, 1);
-    assert_eq!(
-        shown(&engine),
-        Some((FileMode::Save, 1)),
-        "the page shown"
-    );
+    assert_eq!(shown(&engine), Some((FileMode::Save, 1)), "the page shown");
 }
 
 /// Save and Load share the page. Save lacks Load's auto page, so it opens on page 1 from there.
