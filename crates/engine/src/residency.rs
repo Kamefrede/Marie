@@ -6,13 +6,14 @@
 //! that could have drawn them. A filtered picture's baked copy counts with the key holding the picture, and goes with it.
 //!
 //! A resident key may also hold its exact copy: the PC's uncompressed texels, decoded in the background from the DZI's
-//! own tiles to replace the BC pack shown at the change. Only keys on screen or named by the lookahead get one. A copy for a
-//! key on screen takes the room of what nobody draws ([`Residency::make_exact_room`]). Skipping, or the key leaving the
-//! screen and the lookahead, cancels its decode.
+//! own tiles to be drawn in place of the BC pack. A picture never changes while the player looks at it: a copy goes in
+//! only while its picture is out of view ([`Residency::exact_to_show`]), and one drawn in view stays. Only keys the
+//! lookahead names get one, and under a load's black those the black hides. A copy takes the room of what nobody draws
+//! ([`Residency::make_exact_room`]). Skipping, or the key leaving the screen and the lookahead, cancels its decode.
 //!
-//! What the budget evicts, in order: the exact copies of unpinned keys, unpinned keys, the lookahead's exact copies, the
-//! lookahead's keys, and last the exact copies on screen, as the player sees such a picture turn back to its BC pack. The
-//! last two go for what the screen itself needs, never for a lookahead's load.
+//! What the budget evicts, in order: the exact copies of unpinned keys, unpinned keys, the copies that wait for a picture
+//! in view to leave, the lookahead's exact copies, and last the lookahead's keys, which go for what the screen itself
+//! needs, never for a lookahead's load.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -32,8 +33,13 @@ enum Exact {
     /// Decoding in the background; the bytes it will take are reserved.
     Decoding(usize),
     Resident {
+        /// The copy's bytes and those of the `copies` baked from it.
         bytes: usize,
         textures: Vec<TextureId>,
+        /// The filtered copies baked since the picture draws the exact texels.
+        copies: Vec<(TextureId, gfx::Filter)>,
+        /// Whether the picture draws the exact texels; until then the copy waits for it to be out of view.
+        shown: bool,
     },
 }
 
@@ -45,6 +51,27 @@ impl Exact {
             Self::Resident { bytes, .. } => *bytes,
         }
     }
+
+    const fn is_shown(&self) -> bool {
+        matches!(self, Self::Resident { shown: true, .. })
+    }
+
+    const fn is_resident(&self) -> bool {
+        matches!(self, Self::Resident { .. })
+    }
+}
+
+/// How the pictures that have an exact copy to decode came into view.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ExactViews {
+    /// Times one came into view already exact.
+    pub exact: usize,
+    /// Times one came into view as its BC pack.
+    pub compressed: usize,
+    /// Copies that were ready only once their picture was in view, so they waited.
+    pub late: usize,
+    /// Copies that went in or out while their picture was in view.
+    pub swaps_in_view: usize,
 }
 
 struct Entry {
@@ -56,9 +83,24 @@ struct Entry {
     /// The last frame the key was pinned on, so the last frame that could have drawn its textures.
     used: u64,
     exact: Exact,
+    /// Whether the picture is a BC pack an exact copy can be decoded for.
+    compressed: bool,
     /// [`Residency::frees`] as the exact decode started, and whether the platform then had no memory for the copy.
     tried: u64,
     refused: bool,
+}
+
+/// What the player looks at, as the last [`Residency::view`] recorded it.
+#[derive(Default)]
+struct View {
+    /// The slots the last frame on the screen drew.
+    seen: BTreeSet<usize>,
+    /// The slots this frame's draw list draws.
+    listed: BTreeSet<usize>,
+    /// Whether this frame's draw list goes to the screen.
+    drawn: bool,
+    /// Whether a load's black hides this frame.
+    covered: bool,
 }
 
 pub struct Residency {
@@ -81,6 +123,8 @@ pub struct Residency {
     /// The last frame [`Residency::end_frame`] ended; keys used on it are still referenced.
     last: Option<u64>,
     skipping: bool,
+    view: View,
+    views: ExactViews,
     /// Whether keys get exact copies: [`EXACT_PICTURES`] unless [`Residency::with_exact`] says otherwise.
     exact: bool,
     /// The slots the last frame drew or asked for, so on screen now.
@@ -111,6 +155,8 @@ impl Residency {
             retired: Vec::new(),
             last: None,
             skipping: false,
+            view: View::default(),
+            views: ExactViews::default(),
             exact: EXACT_PICTURES,
             on_screen: Vec::new(),
             asked_loading: 0,
@@ -212,6 +258,7 @@ impl Residency {
             copies: Vec::new(),
             used: frame,
             exact: Exact::None,
+            compressed: false,
             tried: 0,
             refused: false,
         });
@@ -227,25 +274,42 @@ impl Residency {
         let Some(Some(entry)) = self.entries.get_mut(slot) else {
             return;
         };
-        if entry.copies.contains(&(texture, filter)) {
+        let (copies, total) = match &mut entry.exact {
+            Exact::Resident {
+                bytes,
+                copies,
+                shown: true,
+                ..
+            } => (copies, bytes),
+            _ => (&mut entry.copies, &mut entry.bytes),
+        };
+        if copies.contains(&(texture, filter)) {
             return;
         }
-        entry.copies.push((texture, filter));
-        entry.bytes += bytes;
+        copies.push((texture, filter));
+        *total += bytes;
         self.resident += bytes;
     }
 
     /// Whether `texture`'s copy through `filter`, taking `bytes`, may be baked ahead of the frame that draws it: the
-    /// pinned and loading bytes, the exact copies on screen and `bytes` stay within the budget, so the copy pushes out
+    /// pinned and loading bytes, the exact copies in view and `bytes` stay within the budget, so the copy pushes out
     /// nothing shown. Counts the copy when it may ([`Residency::copy`]), and the last ended frame as one that drew the
     /// picture: the bake reads it as that frame is drawn, even when the lookahead that queued the bake has let it go.
     pub fn admit_copy(&mut self, texture: TextureId, filter: gfx::Filter, bytes: usize) -> bool {
         let Some(&slot) = self.owners.get(&texture) else {
             return false;
         };
-        let counted = self.entries[slot]
-            .as_ref()
-            .is_some_and(|entry| entry.copies.contains(&(texture, filter)));
+        let counted = self.entries[slot].as_ref().is_some_and(|entry| {
+            let copies = match &entry.exact {
+                Exact::Resident {
+                    copies,
+                    shown: true,
+                    ..
+                } => copies,
+                _ => &entry.copies,
+            };
+            copies.contains(&(texture, filter))
+        });
         let loading: usize = self.loading.values().sum();
         if !counted && self.kept() + loading + bytes > self.budget {
             return false;
@@ -272,35 +336,126 @@ impl Residency {
         }
     }
 
-    /// The keys that want an exact copy, in the order to decode them: keys on screen, the larger picture first, then
-    /// keys only the lookahead names, nearest first, so the next change's picture is not left behind a later one. None while skipping or with exact copies off ([`EXACT_PICTURES`]).
+    /// Records that `key`'s picture is a BC pack an exact copy can be decoded for, so [`Residency::views`] counts it.
+    pub fn compressed(&mut self, key: &str) {
+        if let Some(&slot) = self.slots.get(key)
+            && let Some(entry) = self.entries[slot].as_mut()
+        {
+            entry.compressed = true;
+        }
+    }
+
+    /// Records the textures this frame's draw list draws, after [`Residency::end_frame`]. `drawn`: the frame goes to the
+    /// screen. `covered`: a load's black hides all of it.
+    pub fn view(&mut self, list: impl IntoIterator<Item = TextureId>, drawn: bool, covered: bool) {
+        let listed = std::mem::take(&mut self.view.listed);
+        if self.view.drawn {
+            self.view.seen = listed;
+        }
+        self.view.drawn = drawn;
+        self.view.covered = drawn && covered;
+        if self.view.covered {
+            self.view.seen.clear();
+            return;
+        }
+        self.view.listed = list
+            .into_iter()
+            .filter_map(|texture| self.owners.get(&texture).copied())
+            .collect();
+        if !drawn {
+            return;
+        }
+        for slot in self.view.listed.difference(&self.view.seen) {
+            if let Some(entry) = self.entries[*slot]
+                .as_ref()
+                .filter(|entry| entry.compressed)
+            {
+                if entry.exact.is_shown() {
+                    self.views.exact += 1;
+                } else {
+                    self.views.compressed += 1;
+                }
+            }
+        }
+    }
+
+    /// Whether `slot` is on any part of what the player looks at: this frame, and the last one drawn when this one is not.
+    fn in_view(&self, slot: usize) -> bool {
+        self.view.listed.contains(&slot) || (!self.view.drawn && self.view.seen.contains(&slot))
+    }
+
+    /// The exact copies that may go in now, their pictures out of view. The caller draws them from this frame on.
+    pub fn exact_to_show(&mut self) -> Vec<(String, Vec<TextureId>)> {
+        let mut ready = Vec::new();
+        for slot in 0..self.entries.len() {
+            if self.in_view(slot) {
+                continue;
+            }
+            let Some(entry) = &mut self.entries[slot] else {
+                continue;
+            };
+            if let Exact::Resident {
+                textures, shown, ..
+            } = &mut entry.exact
+                && !*shown
+            {
+                *shown = true;
+                ready.push((entry.key.clone(), textures.clone()));
+            }
+        }
+        ready
+    }
+
+    /// Counts a swap of `key`'s texels, either way, against the frame the last [`Residency::view`] recorded; whether the
+    /// player saw it.
+    pub fn swapped(&mut self, key: &str) -> bool {
+        let seen = self.slots.get(key).is_some_and(|&slot| self.in_view(slot));
+        self.views.swaps_in_view += usize::from(seen);
+        seen
+    }
+
+    /// How the run's pictures came into view.
+    #[must_use]
+    pub const fn views(&self) -> ExactViews {
+        self.views
+    }
+
+    /// The keys that want an exact copy, in the order to decode them: those the lookahead names, nearest first, as only
+    /// they come into view again. A load's black hides the keys on screen, so under one they come first, the larger
+    /// picture before the smaller. None while skipping or with exact copies off ([`EXACT_PICTURES`]).
     #[must_use]
     pub fn exact_wanted(&self) -> Vec<&str> {
-        if !self.exact || self.skipping {
-            return Vec::new();
-        }
-        let mut wanted: Vec<(Option<usize>, &Entry)> = (0..self.entries.len())
+        let mut wanted: Vec<(usize, &Entry)> = (0..self.entries.len())
             .filter_map(|slot| {
                 let entry = self.entries[slot].as_ref()?;
-                let only_ahead = (!self.on_screen.contains(&slot)
-                    && !self.asked.contains(&entry.key))
-                .then(|| self.ahead.iter().position(|key| *key == entry.key))
-                .flatten();
-                (matches!(entry.exact, Exact::None) && self.pinned(entry))
-                    .then_some((only_ahead, entry))
+                Some((self.exact_turn(slot, entry)?, entry))
             })
             .collect();
-        wanted.sort_by(|(a_ahead, a), (b_ahead, b)| {
-            (a_ahead, std::cmp::Reverse(a.bytes), &a.key).cmp(&(
-                b_ahead,
-                std::cmp::Reverse(b.bytes),
-                &b.key,
-            ))
-        });
+        wanted.sort_by_key(|(turn, entry)| (*turn, std::cmp::Reverse(entry.bytes), &entry.key));
         wanted
             .into_iter()
             .map(|(_, entry)| entry.key.as_str())
             .collect()
+    }
+
+    /// When `slot`'s copy is due, if it wants one: 0 under a load's black, which goes first, then its place in the lookahead
+    /// from 1.
+    fn exact_turn(&self, slot: usize, entry: &Entry) -> Option<usize> {
+        if !self.exact || self.skipping || !matches!(entry.exact, Exact::None) {
+            return None;
+        }
+        if self.view.covered && self.is_on_screen(slot, entry) {
+            return Some(0);
+        }
+        self.ahead_at(entry)
+    }
+
+    /// `entry`'s place in the lookahead, from 1.
+    fn ahead_at(&self, entry: &Entry) -> Option<usize> {
+        self.ahead
+            .iter()
+            .position(|key| *key == entry.key)
+            .map(|at| at + 1)
     }
 
     /// The keys on screen or asked for this frame still without their exact copy, waiting or decoding: a picture a
@@ -326,20 +481,17 @@ impl Residency {
             .collect()
     }
 
-    /// Makes room for the exact copy of `key`, taking `bytes`, when the key is on screen: evicts the unpinned keys,
-    /// longest undrawn first, then the lookahead's exact copies, until the copy fits the budget, or `bytes` of them after
-    /// the platform refused it memory. Call it before [`Residency::admit_exact`]. Returns the evicted keys.
+    /// Makes room for the exact copy of `key`, taking `bytes`: evicts the unpinned keys, longest undrawn first, then the
+    /// copies that wait for a picture in view to leave, then those of keys the lookahead names after `key`, until the copy
+    /// fits the budget, or `bytes` of them after the platform refused it memory. Call it before
+    /// [`Residency::admit_exact`]. Returns the evicted keys.
     ///
-    /// A key only the lookahead names evicts nothing, and neither does a copy too large to fit beside the pinned keys, nor
-    /// a refused one while evicted memory is still on its way back. A pinned key never goes, so the copy cannot evict what
-    /// a load brings in for it: a still page's evictions end with its last undrawn picture.
+    /// A copy too large to fit beside what must stay evicts nothing, and neither does a refused one while evicted memory is
+    /// still on its way back. A pinned key never goes, so the copy cannot evict what a load brings in for it.
     pub fn make_exact_room(&mut self, key: &str, bytes: usize) -> Vec<String> {
-        let Some((slot, entry)) = self.wants_exact(key) else {
+        let Some((turn, entry)) = self.wants_exact(key) else {
             return Vec::new();
         };
-        if !self.is_on_screen(slot, entry) {
-            return Vec::new();
-        }
         let target = if self.awaits_memory(entry) {
             if !self.retired.is_empty() {
                 return Vec::new();
@@ -347,27 +499,98 @@ impl Residency {
             self.resident.saturating_sub(bytes)
         } else {
             let taken = self.promised() + bytes;
-            if self.kept() + taken > self.budget {
+            let (keys, copies) = self.staying(turn);
+            if keys + copies + taken > self.budget
+                || copies + self.decoding() + bytes > self.exact_most()
+            {
                 return Vec::new();
             }
             self.budget - taken
         };
         let evicted = self.evict_unpinned_to(target);
-        self.drop_exact_ahead_to(target);
+        self.drop_spare_exact(turn, |residency| residency.resident > target);
+        self.drop_spare_exact(turn, |residency| {
+            residency.exact_bytes() + bytes > residency.exact_most()
+        });
         evicted
     }
 
+    /// The most the exact copies take together: half the budget. The other half always holds what a change loads, as no
+    /// copy in view makes room for it.
+    const fn exact_most(&self) -> usize {
+        self.budget / 2
+    }
+
+    /// The bytes of the exact copies held and decoding.
+    fn exact_bytes(&self) -> usize {
+        let held = self.entries.iter().flatten();
+        held.map(|entry| entry.exact.resident()).sum::<usize>() + self.decoding()
+    }
+
+    /// The bytes that stay when the copy due at `turn` asks for room: the pinned keys', and the exact copies' in view or
+    /// due before it.
+    fn staying(&self, turn: usize) -> (usize, usize) {
+        let mut bytes = (0, 0);
+        for (slot, entry) in self.entries.iter().enumerate() {
+            let Some(entry) = entry.as_ref().filter(|entry| self.pinned(entry)) else {
+                continue;
+            };
+            bytes.0 += entry.bytes;
+            if self.shows_exact(slot, entry) || self.ahead_at(entry).is_some_and(|at| at < turn) {
+                bytes.1 += entry.exact.resident();
+            }
+        }
+        bytes
+    }
+
+    /// Whether the player sees `slot`'s exact copy, so it stays.
+    fn shows_exact(&self, slot: usize, entry: &Entry) -> bool {
+        entry.exact.is_shown() && (self.is_on_screen(slot, entry) || self.in_view(slot))
+    }
+
+    /// Evicts exact copies while `over`, which the copy due at `turn` may push out: those of unpinned keys, those that wait
+    /// for a picture in view to leave, then those the lookahead names after it, the furthest first.
+    fn drop_spare_exact(&mut self, turn: usize, over: impl Fn(&Self) -> bool) {
+        while over(self) {
+            let spare =
+                |slot, entry: &Entry| entry.exact.is_resident() && !self.shows_exact(slot, entry);
+            let undrawn = self.oldest(|slot, entry| spare(slot, entry) && !self.pinned(entry));
+            let waiting =
+                || self.oldest(|slot, entry| spare(slot, entry) && self.ahead_at(entry).is_none());
+            let ahead = || {
+                (0..self.entries.len())
+                    .filter_map(|slot| {
+                        let entry = self.entries[slot].as_ref()?;
+                        let at = self.ahead_at(entry).filter(|&at| at > turn)?;
+                        spare(slot, entry).then_some((at, slot))
+                    })
+                    .max()
+                    .map(|(_, slot)| slot)
+            };
+            let Some(slot) = undrawn.or_else(waiting).or_else(ahead) else {
+                break;
+            };
+            self.drop_exact(slot);
+        }
+    }
+
     /// Whether `key`'s exact copy, taking `bytes`, may start decoding: the key wants one ([`Residency::exact_wanted`]),
-    /// everything resident, loading or decoding plus `bytes` stay within the budget, and memory came back since the
+    /// everything resident, loading or decoding plus `bytes` stay within the budget, the exact copies within their half of
+    /// it, and memory came back since the
     /// platform last refused the copy. Reserves `bytes` when it may.
     pub fn admit_exact(&mut self, key: &str, bytes: usize) -> bool {
-        let Some((slot, entry)) = self.wants_exact(key) else {
+        let Some((_, entry)) = self.wants_exact(key) else {
             return false;
         };
-        if self.awaits_memory(entry) || self.resident + self.promised() + bytes > self.budget {
+        if self.awaits_memory(entry)
+            || self.resident + self.promised() + bytes > self.budget
+            || self.exact_bytes() + bytes > self.exact_most()
+        {
             return false;
         }
-        if let Some(entry) = self.entries[slot].as_mut() {
+        if let Some(&slot) = self.slots.get(key)
+            && let Some(entry) = self.entries[slot].as_mut()
+        {
             entry.exact = Exact::Decoding(bytes);
             entry.tried = self.frees;
             entry.refused = false;
@@ -390,14 +613,11 @@ impl Residency {
         }
     }
 
-    /// `key`'s slot and entry, when it is pinned and has no exact copy, held or decoding.
+    /// When `key`'s copy is due ([`Residency::exact_turn`]) and its entry, when it wants one.
     fn wants_exact(&self, key: &str) -> Option<(usize, &Entry)> {
-        if !self.exact || self.skipping {
-            return None;
-        }
         let slot = *self.slots.get(key)?;
         let entry = self.entries[slot].as_ref()?;
-        (matches!(entry.exact, Exact::None) && self.pinned(entry)).then_some((slot, entry))
+        Some((self.exact_turn(slot, entry)?, entry))
     }
 
     /// Whether `entry`'s copy was refused memory and none came back since it was tried.
@@ -407,6 +627,11 @@ impl Residency {
 
     /// The bytes that loads and exact decodes on their way will take.
     fn promised(&self) -> usize {
+        self.loading.values().sum::<usize>() + self.decoding()
+    }
+
+    /// The bytes the exact decodes on their way will take.
+    fn decoding(&self) -> usize {
         let decoding = self
             .entries
             .iter()
@@ -415,25 +640,18 @@ impl Residency {
                 Exact::Decoding(bytes) => bytes,
                 Exact::None | Exact::Resident { .. } => 0,
             });
-        self.loading.values().sum::<usize>() + decoding.sum::<usize>()
+        decoding.sum()
     }
 
     /// Records `key`'s exact copy as decoded and uploaded in `textures`, taking the bytes [`Residency::admit_exact`]
-    /// reserved. False when the key no longer waits for it (cancelled, evicted) or loads took its room meanwhile: the caller
-    /// frees `textures`, which no frame drew. A copy on screen loses its room only to what else the screen shows: for it,
-    /// the next [`Residency::end_frame`] evicts what the lookahead loaded.
+    /// reserved; [`Residency::exact_to_show`] says when it goes in. False when the key no longer waits for it (cancelled,
+    /// evicted) or what must stay took its room meanwhile: the caller frees `textures`, which no frame drew. The next
+    /// [`Residency::end_frame`] evicts what the copy leaves no room for.
     pub fn exact_ready(&mut self, key: &str, textures: Vec<TextureId>) -> bool {
         let Some(&slot) = self.slots.get(key) else {
             return false;
         };
-        let on_screen = self.entries[slot]
-            .as_ref()
-            .is_some_and(|entry| self.is_on_screen(slot, entry));
-        let stays = if on_screen {
-            self.screen_bytes()
-        } else {
-            self.resident
-        };
+        let stays = self.kept();
         let Some(entry) = self.entries[slot].as_mut() else {
             return false;
         };
@@ -444,8 +662,14 @@ impl Residency {
             entry.exact = Exact::None;
             return false;
         }
-        entry.exact = Exact::Resident { bytes, textures };
+        entry.exact = Exact::Resident {
+            bytes,
+            textures,
+            copies: Vec::new(),
+            shown: false,
+        };
         self.resident += bytes;
+        self.views.late += usize::from(self.in_view(slot));
         true
     }
 
@@ -489,8 +713,8 @@ impl Residency {
     }
 
     /// Ends `frame`: keys holding a texture in `referenced` are marked used, and what no frame draws is evicted
-    /// until the resident and loading bytes fit the budget. What is on screen or asked for makes the lookahead's keys and
-    /// then the exact copies on screen go too, when it does not fit without. Returns the evicted keys. `frame` is the
+    /// until the resident and loading bytes fit the budget. What is on screen or asked for makes the lookahead's keys go
+    /// too, when it does not fit without. Returns the evicted keys. `frame` is the
     /// caller's own count and never goes back, as [`crate::Engine::frame`] does when an older save loads.
     pub fn end_frame(
         &mut self,
@@ -541,36 +765,31 @@ impl Residency {
         let mut evicted = self.evict_undrawn_to(self.budget.saturating_sub(loading));
         let screen = self.budget.saturating_sub(self.asked_loading);
         evicted.extend(self.evict_ahead_to(screen));
-        self.drop_exact_shown_to(screen);
         evicted
     }
 
     /// Evicts pictures of `bytes` in all, whatever the budget, for a load or a filtered copy the platform found no memory
-    /// for, in the budget's order. The exact copies on screen stay when every load on its way is the lookahead's. A key
-    /// on screen or asked for stays. Returns the evicted keys.
+    /// for, in the budget's order. A key on screen or asked for stays, and its exact copy when it shows. Returns the evicted keys.
     pub fn make_room(&mut self, bytes: usize) -> Vec<String> {
         let target = self.resident.saturating_sub(bytes);
         let mut evicted = self.evict_undrawn_to(target);
         evicted.extend(self.evict_ahead_to(target));
-        if self.loading.is_empty() || self.asked_loading > 0 {
-            self.drop_exact_shown_to(target);
-        }
         evicted
     }
 
     /// Evicts what neither the screen needs nor the next change waits for, until `target` resident bytes are left: the
-    /// exact copies of unpinned keys, unpinned keys, then the lookahead's exact copies. Returns the evicted keys.
+    /// exact copies of unpinned keys, unpinned keys, then the other exact copies out of view. Returns the evicted keys.
     fn evict_undrawn_to(&mut self, target: usize) -> Vec<String> {
         while self.resident > target {
-            let Some(slot) = self.oldest(|_, entry| {
-                matches!(entry.exact, Exact::Resident { .. }) && !self.pinned(entry)
+            let Some(slot) = self.oldest(|slot, entry| {
+                entry.exact.is_resident() && !self.pinned(entry) && !self.shows_exact(slot, entry)
             }) else {
                 break;
             };
             self.drop_exact(slot);
         }
         let evicted = self.evict_unpinned_to(target);
-        self.drop_exact_ahead_to(target);
+        self.drop_spare_exact(0, |residency| residency.resident > target);
         evicted
     }
 
@@ -587,19 +806,6 @@ impl Residency {
         evicted
     }
 
-    /// Evicts the exact copies of keys only the lookahead names, the furthest first, until `target` resident bytes are
-    /// left.
-    fn drop_exact_ahead_to(&mut self, target: usize) {
-        while self.resident > target {
-            let Some(slot) =
-                self.furthest_ahead(|entry| matches!(entry.exact, Exact::Resident { .. }))
-            else {
-                break;
-            };
-            self.drop_exact(slot);
-        }
-    }
-
     /// Evicts the keys only the lookahead names, the furthest first, until `target` resident bytes are left. Returns the
     /// evicted keys.
     fn evict_ahead_to(&mut self, target: usize) -> Vec<String> {
@@ -611,18 +817,6 @@ impl Residency {
             evicted.extend(self.remove(slot, None));
         }
         evicted
-    }
-
-    /// Evicts the exact copies on screen until `target` resident bytes are left.
-    fn drop_exact_shown_to(&mut self, target: usize) {
-        while self.resident > target {
-            let Some(slot) = self.oldest(|slot, entry| {
-                matches!(entry.exact, Exact::Resident { .. }) && self.is_on_screen(slot, entry)
-            }) else {
-                break;
-            };
-            self.drop_exact(slot);
-        }
     }
 
     /// The slot of the furthest key only the lookahead names, among those `among` takes.
@@ -663,8 +857,9 @@ impl Residency {
         let Some(Some(entry)) = self.entries.get_mut(slot) else {
             return;
         };
-        if let Exact::Resident { bytes, textures } =
-            std::mem::replace(&mut entry.exact, Exact::None)
+        if let Exact::Resident {
+            bytes, textures, ..
+        } = std::mem::replace(&mut entry.exact, Exact::None)
         {
             self.resident -= bytes;
             self.exact_swapped.push((entry.used, textures));
@@ -687,6 +882,8 @@ impl Residency {
     fn remove(&mut self, slot: usize, fence: Option<u64>) -> Option<String> {
         let entry = self.entries.get_mut(slot)?.take()?;
         self.on_screen.retain(|&shown| shown != slot);
+        self.view.seen.remove(&slot);
+        self.view.listed.remove(&slot);
         self.slots.remove(&entry.key);
         self.resident -= entry.bytes;
         for texture in &entry.textures {
@@ -696,7 +893,9 @@ impl Residency {
         match entry.exact {
             Exact::None => {}
             Exact::Decoding(_) => self.exact_dropped.push(entry.key.clone()),
-            Exact::Resident { bytes, textures } => {
+            Exact::Resident {
+                bytes, textures, ..
+            } => {
                 self.resident -= bytes;
                 self.retired.push((fence, textures));
                 self.exact_dropped.push(entry.key.clone());
@@ -707,7 +906,7 @@ impl Residency {
         Some(entry.key)
     }
 
-    /// The bytes a load ahead of its change must leave: the pinned keys and the exact copies on screen.
+    /// The bytes a load ahead of its change must leave: the pinned keys and the exact copies in view.
     fn kept(&self) -> usize {
         self.entries
             .iter()
@@ -715,22 +914,10 @@ impl Residency {
             .filter_map(|(slot, entry)| Some((slot, entry.as_ref()?)))
             .filter(|(_, entry)| self.pinned(entry))
             .map(|(slot, entry)| {
-                let shown = self.is_on_screen(slot, entry);
+                let shown = self.shows_exact(slot, entry);
                 entry.bytes + if shown { entry.exact.resident() } else { 0 }
             })
             .sum()
-    }
-
-    /// The bytes of the keys on screen, their exact copies' and their loads'.
-    fn screen_bytes(&self) -> usize {
-        let resident = self
-            .entries
-            .iter()
-            .enumerate()
-            .filter_map(|(slot, entry)| Some((slot, entry.as_ref()?)))
-            .filter(|&(slot, entry)| self.is_on_screen(slot, entry))
-            .map(|(_, entry)| entry.bytes + entry.exact.resident());
-        resident.sum::<usize>() + self.asked_loading
     }
 
     fn is_on_screen(&self, slot: usize, entry: &Entry) -> bool {

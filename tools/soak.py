@@ -307,8 +307,9 @@ def measure(root, bench):
     found["missing"] = len(missing) - found["undressed"] - found["misnamed"]
     # Without a clean end changes.txt has no such lines.
     found["late"] = len(re.findall(r"^late ", changes, re.M)) if "marie: end ok" in whole else "-"
-    # Pictures that stood on screen over 60 frames as their BC packs.
-    found["still_inexact"] = len(re.findall(r"^still, no exact copy: ", changes, re.M)) if "marie: end ok" in whole else "-"
+    # Pictures that changed under the player's eyes, between their BC pack and their exact copy.
+    swaps = re.search(r"^marie: exact views: .* (\d+) swaps in view", whole, re.M)
+    found["swaps_in_view"] = int(swaps[1]) if swaps else "-"
     peak = lambda column: max((int(row[column]) for row in memory if row[column].isdigit()), default=0)
     found["refused"] = f"{peak('tex_failed')}/{peak('tex_main_refused')}"
     dry = ",".join(f"{row['channel']}@{row['frame']}" for row in rows(out / "underruns.csv")[:3])
@@ -338,8 +339,8 @@ def measure(root, bench):
         faults.append("log")
     if found["missing"]:
         faults.append("missing")
-    if found["still_inexact"] not in ("-", 0):
-        faults.append("inexact")
+    if found["swaps_in_view"] not in ("-", 0):
+        faults.append("swapped-in-view")
     if peak("tex_failed"):
         faults.append("refused")
     if peak("heap_arena") > MOST_HEAP:

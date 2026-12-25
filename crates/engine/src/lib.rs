@@ -1004,6 +1004,12 @@ impl BakesAhead {
         }
     }
 
+    /// Lets the pairs of `textures` be offered again.
+    fn forget(&mut self, textures: &[TextureId]) {
+        self.queue.retain(|(id, _)| !textures.contains(id));
+        self.offered.retain(|(id, _)| !textures.contains(id));
+    }
+
     /// Whether `bake` was handed out; one still queued counts as awaited.
     fn handed_out(&mut self, bake: (TextureId, gfx::Filter)) -> bool {
         self.offer(bake);
@@ -6581,6 +6587,13 @@ impl<'a> Engine<'a> {
     pub fn bake_ahead(&mut self) -> Option<(TextureId, gfx::Filter)> {
         self.bakes.awaited = self.bakes.awaited.saturating_sub(1);
         self.bakes.queue.pop_front()
+    }
+
+    /// Lets [`Engine::bake_ahead`] hand out the bakes of `textures` again, whose texels the platform changed.
+    pub fn forget_bakes(&mut self, textures: &[TextureId]) {
+        if !textures.is_empty() {
+            self.bakes.forget(textures);
+        }
     }
 
     /// Whether a page stays off the screen until [`Engine::bake_ahead`] has handed out more bakes: the

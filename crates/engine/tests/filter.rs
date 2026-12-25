@@ -279,6 +279,26 @@ fn the_lookahead_bakes_a_coming_filters_tiles_before_the_frame_that_sets_it() {
     assert_eq!(offered, [(BACK, INV), (SMILE, SLATE)]);
 }
 
+/// An exact copy put in out of view leaves its picture's filtered copies to bake: the next lookahead offers them again.
+#[test]
+fn a_picture_whose_texels_changed_is_baked_again_and_no_other() {
+    let mut steps: Vec<Step> = AHEAD.into_iter().collect();
+    steps.insert(4, Step::Pause);
+    let exec = exec(&steps);
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let mut offered = Vec::new();
+    let mut changed = false;
+    while engine.frame < FRAMES {
+        engine.step(&mut Quiet, &mut Fixed).unwrap();
+        offered.extend(engine.bake_ahead());
+        if !changed && offered.len() == 2 {
+            engine.forget_bakes(&[SMILE]);
+            changed = true;
+        }
+    }
+    assert_eq!(offered, [(BACK, INV), (SMILE, SLATE), (SMILE, SLATE)]);
+}
+
 /// A high skip meets a filtered scene with no lookahead: the scene shows once its tiles are baked, one a frame.
 #[test]
 fn a_high_skip_shows_a_filtered_scene_once_its_tiles_are_baked() {
