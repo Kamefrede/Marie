@@ -32,13 +32,13 @@ impl InFlight {
         }
     }
 
-    /// Notes a write of a `size` rectangle from `at` in `texture`, `side` texels wide and high.
+    /// Notes a write of a `size` rectangle from `at` in `texture`, `whole` texels wide and high.
     #[allow(clippy::cast_precision_loss, reason = "texture sizes stay below 2^24")]
-    pub fn written(&mut self, texture: TextureId, at: [u32; 2], size: [u32; 2], side: [u32; 2]) {
+    pub fn written(&mut self, texture: TextureId, at: [u32; 2], size: [u32; 2], whole: [u32; 2]) {
         // Bilinear sampling reads half a texel past a quad's edge.
         let meets = |uv: &[f32; 4]| {
             [0, 1].into_iter().all(|axis| {
-                let [from, to] = [uv[axis], uv[axis + 2]].map(|edge| edge * side[axis] as f32);
+                let [from, to] = [uv[axis], uv[axis + 2]].map(|edge| edge * whole[axis] as f32);
                 (at[axis] as f32) < to + 0.5 && ((at[axis] + size[axis]) as f32) > from - 0.5
             })
         };

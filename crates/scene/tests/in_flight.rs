@@ -36,8 +36,8 @@ impl gfx::Renderer for Gpu {
         size: [u32; 2],
         _: &[u8],
     ) -> Result<(), ()> {
-        let side = self.sides[texture.0 as usize];
-        self.in_flight.written(texture, at, size, side);
+        let whole = self.sides[texture.0 as usize];
+        self.in_flight.written(texture, at, size, whole);
         Ok(())
     }
 
@@ -123,7 +123,7 @@ fn exec(messages: &[String]) -> Exec {
     }
 }
 
-fn label(text: String) -> Label {
+const fn label(text: String) -> Label {
     Label {
         text,
         size: 24,

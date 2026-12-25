@@ -691,8 +691,8 @@ impl gfx::Renderer for Renderer {
             .and_then(|index| self.textures.get(index)?.as_ref())
             .ok_or_else(|| format!("texture {} is unknown", texture.0))?;
         let [width, height] = size;
-        let side = [texture.width(), texture.height()];
-        self.in_flight.written(id, at, size, side);
+        let whole = [texture.width(), texture.height()];
+        self.in_flight.written(id, at, size, whole);
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 origin: wgpu::Origin3d {
