@@ -124,7 +124,8 @@ A track that already plays goes on when message 140 names it again. Voices start
 | `char` | `na` character, `dr` dress, `ex` expression, `pl` place, `tm` |
 | `charclear` | `na`, `tm` or `time` |
 | `layer` | `id`, `parent`, `src`, `char-src`, `mask-src`, `position`, `center`, `scale`, `rotate`, `opacity`, `time`, `accel` |
-| `layerclear`, `layerwait` | `id`, `parent`, `time` |
+| `layerclear` | `id`, `parent`, `time` |
+| `layerwait` | `id`, `parent`. Waits for that layer's last move, and not at all when there is no such layer |
 | `layercamera` | `position`, `zoom`, `rotate`, `time`, `accel` |
 | `imgblk` | none. The changes up to `</imgblk>` show as one crossfade |
 | `ef`, `shake` | `src` |

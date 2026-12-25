@@ -111,9 +111,9 @@ Made for the Vita:
 Added:
 
 - The Amantes amentes extra stories, their Story button and their pictures in Extra.
-- The extra branch near the end of one route, behind a switch in the settings.
+- A few extra scenes, behind a switch in the settings.
 - Route selection on New Game, once a route is unlocked.
-- The Amantes amentes title screen, once its ending was seen.
+- The Amantes amentes title screen, once unlocked.
 - A switch for the 18+ scenes.
 - Options picked before in another colour, with the setting for read text.
 - A second opening film and pictures missing from the PC's gallery.
