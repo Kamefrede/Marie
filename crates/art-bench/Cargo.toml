@@ -15,7 +15,7 @@ lz4_flex = { version = "0.11", default-features = false, features = ["std", "che
 scene = { path = "../scene" }
 
 [target.'cfg(target_os = "vita")'.dependencies]
-platform-vita = { path = "../platform-vita", features = ["shacccg"] }
+platform-vita = { path = "../platform-vita", features = ["film-bench", "shacccg"] }
 
 [features]
 default = ["safe-decode"]

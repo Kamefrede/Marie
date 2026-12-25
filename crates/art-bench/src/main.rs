@@ -27,6 +27,9 @@
 //! - `audio FILE DECODER`: decodes a whole file, `symphonia` for an archive path in the mounted set, or
 //!   `sceaudiodec-aac` / `sceaudiodec-mp3` for a `tools bench-prep` file, and reports the speed as x realtime. Both
 //!   decode frame by frame and count the samples without keeping them, as streamed music would.
+//! - `film VARIANT FILE SECONDS`: plays the MP4 `FILE` at 30 frames a second by the product's take rule
+//!   ([`scene::take_movie_frames`]) and writes `film-STEP-VARIANT.csv`, a row a frame from the resume. `VARIANT` says who
+//!   holds the BGM port, where the film's sound goes and when frames are taken (`art_bench::film::Variant`).
 //! - `movie FILE SECONDS`: plays the H.264 MP4 `FILE` through `SceAvPlayer` for up to `SECONDS`, reading it through
 //!   file-replacement callbacks, and draws each decoded frame letterboxed through a `YVU420P2_CSC1` texture pointed
 //!   at the decoder frame. Reports frames shown, late and skipped, the p50/p99 of taking a frame, of submitting its
@@ -87,6 +90,7 @@ mod vita {
     use std::sync::OnceLock;
     use std::sync::atomic::{AtomicBool, Ordering};
 
+    use art_bench::film::{Hold, Out, Variant};
     use art_bench::movie::{Playback, letterbox};
     use art_bench::pack::Inflate;
     use art_bench::scene::{
@@ -98,9 +102,9 @@ mod vita {
     use format::pack::BlockFormat;
     use platform_vita::{
         Archives, AudioCodec, AudioDecoder, AudioOut, DrawProbe, Filter, Mjpeg, Movie, ProbeMemory,
-        ProgramsId, QuadId, Renderer, SceIo, ShaderCompiler, Stage, TexelFormat, TextureId,
-        TextureMemory, decode_webp_into, exit_process, log, place_current_thread, probe_jpeg,
-        probe_thread, process_time_us, vcount, wait_vblank,
+        ProgramsId, QuadId, Renderer, SceIo, ShaderCompiler, SoundRoute, Stage, TexelFormat,
+        TextureId, TextureMemory, VideoFrame, decode_webp_into, exit_process, log,
+        place_current_thread, probe_jpeg, probe_thread, process_time_us, vcount, wait_vblank,
     };
     use res::pack::Plain;
     use res::{DEFAULT_CHUNK, Source, Storage, Vfs};
@@ -262,6 +266,9 @@ mod vita {
             ),
             ["bc1", frames] => bc1_step(renderer, &format!("frame-{index}.ppm"), number(frames)?),
             ["movie", file, seconds] => movie(renderer, file, number(seconds)?),
+            ["film", variant, file, seconds] => {
+                film_step(renderer, index, variant, file, number(seconds)?)
+            }
             ["audio", file, decoder] => audio(mounted.as_ref(), file, decoder),
             ["grain", set, file, load, grains] => grain_step(
                 mounted,
@@ -1023,6 +1030,205 @@ mod vita {
             optional(audio.error),
             ms(closed - t4),
             optional(error),
+        ))
+    }
+
+    /// The mixer's port as the product holds it, fed silence.
+    fn hold_mixer_port(stop: &AtomicBool) -> Result<(), String> {
+        const GRAIN: usize = 512;
+        let port = AudioOut::open(GRAIN, 44_100).map_err(|error| error.to_string())?;
+        let silence = [0; GRAIN * 2];
+        while !stop.load(Ordering::Relaxed) {
+            port.output(&silence).map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }
+
+    fn film_step(
+        renderer: &mut Option<(Renderer, ProgramsId)>,
+        index: usize,
+        name: &str,
+        file: &str,
+        seconds: u64,
+    ) -> Result<String, String> {
+        let variant = Variant::parse(name)?;
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let mixer = variant
+                .is_mixer_on
+                .then(|| scope.spawn(|| hold_mixer_port(&stop)));
+            // The mixer's port is open before the film asks for one, as in the product.
+            for _ in 0..10 {
+                wait_vblank();
+            }
+            let played = film(renderer, &variant, file, seconds);
+            stop.store(true, Ordering::Relaxed);
+            let mixer = mixer.map_or(Ok(()), |mixer| {
+                mixer.join().map_err(|_| "the mixer thread died")?
+            });
+            let (rows, fields) = played?;
+            std::fs::write(format!("{OUT}/film-{index}-{name}.csv"), rows)
+                .map_err(|error| error.to_string())?;
+            Ok(format!(
+                "\"kind\":\"film\",\"variant\":{},{fields},\"mixer_error\":{}",
+                quote(name),
+                mixer
+                    .err()
+                    .map_or_else(|| "null".to_owned(), |error| quote(&error))
+            ))
+        })
+    }
+
+    /// A film paused on its first frame.
+    struct Opened {
+        movie: Movie,
+        first: VideoFrame,
+        packets: Vec<u64>,
+        length: u64,
+        took_us: u64,
+    }
+
+    fn open_film(variant: &Variant, file: &str) -> Result<Opened, String> {
+        let gxm = |error: platform_vita::Error| error.to_string();
+        let full = path(file);
+        let bytes = std::fs::read(&full).map_err(|error| format!("{full}: {error}"))?;
+        let packets = format::mp4::video_packet_times(&bytes).ok_or("no sample times")?;
+        let length = format::mp4::video_length(&bytes).ok_or("no length")?;
+        let len = bytes.len() as u64;
+        drop(bytes);
+        let route = match variant.out {
+            Out::Main => SoundRoute::FILM,
+            Out::SecondBgm => SoundRoute::SECOND_BGM,
+            Out::Unplayed => SoundRoute::NO_PORT,
+        };
+        let storage = Archives::open(SceIo, &[full]).map_err(gxm)?;
+        let asked = process_time_us();
+        let mut movie = Movie::open_on(route, storage, 0, 0, len, variant.gain).map_err(gxm)?;
+        let first = loop {
+            if let Some(first) = movie.take_video() {
+                break first;
+            }
+            if process_time_us() - asked > 5_000_000 {
+                return Err("no first frame in 5 s".to_owned());
+            }
+            wait_vblank();
+        };
+        let took_us = process_time_us() - asked;
+        movie.pause().map_err(gxm)?;
+        Ok(Opened {
+            movie,
+            first,
+            packets,
+            length,
+            took_us,
+        })
+    }
+
+    /// Plays `file` for `seconds` from its resume. Returns the rows and the step's JSON fields.
+    fn film(
+        renderer: &mut Option<(Renderer, ProgramsId)>,
+        variant: &Variant,
+        file: &str,
+        seconds: u64,
+    ) -> Result<(String, String), String> {
+        let gxm = |error: platform_vita::Error| error.to_string();
+        let (renderer, programs) = gpu(renderer).map_err(gxm)?;
+        let Opened {
+            mut movie,
+            first,
+            packets,
+            length,
+            took_us,
+        } = open_film(variant, file)?;
+        let first_ms = first.timestamp_ms;
+        let texture = renderer.movie_texture(None, &first).map_err(gxm)?;
+        let quad = renderer
+            .quad(&letterbox(
+                [first.width, first.height],
+                [first.padded_width(), first.padded_height()],
+            ))
+            .map_err(gxm)?;
+        for _ in 0..4 {
+            renderer.frame(*programs, &[(quad, texture)]).map_err(gxm)?;
+        }
+        movie.resume().map_err(gxm)?;
+        let started = process_time_us();
+        let mut rows = art_bench::film::HEADER.to_owned();
+        let (mut shown, mut empty_gap, mut last_us) = (0, 0, 0);
+        let mut hold = Hold::default();
+        let mut waiting = None;
+        let mut audio_error = None;
+        let mut vblank = vcount();
+        while process_time_us() - started < seconds * 1_000_000 {
+            let clock = process_time_us() - started;
+            let count = scene::movie_packet(&packets, length, clock, true);
+            let asked = variant.holds.then(|| hold.frame(last_us, clock)).flatten();
+            let act = match asked {
+                Some(true) => movie.pause().map(|()| "pause"),
+                Some(false) => movie.resume().map(|()| "resume"),
+                None => Ok(""),
+            }
+            .map_err(gxm)?;
+            let (mut video_ms, mut takes) = (None, 0);
+            if variant.takes_every_vblank {
+                if let Some(frame) = movie.take_video() {
+                    takes = 1;
+                    video_ms = Some(frame.timestamp_ms);
+                    last_us = frame.timestamp_ms.saturating_sub(first_ms) * 1000;
+                    waiting = Some((scene::movie_shown(&packets, shown, last_us), frame));
+                }
+                if let Some((packet, frame)) = waiting.take_if(|(packet, _)| *packet <= count) {
+                    shown = packet;
+                    renderer.movie_texture(Some(texture), &frame).map_err(gxm)?;
+                }
+            } else {
+                takes = scene::take_movie_frames::<String>(
+                    &packets,
+                    count,
+                    &mut shown,
+                    &mut empty_gap,
+                    |second| {
+                        if second {
+                            let _ = renderer.wait_gpu_us();
+                        }
+                        let Some(frame) = movie.take_video() else {
+                            return Ok(None);
+                        };
+                        renderer.movie_texture(Some(texture), &frame).map_err(gxm)?;
+                        video_ms = Some(frame.timestamp_ms);
+                        last_us = frame.timestamp_ms.saturating_sub(first_ms) * 1000;
+                        Ok(Some(last_us))
+                    },
+                )?;
+            }
+            let audio = movie.audio();
+            audio_error = audio_error.or_else(|| movie.take_audio_error());
+            let _ = writeln!(
+                rows,
+                "{clock},{count},{shown},{},{},{},{},{takes},{act}",
+                video_ms.map_or_else(String::new, |ms| ms.to_string()),
+                movie.time_ms(),
+                audio.frames,
+                audio.samples,
+            );
+            renderer.frame(*programs, &[(quad, texture)]).map_err(gxm)?;
+            let step = if variant.takes_every_vblank { 1 } else { 2 };
+            while vcount() - vblank < step {
+                wait_vblank();
+            }
+            vblank = vcount();
+        }
+        // The decoder takes its frames back on close, so the GPU must be done with them first.
+        renderer.release();
+        Ok((
+            rows,
+            format!(
+                "\"first_frame_ms\":{},\"audio_error\":{},\"read_errors\":{},\"frame_alloc_failures\":{}",
+                ms(took_us),
+                audio_error.map_or_else(|| "null".to_owned(), |error| quote(&error)),
+                movie.read_errors(),
+                movie.frame_alloc_failures(),
+            ),
         ))
     }
 

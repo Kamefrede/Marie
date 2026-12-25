@@ -3,6 +3,7 @@
 pub mod bc1;
 pub mod exact;
 pub mod fade;
+pub mod film;
 pub mod glyphs;
 pub mod grain;
 pub mod mips;
