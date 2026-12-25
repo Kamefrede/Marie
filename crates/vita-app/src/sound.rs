@@ -525,12 +525,12 @@ impl Decoder {
         u32::try_from(ms).map_err(|error| error.to_string())
     }
 
-    /// Config's preview `path` (a `WebM`): its sound beside it in `packs.dat`, read whole once.
+    /// Config's preview `path` (a `WebM` below `data/`): its sound beside it in `packs.dat`, read whole once.
     fn preview(&mut self, path: &str) -> Result<Arc<[u8]>, String> {
         if let Some(bytes) = &self.preview {
             return Ok(Arc::clone(bytes));
         }
-        let ogg = format!("{}.ogg", path.trim_end_matches(".webm"));
+        let ogg = format!("data/{}.ogg", path.trim_end_matches(".webm"));
         let entry = self
             .vfs
             .lookup(&ogg)
