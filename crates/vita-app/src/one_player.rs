@@ -219,6 +219,17 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_film_that_runs_ahead_shows_fewer_pictures_than_came_due() {
+        let mut one = OnePlayer::default();
+        for frame in 0..30 {
+            one.stepped("picture:a", frame % 5 == 0, true);
+        }
+        one.stepped("picture:b", true, true);
+        assert_eq!(one.pictures["picture:a"], (6, 30));
+        assert_eq!(one.pictures["picture:b"], (1, 1));
+    }
+
     /// The hardware run's films, each asked for while the one before it shows.
     #[test]
     fn films_right_after_each_other_each_find_a_whole_films_memory() {
