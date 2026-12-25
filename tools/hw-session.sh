@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Drives a hardware session on the owner's Vita through vita-agent, from WSL.
+# Drives a hardware session on a Vita through vita-agent, from WSL.
 #
 #   tools/hw-session.sh check                  serve up, server status, console snapshot, ux0 free space, existing bench
 #                                              folder and data*.dat, game.dat and packs.dat files (read-only)

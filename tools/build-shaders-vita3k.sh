@@ -6,13 +6,13 @@
 #
 # A shader's stage comes from its name: *_v is a vertex shader, *_f a fragment shader. The shaders in PRECISE compile
 # with fast math and fast precision off: their output bytes must be exact.
-# MARIE_LIBSHACCCG: the owner's libshacccg.suprx (default /mnt/d/Vita/libshacccg.suprx). It is Sony's code: it is
-# copied into the run's temporary folder only, never into the repository.
+# MARIE_LIBSHACCCG (required): your own Vita's libshacccg.suprx. It is Sony's code: it is copied into the run's
+# temporary folder only, never into the repository.
 # MARIE_KEEP: when set, the run's folder (Vita3K log, results.jsonl) is kept and printed.
 set -euo pipefail
 (($# >= 1)) || { sed -n 4,10p "$0" >&2; exit 2; }
 cd "$(dirname "$0")/.."
-suprx="${MARIE_LIBSHACCCG:-/mnt/d/Vita/libshacccg.suprx}"
+suprx="${MARIE_LIBSHACCCG:?set it to the path of your libshacccg.suprx}"
 sources=crates/vita-app/shaders
 shipped="$sources/shacccg"
 PRECISE=(gfx_filtered_f)

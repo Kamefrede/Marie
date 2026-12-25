@@ -1,5 +1,5 @@
-// gfx::Program::Filtered's bake: one texel, point-sampled, run through the PC's inv or col filter
-// (research/picture-filters.md), as render-wgpu's `filtered`. vParameter is kind (1 inv, 2 col) | weight << 3;
+// gfx::Program::Filtered's bake: one texel, point-sampled, run through the PC's inv or col filter,
+// as render-wgpu's `filtered`. vParameter is kind (1 inv, 2 col) | weight << 3;
 // `table` is col's 256x1 table, gfx::Filter::table. Every value is a float: bytes must come out exact.
 float3 div255(float3 t)
 {

@@ -18,7 +18,7 @@
 # MARIE_RECORDER_LABEL=<label> plays that script label where title.nut first plays `maliescenario` (after the logo, or
 # New Game), through the exe's own playLabel entry (recorder/proxy/src/label.rs).
 # MARIE_RECORDER_DRAWLIST=1 (Wine runs) logs the draw list: every Direct3D draw call, every sprite quad and a
-# per-Present summary (research/drawlist.md).
+# per-Present summary.
 # Each run's trace is copied to $MARIE_EVIDENCE (default: this script's directory) as run-<n>-trace.jsonl, and the
 # proxy's glyph dumps (game folder glyphs/) as glyphs-<n>/.
 #
@@ -26,7 +26,7 @@
 # $MARIE_RECORDER_WINE_ROOT/prefix (made on first use), the game folder $MARIE_RECORDER_WINE_ROOT/fabula (symlinks into
 # the Steam install and r18, real files for what the run writes), and WINEDLLOVERRIDES loads the proxy. The root
 # defaults to ~/.cache/marie/wine; two runs at once need two roots, since each holds its run's wineserver and trace. Wine draws and times
-# frames its own way: research/pc-reference-hooks.md says which Wine traces match the Windows ones.
+# frames its own way, so not every Wine trace matches the Windows one.
 #
 # Run it from a WSL shell that can launch Windows exes. The exe starts through WMI (Win32_Process Create), outside the
 # WSL process tree: a WSL-launched exe never loads DLLs from its own folder, so the proxy would not load.
@@ -88,12 +88,12 @@ else
 fi
 # malie_fabula.exe imports no steam_api.dll, so it needs no steam_appid.txt.
 
-# The route-clear gate (research/pc-data.md) builds %APPDATA%\<BRAND>\<TITLE>\save\global.dat. It reads BRAND and
+# The route-clear gate builds %APPDATA%\<BRAND>\<TITLE>\save\global.dat. It reads BRAND and
 # TITLE from malie.ini [SYSTEM] with GetPrivateProfileStringW, which decodes the CP932 file through the system ANSI
 # code page; so the save folder's name depends on that code page. Windows itself resolves the path here.
 if [[ "$wine" == 1 ]]; then
   [[ -f "$WINEPREFIX/system.reg" ]] || { echo "== creating the Wine prefix $WINEPREFIX"; xvfb-run -a wineboot -i > /dev/null 2>&1; }
-  # The exe faults when it finds no sound device, and a run must never play on the owner's speakers: Wine gets only
+  # The exe faults when it finds no sound device, and a run must never play on the PC's speakers: Wine gets only
   # ALSA, whose default device discards what it is sent. ALSA's own `type null` takes samples about 3.7 times faster
   # than real time, so voices ended early; alsa-clock discards them at the stream's rate. dlopen expands $PLATFORM to
   # the loading process's architecture (i686 for the 32-bit winealsa, x86_64 for a 64-bit one), so both are built.

@@ -13,7 +13,7 @@ pictures=(data/picture/bg/bg_01a.dzi data/picture/event/01_a.dzi)
 decoders=(rust-webp rust-webp-scratch c-webp raw hw-jpeg-q90 hw-jpeg-q95 gpu-bc)
 
 echo "# Hardware session 1: art benchmark plan, written by tools/art-bench-plan.sh."
-echo "# Steps in the order that settles most if the session is cut short (docs/hardware-session.md): what hardware never ran"
+echo "# Steps in the order that settles most if the session is cut short: what hardware never ran"
 echo "# first, hw1's repeats after, the likeliest to crash last."
 echo "# GXM draw state first: each variant's sceGxmDraw outcome, in seconds, before any step that needs drawing."
 echo "draw-probe"
