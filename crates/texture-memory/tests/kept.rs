@@ -124,7 +124,7 @@ fn a_block_past_a_frames_share_goes_alone() {
     assert_eq!(kernel.released.get(), 3);
 }
 
-/// Vita3K, 07-skip-normal: with the big blocks spared, 55 textures took a kept block and 746 blocks went back.
+/// `Vita3K`, 07-skip-normal: with the big blocks spared, 55 textures took a kept block and 746 blocks went back.
 #[test]
 fn pictures_blocks_go_back_before_the_copies() {
     let memory = TextureMemory::new(192 * MIB);
