@@ -208,3 +208,56 @@ fn options_and_the_backlog_bake_where_no_frame_reads() {
     assert!(run.story.bakes.late > options);
     assert_eq!(run.gpu.in_flight.writes, []);
 }
+
+/// A skip's page of letters no page before had: a frame bakes one of them, and once all are baked the page draws as it
+/// does at reading speed, which bakes them all on its first frame.
+#[test]
+fn a_skips_new_letters_bake_over_frames_and_end_as_a_readers() {
+    let letters: String = ('À'..='Ï').collect();
+    // The same letters at other places across their pixel, which stand in once the first page is baked.
+    let moved = format!("i{letters}");
+    let whole = Reveal {
+        from: 0,
+        to: usize::MAX,
+        progress: 1.0,
+    };
+    let page = |message| Shown {
+        messages: vec![message],
+        column: SHORT,
+        style: Style::new(None),
+        align: Align::TOP,
+        name: None,
+    };
+    let mut drawn = Vec::new();
+    for hurries in [false, true] {
+        let mut run = Run::new(&[letters.clone(), moved.clone()]);
+        run.story.hurries = hurries;
+        for message in 0..2 {
+            let shown = page(message);
+            run.story.show(&run.exec, &shown, 0..usize::MAX).unwrap();
+            let mut late = run.story.bakes.late;
+            let mut frames = 0;
+            loop {
+                run.frame(Text::Page);
+                let mut quads = Vec::new();
+                run.story.extend(&mut quads, whole, 1.0);
+                let baked = run.story.bakes.late - late;
+                late += baked;
+                if message == 1 {
+                    assert_eq!(quads.len(), 2 * 17, "every letter shows on every frame");
+                }
+                if baked == 0 {
+                    // The sheet holds the glyphs in the order they were baked, so where each stands counts, not its texels.
+                    let corners: Vec<_> = quads.iter().map(|quad| quad.corners).collect();
+                    drawn.push(corners);
+                    break;
+                }
+                frames += 1;
+                assert!(!hurries || baked == 1, "{baked} baked on one frame");
+            }
+            assert!(if hurries { frames > 1 } else { frames == 1 }, "{frames}");
+        }
+        assert_eq!(run.gpu.in_flight.writes, []);
+    }
+    assert_eq!(drawn[..2], drawn[2..]);
+}

@@ -134,13 +134,12 @@ impl Canvas {
             let reach = kernel.len() / 2 * step;
             let mut padded = vec![0.0; self.cells.len() + 2 * reach];
             padded[reach..reach + self.cells.len()].copy_from_slice(&self.cells);
-            for (at, cell) in self.cells.iter_mut().enumerate() {
-                *cell = padded[at..]
-                    .iter()
-                    .step_by(step)
-                    .zip(kernel)
-                    .map(|(value, weight)| value * weight)
-                    .sum();
+            self.cells.fill(0.0);
+            // A weight at a time over all the cells: a cell's own sum would wait for each addition before the next.
+            for (tap, weight) in kernel.iter().enumerate() {
+                for (cell, value) in self.cells.iter_mut().zip(&padded[tap * step..]) {
+                    *cell += value * weight;
+                }
             }
         }
     }

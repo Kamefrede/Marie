@@ -3503,6 +3503,7 @@ mod vita {
         ) -> Result<(), String> {
             self.story.colour = engine.text_colour();
             self.story.open_face = engine.open_face();
+            self.story.hurries = engine.skip.on;
             let shown = (engine.reveal(), engine.text_alpha());
             self.story
                 .draw(list, &engine.marks, shown, &mut self.labels, renderer)

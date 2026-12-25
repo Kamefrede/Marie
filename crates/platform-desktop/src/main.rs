@@ -1789,6 +1789,7 @@ impl TextLog {
         let reveal = engine.reveal();
         self.story.colour = engine.text_colour();
         self.story.open_face = engine.open_face();
+        self.story.hurries = engine.skip.on;
         self.story.show(
             exec,
             &engine.shown(),

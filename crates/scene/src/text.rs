@@ -50,7 +50,9 @@ pub fn reveal_ms(records: usize, speed: u32) -> u64 {
 #[must_use]
 pub fn reveal_alpha(index: usize, records: usize, progress: f32) -> f32 {
     let w = 1.0 - REVEAL_SOFTNESS;
-    let span = to_f32_count(records.saturating_sub(1)).mul_add(w, 1.0);
+    // A half of a small whole number is exact, so a plain sum rounds as a fused one, a libm call on the Vita, would.
+    let past_first = to_f32_count(records.saturating_sub(1)) * w;
+    let span = past_first + 1.0;
     let start = to_f32_count(index) * w / span;
     let end = start + 1.0 / span;
     if progress <= start {

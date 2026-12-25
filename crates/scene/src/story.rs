@@ -6,13 +6,13 @@
 //! Positions are display pixels. A glyph stands at a quarter pixel across and a whole pixel down, so its bitmap
 //! ([`glyph::story::bake`]) is drawn one texel to a pixel.
 
-use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
 use glyph::Spacing;
 use glyph::story::{Baked, ITALIC, PLACES, UPRIGHT};
 
+use crate::hash::Map;
 use crate::text::{Align, FONT_SIZE, Item, Picture};
 
 /// The text's size at the script's own [`FONT_SIZE`], and its line pitch.
@@ -476,8 +476,11 @@ pub struct Fonts {
     upright: Font,
     italic: Font,
     symbols: Font,
-    metrics: HashMap<(u32, bool, u32), Metrics>,
-    baked: HashMap<Key, Baked>,
+    metrics: Map<(u32, bool, u32), Metrics>,
+    /// What a glyph's advance changes by before another, in font units: `GPOS` names a pair after a search of each of its
+    /// tables, and a page's pairs come again and again.
+    kerns: Map<(Source, u32, u32), f32>,
+    baked: Map<Key, Baked>,
     pictures: Arc<[Option<Picture>]>,
     pub work: Work,
 }
@@ -493,8 +496,9 @@ impl Fonts {
             upright: Font::new(glyph::Face::new(UPRIGHT)?),
             italic: Font::new(glyph::Face::new(ITALIC)?),
             symbols: Font::new(glyph::Face::new(symbols)?),
-            metrics: HashMap::new(),
-            baked: HashMap::new(),
+            metrics: Map::default(),
+            kerns: Map::default(),
+            baked: Map::default(),
             pictures,
             work: Work::default(),
         })
@@ -549,12 +553,19 @@ impl Fonts {
     }
 
     /// Pixels `left`'s advance changes by before `right`, at `ppem`.
-    fn kern(&self, left: Metrics, right: Metrics, ppem: u32) -> f32 {
+    fn kern(&mut self, left: Metrics, right: Metrics, ppem: u32) -> f32 {
         if left.source != right.source || !matches!(left.source, Source::Upright | Source::Italic) {
             return 0.0;
         }
+        let pair = (left.source, left.index, right.index);
+        let known = self.kerns.get(&pair).copied();
         let font = self.font(left.source);
-        font.pixels(font.spacing.pair(left.index, right.index), ppem)
+        let units = known.unwrap_or_else(|| font.spacing.pair(left.index, right.index));
+        let pixels = font.pixels(units, ppem);
+        if known.is_none() {
+            self.kerns.insert(pair, units);
+        }
+        pixels
     }
 
     /// The bitmaps of glyph `key`, drawn once.
@@ -648,12 +659,21 @@ impl Fonts {
         (metrics, pens)
     }
 
-    /// The letters on each line of `letters`, broken at `width`.
-    fn lines(page: &Page, letters: Range<usize>, pens: &[f32], width: f32) -> Vec<Range<usize>> {
+    /// The letters on each line of `letters`, broken at `width`: the first `most` lines at least.
+    fn lines(
+        page: &Page,
+        letters: Range<usize>,
+        pens: &[f32],
+        width: f32,
+        most: usize,
+    ) -> Vec<Range<usize>> {
         let mut lines = Vec::new();
         let mut first = letters.start;
         let mut may = None;
         for at in letters.clone() {
+            if lines.len() >= most {
+                return lines;
+            }
             let starts = page.paragraphs.contains(&at);
             if starts && at > first {
                 // `at > first`: an empty paragraph leaves no blank line, as on the PC.
@@ -735,7 +755,7 @@ impl Fonts {
         let mut screens = Vec::new();
         let mut from = 0;
         loop {
-            let lines = Self::lines(page, from..page.len(), &pens[from..], column.width);
+            let lines = Self::lines(page, from..page.len(), &pens[from..], column.width, fit + 1);
             let Some(over) = lines.get(fit) else {
                 screens.push(Screen {
                     letters: from..page.len(),
@@ -775,7 +795,13 @@ impl Fonts {
         align: Align,
         (metrics, pens): &(Vec<Metrics>, Vec<f32>),
     ) -> Vec<Placed> {
-        let lines = Self::lines(page, letters.clone(), &pens[letters.start..], column.width);
+        let lines = Self::lines(
+            page,
+            letters.clone(),
+            &pens[letters.start..],
+            column.width,
+            usize::MAX,
+        );
         let pitch = style.pitch.cast_signed();
         let count = i32::try_from(lines.len()).unwrap_or(i32::MAX);
         let mut baseline =

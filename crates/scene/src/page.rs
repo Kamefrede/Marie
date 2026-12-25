@@ -5,14 +5,17 @@
 //! queued frame reads. Played end to end the script fills the sheet twice (`tools text-atlas`): then a second texture takes
 //! over, the first only read by frames already queued.
 
-use std::collections::{HashMap, HashSet};
+use std::borrow::Borrow;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use format::exec::Exec;
 use gfx::{Blend, Program, Quad, Source, TextureId};
 use glyph::Shelves;
 use glyph::raster::Bitmap;
+use glyph::story::PLACES;
 
+use crate::hash::{Map, Set};
 use crate::story::{
     BACKLOG, BACKLOG_NAME, BACKLOG_NAME_STYLE, BASELINE_Y, Column, Fonts, Key, NAME, OPTION_STYLE,
     OptionText, PITCH, Page, Placed, Style, Work,
@@ -29,6 +32,9 @@ pub const OPTION_SHEET_SIZE: u32 = 512;
 /// Glyphs baked a frame ahead of their page. One costs about a millisecond on the Vita (an estimate from counts), so a
 /// frame's stay within a few.
 pub const BAKES_AHEAD: usize = 2;
+/// Glyphs a skip's frame bakes for the text it shows: one took 3 to 5 ms there, and ten 33 ms (session 4,
+/// `09-long-skip`). The rest stand in for a frame or more ([`Story::hurries`]).
+const LATE_BAKES_IN_A_HURRY: usize = 1;
 /// An entry's height past its lines in display pixels, the PC's 27 SVG px, and the last entry's, which ends on the view's
 /// bottom.
 const PAST_LINES: i32 = 20;
@@ -94,6 +100,8 @@ type Cells = Option<[Cell; 2]>;
 enum Ink {
     /// The sheet has not been asked for it yet.
     Unbaked,
+    /// Not baked yet: the same letter's quads at another place across its pixel, half a pixel off at most.
+    StandIn([Quad; 2]),
     /// A space.
     Blank,
     /// Its shadow's and its letter's quads.
@@ -101,9 +109,9 @@ enum Ink {
 }
 
 impl Ink {
-    const fn quads(self) -> Option<[Quad; 2]> {
+    const fn quads(&self) -> Option<&[Quad; 2]> {
         match self {
-            Self::Quads(quads) => Some(quads),
+            Self::Quads(quads) | Self::StandIn(quads) => Some(quads),
             Self::Unbaked | Self::Blank => None,
         }
     }
@@ -117,7 +125,7 @@ struct Glyph {
 
 impl Glyph {
     const fn unbaked(&self) -> bool {
-        matches!(self.ink, Ink::Unbaked)
+        matches!(self.ink, Ink::Unbaked | Ink::StandIn(_))
     }
 }
 
@@ -137,7 +145,7 @@ struct Sheet {
     textures: [Option<TextureId>; 2],
     front: usize,
     shelves: Shelves,
-    cells: HashMap<Key, Cells>,
+    cells: Map<Key, Cells>,
 }
 
 impl Sheet {
@@ -150,7 +158,7 @@ impl Sheet {
             textures: [Some(empty_texture(side, renderer)?), None],
             front: 0,
             shelves: Shelves::new(side),
-            cells: HashMap::new(),
+            cells: Map::default(),
         })
     }
 
@@ -238,29 +246,45 @@ impl Sheet {
         Ok(())
     }
 
+    /// The cells of `key`'s letter at the place across a pixel nearest to its own that is baked.
+    fn stand_in(&self, key: Key) -> Option<&[Cell; 2]> {
+        (0..PLACES)
+            .filter_map(|quarter| {
+                let cells = self.cells.get(&Key { quarter, ..key })?.as_ref()?;
+                Some(((quarter - key.quarter).abs(), cells))
+            })
+            .min_by_key(|&(off, _)| off)
+            .map(|(_, cells)| cells)
+    }
+
     fn ink(&self, placed: &Placed) -> Ink {
         match self.cells.get(&placed.key) {
-            None => Ink::Unbaked,
+            None => self.stand_in(placed.key).map_or(Ink::Unbaked, |cells| {
+                Ink::StandIn(self.quads(placed, cells))
+            }),
             Some(None) => Ink::Blank,
-            Some(Some(cells)) => Ink::Quads(cells.map(|cell| {
-                let [left, top] = [0, 1].map(|axis| placed.origin[axis] + cell.offset[axis]);
-                let [from_x, from_y, to_x, to_y] = cell.texels;
-                let [width, height] = [to_x - from_x, to_y - from_y].map(u32::cast_signed);
-                let [left, top, right, bottom] =
-                    [left, top, left + width, top + height].map(pixels);
-                Quad {
-                    source: Source::Texture(self.texture()),
-                    uv: cell
-                        .texels
-                        .map(|texel| pixels(texel.cast_signed()) / pixels(self.side.cast_signed())),
-                    corners: crate::rect(left, top, right, bottom),
-                    colour: [1.0; 4],
-                    program: Program::Texture,
-                    blend: Blend::Alpha,
-                    pc_texels: None,
-                }
-            })),
+            Some(Some(cells)) => Ink::Quads(self.quads(placed, cells)),
         }
+    }
+
+    fn quads(&self, placed: &Placed, cells: &[Cell; 2]) -> [Quad; 2] {
+        cells.map(|cell| {
+            let [left, top] = [0, 1].map(|axis| placed.origin[axis] + cell.offset[axis]);
+            let [from_x, from_y, to_x, to_y] = cell.texels;
+            let [width, height] = [to_x - from_x, to_y - from_y].map(u32::cast_signed);
+            let [left, top, right, bottom] = [left, top, left + width, top + height].map(pixels);
+            Quad {
+                source: Source::Texture(self.texture()),
+                uv: cell
+                    .texels
+                    .map(|texel| pixels(texel.cast_signed()) / pixels(self.side.cast_signed())),
+                corners: crate::rect(left, top, right, bottom),
+                colour: [1.0; 4],
+                program: Program::Texture,
+                blend: Blend::Alpha,
+                pc_texels: None,
+            }
+        })
     }
 }
 
@@ -390,6 +414,9 @@ pub struct Story {
     pub colour: [f32; 3],
     /// Whether the letters have their shadow: Config's `OpenFace`.
     pub open_face: bool,
+    /// Whether a skip turns the pages: a frame then bakes [`LATE_BAKES_IN_A_HURRY`] of the glyphs it lacks. The others
+    /// show at another place across their pixel, or not at all, until a later frame bakes them.
+    pub hurries: bool,
     pub bakes: Bakes,
 }
 
@@ -434,6 +461,7 @@ impl Story {
             log: Vec::new(),
             colour: [1.0; 3],
             open_face: true,
+            hurries: false,
             bakes: Bakes::default(),
         })
     }
@@ -493,7 +521,8 @@ impl Story {
     }
 
     /// Bakes what the frame draws and is not baked yet: the page's glyphs `reveal` shows, and the name's. After
-    /// [`Self::prepare`] had its frames there is nothing left.
+    /// [`Self::prepare`] had its frames there is nothing left. When the story [hurries](Self::hurries) a few of them only,
+    /// unless `whole`.
     ///
     /// # Errors
     /// When a glyph fails to draw, or `renderer` to write it.
@@ -501,6 +530,7 @@ impl Story {
         &mut self,
         reveal: Reveal,
         window_alpha: f32,
+        whole: bool,
         renderer: &mut R,
     ) -> Result<(), String>
     where
@@ -513,7 +543,13 @@ impl Story {
             .page
             .iter()
             .filter(|glyph| reveal.alpha(glyph.placed.record) > 0.0);
-        let needed = missing(page.chain(&self.name));
+        let mut needed = missing(page.chain(&self.name));
+        if self.hurries && !whole {
+            needed.retain(|key| !self.sheet.cells.contains_key(key));
+            // Those nothing stands in for first.
+            needed.sort_by_key(|&key| self.sheet.stand_in(key).is_some());
+            needed.truncate(LATE_BAKES_IN_A_HURRY);
+        }
         self.bake_late(&needed, renderer)?;
         for glyph in self.page.iter_mut().chain(&mut self.name) {
             if glyph.unbaked() {
@@ -668,7 +704,7 @@ impl Story {
             if alpha <= 0.0 {
                 continue;
             }
-            let quads: Vec<([Quad; 2], f32)> = glyphs
+            let quads: Vec<(&[Quad; 2], f32)> = glyphs
                 .iter()
                 .filter_map(|glyph| Some((glyph.ink.quads()?, alpha)))
                 .collect();
@@ -726,7 +762,7 @@ impl Story {
     }
 
     fn unbaked(&self, keys: Vec<Key>) -> Vec<Key> {
-        let mut seen = HashSet::new();
+        let mut seen = Set::default();
         keys.into_iter()
             .filter(|&key| !self.sheet.cells.contains_key(&key) && seen.insert(key))
             .collect()
@@ -738,11 +774,13 @@ impl Story {
         if self.log.len() == log.len() && both.all(|(entry, logged)| entry.logged() == logged) {
             return;
         }
-        let mut held = core::mem::take(&mut self.log);
+        let mut held = VecDeque::from(core::mem::take(&mut self.log));
         for logged in log {
+            // The log keeps its order, so what comes before the entry found has left it.
             let at = held.iter().position(|entry| entry.logged() == logged);
-            let entry = at.map_or_else(|| Entry::unlaid(logged), |at| held.swap_remove(at));
-            self.log.push(entry);
+            let entry = at.and_then(|at| held.drain(..=at).next_back());
+            self.log
+                .push(entry.unwrap_or_else(|| Entry::unlaid(logged)));
         }
     }
 
@@ -836,7 +874,7 @@ impl Story {
             .iter()
             .map(|glyph| (glyph, reveal.alpha(glyph.placed.record) * window_alpha));
         let name = self.name.iter().map(|glyph| (glyph, window_alpha));
-        let glyphs: Vec<([Quad; 2], f32)> = page
+        let glyphs: Vec<(&[Quad; 2], f32)> = page
             .chain(name)
             .filter_map(|(glyph, alpha)| {
                 let alpha = crate::pc_alpha(alpha);
@@ -904,10 +942,10 @@ impl Story {
     {
         let labelled = labels.draw(&label_groups(marks), renderer)?;
         let turns = self.bakes.turns;
-        self.bake_marks(marks, reveal, window_alpha, renderer)?;
+        self.bake_marks(marks, (reveal, window_alpha), false, renderer)?;
         if self.bakes.turns != turns {
             // A text baked before the sheet started over lost its place on it.
-            self.bake_marks(marks, reveal, window_alpha, renderer)?;
+            self.bake_marks(marks, (reveal, window_alpha), true, renderer)?;
         }
         let drawn = self.texts(marks, labelled);
         let page = || {
@@ -922,8 +960,8 @@ impl Story {
     fn bake_marks<R: gfx::Renderer>(
         &mut self,
         marks: &[crate::Mark],
-        reveal: Reveal,
-        window_alpha: f32,
+        (reveal, window_alpha): (Reveal, f32),
+        whole: bool,
         renderer: &mut R,
     ) -> Result<(), String>
     where
@@ -931,7 +969,7 @@ impl Story {
     {
         for mark in marks {
             match &mark.text {
-                crate::Text::Page => self.bake_shown(reveal, window_alpha, renderer)?,
+                crate::Text::Page => self.bake_shown(reveal, window_alpha, whole, renderer)?,
                 crate::Text::Backlog { entries, .. } => self.bake_log(entries.clone(), renderer)?,
                 crate::Text::Options(options) => self.bake_options(options, renderer)?,
                 crate::Text::Labels(_) => {}
@@ -979,25 +1017,25 @@ impl Story {
 /// Adds `glyphs`, each at its opacity: every shadow when `shadowed`, then every letter.
 fn push(
     display: &mut Vec<Quad>,
-    glyphs: &[([Quad; 2], f32)],
+    glyphs: &[(impl Borrow<[Quad; 2]>, f32)],
     [red, green, blue]: [f32; 3],
     shadowed: bool,
 ) {
     if shadowed {
-        display.extend(glyphs.iter().map(|&([shadow, _], alpha)| Quad {
-            colour: [0.0, 0.0, 0.0, alpha],
-            ..shadow
+        display.extend(glyphs.iter().map(|(quads, alpha)| Quad {
+            colour: [0.0, 0.0, 0.0, *alpha],
+            ..quads.borrow()[0]
         }));
     }
-    display.extend(glyphs.iter().map(|&([_, letter], alpha)| Quad {
-        colour: [red, green, blue, alpha],
-        ..letter
+    display.extend(glyphs.iter().map(|(quads, alpha)| Quad {
+        colour: [red, green, blue, *alpha],
+        ..quads.borrow()[1]
     }));
 }
 
 /// The glyphs of `glyphs` with no quads yet.
 fn missing<'a>(glyphs: impl Iterator<Item = &'a Glyph>) -> Vec<Key> {
-    let mut seen = HashSet::new();
+    let mut seen = Set::default();
     glyphs
         .filter(|glyph| glyph.unbaked())
         .map(|glyph| glyph.placed.key)
