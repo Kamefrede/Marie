@@ -188,6 +188,15 @@ struct Paced {
     early: Vec<(String, Result<Decoded, String>)>,
 }
 
+/// How fast pictures load and copies bake.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Pace {
+    /// All on the frame that asks.
+    #[default]
+    AtOnce,
+    Vita,
+}
+
 /// The frames a picture takes under `--vita-pace`, one after the other as on the Vita's one worker.
 const PACED_LOAD_FRAMES: u64 = 4;
 
@@ -225,6 +234,11 @@ impl Paced {
 }
 
 impl Loader {
+    fn set_pace(&mut self, pace: Pace) {
+        self.waits = pace == Pace::AtOnce;
+        self.paced = (pace == Pace::Vita).then(Paced::default);
+    }
+
     fn read(&mut self, path: &str) -> Result<Vec<u8>, String> {
         let bytes = read(&self.vfs, path)?;
         self.read[0] += 1;
@@ -1295,10 +1309,7 @@ fn run(
     fs::create_dir_all(out).map_err(|error| format!("{}: {error}", out.display()))?;
     let text_out = Box::new(create(&out.join("text.jsonl"))?);
     let mut loader = Loader::start(&vfs, packs, renderer);
-    if options.vita_pace {
-        loader.waits = false;
-        loader.paced = Some(Paced::default());
-    }
+    loader.set_pace(options.pace);
     let mut recorder = options
         .drawlist
         .as_ref()
@@ -2117,7 +2128,7 @@ struct Options {
     /// shows, in the logo or the title, skips nothing: a screen takes it.
     skip_from: Option<u64>,
     /// Whether pictures load and copies bake at about the Vita's pace.
-    vita_pace: bool,
+    pace: Pace,
     /// `--skip-after-page <ms>`: the skip button is held from that long after the first `_ms_page` or `_ms_pause` call
     /// on, as the PC recordings' plans hold Ctrl (`on-call _ms_page max 1 after 300`, the same for `_ms_pause`). Needs
     /// `--at-pages` or `--at-frames`.
@@ -2393,7 +2404,7 @@ fn cli(all: &[String]) -> Result<(), String> {
                 args = rest;
             }
             [flag, rest @ ..] if flag == "--vita-pace" => {
-                options.vita_pace = true;
+                options.pace = Pace::Vita;
                 args = rest;
             }
             [flag, rest @ ..] if flag == "--play" => {
