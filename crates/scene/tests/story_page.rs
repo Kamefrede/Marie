@@ -506,3 +506,26 @@ fn a_page_names_its_characters_in_the_reveals_order() {
     assert_eq!(page.codes(), codes);
     assert_eq!(page.records(), codes.len());
 }
+
+/// A skip's frame, which typesets a page no frame before had, leaves the backlog's entry to a frame that shows it again.
+#[test]
+fn a_backlog_entry_waits_while_a_new_page_is_laid_out() {
+    let exec = exec(&["ab", "cd"]);
+    let mut text = story();
+    let logged = [scene::page::Logged {
+        messages: &[1],
+        name: None,
+        flags: 0,
+    }];
+    let mut layouts = Vec::new();
+    for _ in 0..2 {
+        let before = text.0.work().layouts;
+        text.0.show(&exec, &shown(None), 0..usize::MAX).unwrap();
+        let page = text.0.work().layouts;
+        text.0
+            .prepare(&exec, &[], logged.iter().copied(), 0, &mut Writes(0))
+            .unwrap();
+        layouts.push((page > before, text.0.work().layouts > page));
+    }
+    assert_eq!(layouts, [(true, false), (false, true)]);
+}

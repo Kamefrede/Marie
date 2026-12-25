@@ -358,6 +358,8 @@ pub struct Story {
     letters: core::ops::Range<usize>,
     page: Vec<Glyph>,
     records: usize,
+    /// Whether the last [`Self::show`] laid out a page no frame before had: a skip's, whose frame lays out nothing more.
+    laid_late: bool,
     name: Vec<Glyph>,
     /// The coming pages laid out so far.
     laid: Vec<Laid>,
@@ -409,6 +411,7 @@ impl Story {
             letters: 0..0,
             page: Vec::new(),
             records: 0,
+            laid_late: false,
             name: Vec::new(),
             laid: Vec::new(),
             options: Options::default(),
@@ -442,6 +445,7 @@ impl Story {
                 && (now.column, now.style, now.align) == (shown.column, shown.style, shown.align)
         });
         let ahead = self.laid.iter().find(|laid| laid.shown == *shown);
+        self.laid_late = false;
         if !same_page || letters != self.letters {
             if let Some((records, placed)) =
                 ahead.and_then(|laid| Some((laid.records, laid.screen(&letters)?.to_vec())))
@@ -450,6 +454,7 @@ impl Story {
                 self.page = glyphs(placed);
             } else {
                 let page = Page::new(&shown.items(exec)?);
+                self.laid_late = page.len() > 0;
                 self.records = page.records();
                 let letters = letters.start.min(page.len())..letters.end.min(page.len());
                 self.page = glyphs(self.fonts.place(
@@ -540,7 +545,7 @@ impl Story {
     }
 
     /// One frame's work ahead of the pages `coming`, the shown one first: lays out at most one, or one backlog entry of
-    /// `log`, and bakes up to `budget` glyphs.
+    /// `log`, and bakes up to `budget` glyphs. The backlog's entries wait while a skip has a new page each frame.
     ///
     /// # Errors
     /// When a message is not in the table, a glyph fails to draw, or `renderer` to write it.
@@ -575,7 +580,7 @@ impl Story {
                 }
             }
         }
-        if self.queue.is_empty() {
+        if self.queue.is_empty() && !self.laid_late {
             self.file(exec, log, 1)?;
             let entry = self.log.iter_mut().rev().find(|entry| !entry.baked);
             if let Some(entry) = entry {
