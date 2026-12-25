@@ -11,7 +11,7 @@
 #
 # OUT_DIR gets:
 #   common/       pushed once: game.dat, packs.dat, their manifest and the file `bench`, which makes a benchmark run
-#   runs/NAME/    each run's control files, pushed before that run by `tools/hw-session.sh stage`
+#   runs/NAME/    each run's control files, pushed before that run
 #   pictures.txt  the union of the runs' lists
 #   manifest.sha256
 #

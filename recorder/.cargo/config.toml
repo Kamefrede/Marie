@@ -1,5 +1,0 @@
-[build]
-target = "i686-pc-windows-gnu"
-
-[target.i686-pc-windows-gnu]
-linker = "/usr/bin/i686-w64-mingw32-gcc"
