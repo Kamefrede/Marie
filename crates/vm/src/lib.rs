@@ -1,7 +1,7 @@
 //! The Malie VM, opcode for opcode. Its stack is byte addressed and grows down, and values are 32-bit.
 //!
-//! The PC pushes host pointers for constants and addresses. Marie pushes the same values offset into fixed ranges
-//! ([`DATA_BASE`], [`VAR_BASE`], [`STACK_BASE`]), so natives can tell them apart.
+//! The PC, the original Windows game, pushes host pointers for constants and addresses. Marie pushes the same values
+//! offset into fixed ranges ([`DATA_BASE`], [`VAR_BASE`], [`STACK_BASE`]), so natives can tell them apart.
 
 use std::fmt;
 

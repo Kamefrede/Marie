@@ -668,7 +668,8 @@ impl FileScreen {
         &self.drawn
     }
 
-    /// The pictures asked for no more, drawn or not: they must stay resident.
+    /// Every loaded picture, drawn or not. The screen does not ask for one twice, so the platform must keep them
+    /// resident.
     pub fn held(&self) -> impl Iterator<Item = &Layer> {
         self.resident.iter().map(|(_, layer)| layer)
     }

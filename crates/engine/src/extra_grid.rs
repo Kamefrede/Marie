@@ -189,7 +189,6 @@ impl Grid {
         quads
     }
 
-    /// A grid of one page has no dots.
     fn page_dots(&self, slide: Option<Slide>) -> Vec<Quad> {
         let mut quads = Vec::new();
         if self.pages() == 1 {

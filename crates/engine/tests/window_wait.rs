@@ -260,7 +260,6 @@ fn msgframe_hide_holds_the_next_command(tag: &str) {
     assert_eq!(engine.end, Some(engine::End::Script));
 }
 
-/// The PC's window fades take no time under skip.
 #[test]
 fn skip_shows_and_hides_the_window_at_once() {
     let exec = exec("<cg src='pic' time='1000ms'>");

@@ -40,7 +40,7 @@ pub struct ChoiceScreen {
     plates: Vec<(String, Layer)>,
     ready: bool,
     failed: Vec<String>,
-    /// Reported by the next choice: a story that opens none misses nothing.
+    /// Pictures that failed to load. The next choice reports them.
     unreported: Vec<String>,
     /// The layers last drawn, so their textures stay resident.
     pub layers: Vec<Layer>,

@@ -345,7 +345,6 @@ fn a_story_svg_cg_stands_at_its_saved_cell_after_a_load() {
     );
 }
 
-/// The PC draws a story SVG's `<rect fill=''>` opaque black.
 #[test]
 fn a_story_svgs_empty_fill_draws_black() {
     let exec = exec_tag("<layer id='0' src='blank'>", false);

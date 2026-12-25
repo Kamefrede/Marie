@@ -375,7 +375,6 @@ impl Pictures for OneMovie {
     }
 }
 
-/// Assumed: how the PC's skip passes a movie is not known.
 #[test]
 fn a_movie_ends_a_high_skip_run() {
     let exec = exec_breaking(3, |script| {

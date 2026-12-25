@@ -1,4 +1,4 @@
-//! The page a high skip shows next. The script runs on past it while its pictures load, so its stage is kept here.
+//! The page a high skip shows next. The script runs on past it while its pictures load, so what it shows is kept here.
 
 use std::collections::BTreeMap;
 use std::mem::swap;

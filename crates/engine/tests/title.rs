@@ -584,7 +584,6 @@ fn a_tap_on_load_opens_the_load_screen_and_back_gives_the_title_load_focused() {
     );
 }
 
-/// The PC drops a click in the Load screen's 500 ms open.
 #[test]
 fn a_click_in_the_load_screens_open_is_dropped() {
     let exec = exec();
@@ -2132,7 +2131,7 @@ fn yes_fades_the_box_then_the_screen_and_the_music_to_black_and_ends_the_run() {
     );
 }
 
-/// The PC does this for the menu's Yes; assumed the same for the script's own end.
+/// As the PC does after Yes in the menu's Title.
 #[test]
 fn a_scenario_end_wipes_to_black_hides_the_window_and_holds_before_the_title() {
     let exec = exec();

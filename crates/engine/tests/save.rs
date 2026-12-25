@@ -256,7 +256,8 @@ fn a_choice_loaded_keeps_its_option_texts() {
     assert_eq!(loaded.natives.unanswered_texts(), ["left", "right"]);
 }
 
-/// The fade's end is a frame of the game left behind, which an earlier save would wait hundreds of frames for.
+/// The fade ends at a frame number of the run before the load. A run loaded from an earlier save would wait hundreds
+/// of frames for it.
 #[test]
 fn a_load_during_a_choices_fade_out_runs_on_as_in_a_fresh_engine() {
     let exec = exec();
@@ -707,7 +708,6 @@ fn a_load_shows_the_speakers_name_with_the_window() {
     }
 }
 
-/// The PC drops a click inside the load's window fade.
 #[test]
 fn a_click_in_a_loads_window_fade_is_dropped() {
     let exec = exec();

@@ -1466,7 +1466,6 @@ fn config_opens_from_the_menu_an_option_applies_on_its_click_and_close_gives_the
     assert_eq!(engine.page, [8], "the next advance turns it");
 }
 
-/// The voice speaker takes no pointer on the PC.
 #[test]
 fn the_voice_speaker_takes_no_pointer_and_the_system_se_one_plays_ok() {
     let exec = exec();

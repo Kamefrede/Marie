@@ -90,7 +90,7 @@ impl YesNo {
         Self::of(prompt, true)
     }
 
-    /// It closes [`TIMEOUT`] after `from`, however long its pictures took.
+    /// It closes `TIMEOUT` after `from`, however long its pictures took.
     #[must_use]
     pub fn timed_notice(prompt: String, from: Micros) -> Self {
         Self {

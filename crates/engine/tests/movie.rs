@@ -162,7 +162,6 @@ fn a_film_runs_on_through_a_switch_of_the_aspect_ratio() {
     }
 }
 
-/// The PC's movie wait ends as soon as a skip runs.
 #[test]
 fn a_running_skip_ends_the_movie_at_once_at_either_speed() {
     for high in ["FALSE", "TRUE"] {

@@ -1,4 +1,5 @@
-//! The marks of the page wait, auto and the skip. The PC has none, so they take the look of light's older releases.
+//! The marks of the page wait, auto and the skip. The PC has none, so they look like those in older games of its
+//! studio, light.
 
 use std::f32::consts::TAU;
 

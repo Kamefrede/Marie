@@ -18,7 +18,7 @@ fn exact(key: &str) -> TextureId {
     TextureId(1000 + u32::from(key.as_bytes()[0]))
 }
 
-/// The platform's part: it swaps what the residency tells it to, and holds each drawn frame against the one before.
+/// Plays the platform: it swaps what the residency tells it to, and compares each drawn frame with the one before.
 struct Screen {
     residency: Residency,
     frame: u64,

@@ -1,5 +1,7 @@
 //! The script's natives: `tag` strings and `FrameLayer_SendMessage` codes become [`Command`]s and waits. What the
 //! scene does not take is counted in [`Natives::unknown`].
+//!
+//! In the comments, "the PC" is the original Windows game, whose script engine this crate follows.
 
 mod tag;
 
@@ -290,7 +292,7 @@ pub enum Unknown {
     Native(String),
 }
 
-/// `word` is the id, with [`OPTION_ENABLED`] when it can be picked. `text` is empty when the argument is not a data
+/// `word` is the id, with `OPTION_ENABLED` when it can be picked. `text` is empty when the argument is not a data
 /// string.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChoiceOption {

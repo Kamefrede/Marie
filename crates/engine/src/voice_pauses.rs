@@ -1,5 +1,7 @@
-//! Where auto mode leaves a page's screen under its voice: the middle of a pause in the reading. The install step
-//! finds the pauses. A cut without one leaves by the letters' share.
+//! Where auto mode leaves a page's screen under its voice: the middle of a pause in the reading.
+//!
+//! The install step finds the pauses. A screen that ends at no pause leaves once its share of the voice's letters is
+//! read.
 
 use std::collections::BTreeMap;
 

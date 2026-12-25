@@ -31,7 +31,6 @@ fn a_half_size_root_still_lays_its_image_out_in_the_page() {
     );
 }
 
-/// The PC squeezes a picture taller than its `<image>` box into the box's rows.
 #[test]
 fn a_picture_taller_than_its_box_is_squeezed_into_the_box() {
     let svg = "<svg width='400' height='300'><g transform='scale(0.5) translate(0 0)'>\
@@ -84,7 +83,6 @@ fn a_one_rect_picture_svg_covers_the_page_not_the_display() {
     );
 }
 
-/// An SVG drawn by an `<image>` fills the box with its picture's own texels, not its smaller canvas, as on the PC.
 #[test]
 fn a_story_svgs_svg_image_fills_its_box_with_its_own_texels() {
     let (scale, offset) = engine::place_svg_picture(true, ([0.5; 2], [0.0; 2]), None, [753, 63]);

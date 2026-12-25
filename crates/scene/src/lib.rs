@@ -1,4 +1,6 @@
 //! The scene model: layers, tweens and transitions, turned into a [`DrawList`] for one frame time.
+//!
+//! In the comments, "the PC" is the original Windows game, whose picture Marie follows.
 
 pub mod filter;
 mod hash;

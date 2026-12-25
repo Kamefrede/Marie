@@ -166,7 +166,7 @@ impl Passing {
 }
 
 impl Engine<'_> {
-    /// None under a high skip, whose card works for the page it stands on.
+    /// None under a high skip: the memory card is busy with the page the skip stands on.
     pub fn shown_ahead(&self, runs: &[Vec<Command>]) -> Vec<Command> {
         if !self.skip.on || !self.skips_high() {
             return runs.concat();
@@ -301,7 +301,7 @@ impl Engine<'_> {
                 || self.skip.reach == Reach::Choice)
     }
 
-    /// A film with no message after it in sight is loaded.
+    /// A film that no message in sight follows is loaded, since the skip may stop at it.
     pub fn passes_film_ahead(&self, ahead: &[Command], at: usize) -> bool {
         if !self.skip.on {
             return false;

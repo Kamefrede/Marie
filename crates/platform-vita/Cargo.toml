@@ -17,7 +17,7 @@ missing_panics_doc = "allow"
 undocumented_unsafe_blocks = "deny"
 
 [features]
-# Sony's runtime Cg compiler and its weak SceShaccCg import. The product must not carry the import.
+# Sony's runtime Cg compiler and its weak SceShaccCg import. The released app must not carry the import.
 shacccg = []
 film-bench = []
 

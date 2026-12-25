@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use gfx::TextureId;
 
-/// In the Vita's bytes, on the desktop too.
+/// In the bytes the pictures take on the Vita, on the desktop too.
 pub const PICTURE_BUDGET: usize = 192 << 20;
 /// 70 BC3 tiles of 256x256, each with its 128x128 level 1.
 pub const PICTURE_ESTIMATE: usize = 70 * 256 * 256 * 5 / 4;

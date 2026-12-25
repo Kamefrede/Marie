@@ -146,7 +146,7 @@ impl Switches {
     }
 }
 
-/// The row's buttons as the game page names them, and as ours.
+/// The ids of the row's buttons in the game's page, then ours.
 const BRANCH_OPTIONS: [(&str, &str); 2] = [
     ("screen_window_opt", "branch_yes_opt"),
     ("screen_full_opt", "branch_no_opt"),
@@ -344,7 +344,7 @@ fn chara(id: &str) -> Option<&'static str> {
     config::CHARAS.get(number.checked_sub(1)?).copied()
 }
 
-/// The PC's voice and env speakers take no pointer, though their test files exist.
+/// The PC's buttons for the voice and env test sounds take no pointer.
 fn inert(id: &str) -> bool {
     matches!(id, "playvoice_chk" | "playenv_chk")
 }
@@ -372,7 +372,6 @@ fn slider(id: &str) -> Option<&'static str> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Speaker {
     Se,
-    /// The button never stays on.
     SystemSe,
     Movie,
 }
@@ -439,7 +438,7 @@ pub struct ConfigScreen {
     page_live: bool,
     frame: Option<Dialog>,
     pages: Vec<(Page, Dialog)>,
-    /// `buttons` keys by place here.
+    /// `buttons` takes an index into this list as its key.
     ids: Vec<String>,
     buttons: Buttons<usize>,
     /// The layers last drawn, so their pictures stay resident while the screen is open.

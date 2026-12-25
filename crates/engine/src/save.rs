@@ -136,7 +136,7 @@ fn fold_frames(
     Command::MessageFrame { src, visible }
 }
 
-/// A `<layer parent='chara'>` moves the character it names, and message 162's leave drops the other character at its
+/// A `<layer parent='chara'>` moves the character it names. A [`Command::SlotLeave`] drops the other character at its
 /// x.
 fn fold_layer(standing: &mut Vec<(Command, Micros)>, command: &Command) -> Option<Command> {
     match command {

@@ -1,6 +1,7 @@
 use crate::Change;
 
-/// The trace reads a change when its transition ends, seconds after it starts, and a skipped one lasts a frame.
+/// A skipped change lasts one frame, but the trace reads a change only when its transition ends, seconds after its
+/// start. At least this many are kept for it.
 const KEPT: usize = 256;
 
 #[derive(Debug, Default)]

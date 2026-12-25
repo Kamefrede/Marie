@@ -375,7 +375,6 @@ impl Music {
             return;
         };
         playing.held = false;
-        // The held channel's silence is no end: the end waits for the track to sound again.
         playing.sounded = false;
         self.due = None;
         self.audio.push(Audio::MusicHold { held: false });

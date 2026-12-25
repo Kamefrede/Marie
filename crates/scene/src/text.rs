@@ -278,7 +278,7 @@ const EDGE: [[f32; 2]; 8] = [
 ];
 const FILL: [f32; 2] = [1.0, 1.0];
 
-/// Each glyph as the PC draws it: its eight [`EDGE`] copies, then itself moved to [`FILL`]. `unit` is display pixels
+/// Each glyph as the PC draws it: its eight `EDGE` copies, then itself moved to `FILL`. `unit` is display pixels
 /// per glyph rect unit.
 #[must_use]
 pub fn edged(glyphs: &[Quad], fill: [f32; 4], edge: [f32; 4], unit: f32) -> Vec<Quad> {

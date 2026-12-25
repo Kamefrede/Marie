@@ -441,7 +441,6 @@ fn a_cancel_ends_a_wait_on_read_text_or_when_skip_passes_all_and_a_click_never()
     }
 }
 
-/// The PC holds one click and drops the rest.
 #[test]
 fn of_more_clicks_between_segments_only_one_is_held() {
     let exec = waiting_exec();

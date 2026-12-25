@@ -169,7 +169,7 @@ pub struct ExtraScreen {
     frame: Option<Dialog>,
     arrows: Option<Dialog>,
     ids: Vec<String>,
-    /// By place in `ids`. No focus while the grid's cursor holds it.
+    /// Keyed by the index in `ids`. No focus while the grid's cursor holds it.
     buttons: Buttons<usize>,
     grids: [Grid; 3],
     percents: [u32; 3],
@@ -177,7 +177,8 @@ pub struct ExtraScreen {
     cursor: Option<Micros>,
     /// When a click's rise began and the alpha it began from.
     rise: Option<(Micros, f32)>,
-    /// The cursor stays when the pointer leaves the tile for a button, as on the PC.
+    /// The tile the pointer entered last, and when. It stays when the pointer leaves the tile for a button, as on the
+    /// PC.
     hover: Option<(usize, Micros)>,
     turn: Option<Turn>,
     /// The layers last drawn, so their pictures stay resident while the screen is open.

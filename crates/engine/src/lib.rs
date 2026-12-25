@@ -1,5 +1,7 @@
 //! The frame step: the VM runs until it waits or spends its budget, its commands change the scene, and the scene gives
 //! the draw list.
+//!
+//! In the comments, "the PC" is the original Windows game, whose behaviour Marie follows.
 
 pub mod backlog;
 pub mod backlog_screen;
@@ -231,7 +233,8 @@ pub const fn pace(frame: u64, elapsed: Micros) -> Pace {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Clock {
-    /// The device clock counts from the app's launch, so a save's frame 0 lies before its zero.
+    /// The frame at `started`. After a load the frame number is the save's, so it cannot be counted from the clock's
+    /// zero.
     first: u64,
     started: Micros,
     next: u64,
@@ -397,8 +400,8 @@ pub trait Pictures {
 
     fn free(&mut self, _upload: Upload) {}
 
-    /// Marks the calls that follow as lookahead: the platform may refuse one over its byte budget, and pins the rest
-    /// until the next lookahead.
+    /// Marks the calls that follow as lookahead, for pages the player has not reached. The platform may refuse one
+    /// over its byte budget, and pins the rest until the next lookahead.
     fn look_ahead(&mut self, _on: bool) {}
 
     fn exact_pending(&mut self) -> bool {
@@ -798,7 +801,7 @@ impl BakesAhead {
     }
 }
 
-/// Microseconds of submit per MiB of baked copies, measured on hardware.
+/// Microseconds of submit per MiB of baked copies on the Vita.
 const BAKE_DRAW_US: u64 = 12_000;
 
 /// Microseconds of a frame that may pass before baking stops, so that the last bake still fits.
@@ -1069,7 +1072,8 @@ pub struct Engine<'a> {
     prepared: Option<Prepared>,
     menu_ahead: Option<menu::Ahead>,
     marks_art: Option<marks::Art>,
-    /// Held for the one frame the marks take to leave the display, so that a thumbnail lacks them.
+    /// An input held for the one frame that the marks of the page wait, auto and the skip take to leave the display,
+    /// so that a thumbnail lacks them.
     unmarking: Option<Input>,
     pub extra: Option<extra_screen::ExtraScreen>,
     pub story_screen: Option<story_screen::StoryScreen>,
@@ -2146,7 +2150,7 @@ impl<'a> Engine<'a> {
         self.vm.set_result(value).map_err(|error| error.to_string())
     }
 
-    /// The label and the bytes past its start, which still hold when a splice moves the label.
+    /// The label and the bytes past its start. Both still hold when scenes spliced into the script move the label.
     fn choice_place(&self) -> Option<(String, u32)> {
         let label = self.label()?;
         Some((
@@ -3386,7 +3390,7 @@ impl<'a> Engine<'a> {
         Ok(())
     }
 
-    /// The PC draws none of the story under the Save and Load screen or Config.
+    /// As on the PC, none of the story shows under the Save and Load screen, Config or the backlog.
     fn story_covered(&self) -> bool {
         let backlog = matches!(
             &self.backlog_screen,
@@ -3766,7 +3770,8 @@ impl<'a> Engine<'a> {
     }
 
     /// As on the PC, auto waits for a sounding voice to end, else 15 ms a letter plus `10 * (3 * (100 - speed) + 100)`
-    /// ms. A screen cut inside its segment is ours, and leaves once the voice has played its share.
+    /// ms. When a page is split over several screens, which the PC never does, each leaves once the voice has read its
+    /// letters.
     fn turn_auto(&mut self, time: Micros) {
         if !self.passes_unseen() {
             self.split_late();
@@ -4099,7 +4104,7 @@ impl<'a> Engine<'a> {
         !self.in_a_screen() && self.choice().is_none()
     }
 
-    /// The device stays awake for it.
+    /// The device must stay awake while this is true.
     #[must_use]
     pub fn runs_by_itself(&self) -> bool {
         let film = self.rest == Some(Wait::Movie)
@@ -5175,7 +5180,7 @@ impl<'a> Engine<'a> {
             .is_some_and(|mark| message <= mark)
     }
 
-    /// `None` in a label that holds a cut when only the other version's or the shared pages were read.
+    /// `None` in a label that holds a cut when only the shared pages or only this version's own pages were read.
     fn label_state(&self, name: &str) -> Option<Segment> {
         let marked = |edition| self.mark_named(&self.mark_name(name, edition)).is_some();
         let own = if self.flag(ALL_AGES) {
@@ -5524,7 +5529,7 @@ impl<'a> Engine<'a> {
         self.text_alpha_at(prev, prevprev)
     }
 
-    /// A screen's sweep keeps the text, as the page sweeps with the story.
+    /// While a screen wipes in or out, the story still shows in part, so its text does too.
     #[must_use]
     pub fn text_alpha_at(&self, prev: Micros, prevprev: Micros) -> f32 {
         if self.story_covered() && !matches!(self.dialog_sweep, Some(Sweep::Running { .. })) {
@@ -5835,7 +5840,8 @@ impl<'a> Engine<'a> {
         (shown, blur)
     }
 
-    /// A texture `list` samples that [`Self::textures`] misses: the platform may free it while it still shows.
+    /// A texture that `list` samples but [`Self::textures`] lacks. The platform may free such a texture while it still
+    /// shows.
     fn unkept(&self, list: &DrawList) -> Option<TextureId> {
         let kept: HashSet<TextureId> = self.textures().chain([self.scene.white]).collect();
         list.textures().find(|texture| !kept.contains(texture))
@@ -6021,7 +6027,7 @@ impl<'a> Engine<'a> {
         self.hurry_animators((rate - 1) * passed);
     }
 
-    /// The standing tags' starts move with them, so a save keeps its starts on the frame clock.
+    /// The starts of the standing `<layer>` tags move with them, so a save keeps those starts on the frame clock.
     fn hurry_animators(&mut self, extra: Micros) {
         self.camera.hurry(extra);
         self.stories
@@ -7108,7 +7114,7 @@ impl<'a> Engine<'a> {
             return true;
         }
         let (layers, whole) = self.held_scene(time, pictures);
-        // Set while a picture held behind it loads, a filter would show on the picture that one replaces.
+        // A filter set before the next picture has loaded would show on the old picture.
         let early = !whole && matches!(self.held.front(), Some(Command::Filter { .. }));
         self.copies_baked(&layers) && !early
     }
@@ -7364,7 +7370,7 @@ impl<'a> Engine<'a> {
         }
     }
 
-    /// As on the PC, a skipped page marks too. A load's replay marks nothing.
+    /// As on the PC, a skipped page marks too. A scene replayed from Extra marks none of its pictures.
     fn mark_seen(&mut self, command: &Command) {
         let new = match command {
             Command::Cg { src, .. }

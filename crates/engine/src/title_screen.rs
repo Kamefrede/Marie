@@ -599,7 +599,6 @@ mod tests {
 
     #[test]
     fn new_game_at_its_logged_centre_starts_the_story() {
-        // New Game's centre.
         let [x, y] = display(640.0, 430.5);
         assert_eq!(title(false).at(x, y), Some(Button::NewGame));
         assert_eq!(

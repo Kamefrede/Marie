@@ -243,7 +243,7 @@ fn finish(mut engine: Engine<'_>, mut pictures: Slow, mut store: saves::slot::Me
     let saves::system::Found::Read(system) = saves::system::load(&mut store).unwrap() else {
         panic!("no system file");
     };
-    // The screens' own pictures are not this test's.
+    // Missing pictures of the menus and screens do not matter here.
     let screens = |error: &str| {
         error.ends_with("not drawn on this platform yet") || error.contains("no prompt row")
     };

@@ -57,7 +57,7 @@ fn weight(amount: Option<&str>) -> Option<u8> {
     u8::try_from(amount.checked_mul(255)? / 100).ok()
 }
 
-/// `inv <amount>` or `col <name> <amount>`: the smallest amount that gives the weight, a colour outside [`COLOURS`] by
+/// `inv <amount>` or `col <name> <amount>`: the smallest amount that gives the weight, a colour outside `COLOURS` by
 /// its bytes.
 #[must_use]
 pub fn describe(filter: Filter) -> String {

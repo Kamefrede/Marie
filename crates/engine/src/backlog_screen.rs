@@ -35,7 +35,8 @@ pub enum Command {
     Replay(usize, usize),
 }
 
-/// The first opening of the process keeps the list's end. Every later one scrolls the last item into view.
+/// The first opening of the process shows the list's end. Every later one stops at the last line's bottom, 2 px short
+/// of the end, as on the PC.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Opening {
     First,
@@ -68,7 +69,7 @@ pub struct BacklogScreen {
     drag: Option<(f32, f32)>,
     /// How many of the oldest entries are not laid out yet, all above the view.
     pub missing: usize,
-    /// The inputs that wait for them.
+    /// Inputs kept until those entries are laid out.
     pub held: Vec<Input>,
 }
 
@@ -85,8 +86,6 @@ fn on_page(heights: &[f32], lines: &[Vec<[f32; 4]>]) -> (Vec<f32>, Vec<Vec<[f32;
 
 impl BacklogScreen {
     /// `svg_heights` and `svg_lines` are in SVG px, the lines from their entry's top.
-    /// Only the first opening of the process stands at the list's end. The PC scrolls every later one to the last
-    /// line's bottom, 2 px short of it.
     #[must_use]
     pub fn new(
         svg_heights: &[f32],
@@ -418,7 +417,7 @@ impl BacklogScreen {
         &self.drawn
     }
 
-    /// One part a call, to spread the load over frames.
+    /// The first call reads the screen's file and the next its frame picture, to spread the load over frames.
     pub fn prepare(dialog: &mut Option<Dialog>, pictures: &mut impl Pictures) {
         if dialog.is_none() {
             *dialog = Dialog::load(pictures, SVG).ok().flatten();
