@@ -63,10 +63,8 @@ pub struct Problem {
 }
 
 impl Sound {
-    /// Starts the decode and mixer threads on `vfs`, the run's `game.dat`; the preview's sound comes from `data/`
-    /// under `dir`.
+    /// Starts the decode and mixer threads on `vfs`, the run's archives.
     pub fn start(
-        dir: &str,
         vfs: Arc<Vfs<Archives>>,
         mut grains: Option<impl Write + Send + 'static>,
     ) -> Result<Self, String> {
@@ -97,7 +95,6 @@ impl Sound {
         let voice_ms = Arc::new(AtomicU32::new(0));
         let mut decoder = Decoder {
             vfs,
-            install: format!("{dir}/install"),
             preview: None,
             feeder,
             streams: Vec::new(),
@@ -297,8 +294,6 @@ enum Fill {
 
 struct Decoder {
     vfs: Arc<Vfs<Archives>>,
-    /// Where `tools vita-install` wrote its files.
-    install: String,
     /// Config's preview sound once read.
     preview: Option<Arc<[u8]>>,
     feeder: Feeder,
@@ -530,18 +525,20 @@ impl Decoder {
         u32::try_from(ms).map_err(|error| error.to_string())
     }
 
-    /// Config's preview `path` (a `WebM` below `data/`): its sound beside it in the install, read whole once.
+    /// Config's preview `path` (a `WebM`): its sound beside it in `packs.dat`, read whole once.
     fn preview(&mut self, path: &str) -> Result<Arc<[u8]>, String> {
         if let Some(bytes) = &self.preview {
             return Ok(Arc::clone(bytes));
         }
-        let ogg = format!(
-            "{}/data/{}.ogg",
-            self.install,
-            path.trim_end_matches(".webm")
-        );
-        let bytes: Arc<[u8]> = std::fs::read(&ogg)
-            .or_else(|_| std::fs::read(&ogg))
+        let ogg = format!("{}.ogg", path.trim_end_matches(".webm"));
+        let entry = self
+            .vfs
+            .lookup(&ogg)
+            .ok_or_else(|| format!("{ogg} is in no archive"))?;
+        let len = usize::try_from(entry.size).map_err(|error| error.to_string())?;
+        let bytes: Arc<[u8]> = self
+            .vfs
+            .read(entry, 0, len)
             .map_err(|error| format!("{ogg}: {error}"))?
             .into();
         self.preview = Some(Arc::clone(&bytes));

@@ -9,19 +9,18 @@
 //! A benchmark run is one whose `ux0:data/marie-bench/` holds a file `bench`: it reads that folder instead, with the
 //! control files below, ends after 3,000 frames unless `frames.txt` says otherwise, and writes its logs to `out/`.
 //!
-//! The folder is the converter's output, copied whole: `game.dat`, the one archive, `data/` and `manifest.sha256`.
-//! Before the engine starts, it is checked: `game.dat`, the manifest and, once per new manifest or `game.dat` size,
-//! every file it lists (its size). A missing `game.dat` or manifest shows the system's message box, naming it and
-//! saying to rerun the converter; a short or missing listed file says the converted files are incomplete, its path
-//! going to the error log. The run ends when the player closes the box.
+//! The folder is the converter's output, copied whole: `game.dat`, `packs.dat` and `manifest.sha256`.
+//! Before the engine starts, it is checked: each archive's size and last bytes against the manifest's. A missing file
+//! shows the system's message box, naming it and saying to rerun the converter; one that is short, or whose end the
+//! copy never wrote, says the converted files are incomplete, its name //! going to the error log. The run ends when the player closes the box.
 //!
 //! Errors a player would report (a panic, the error that ended the run, a save or the system file not read or written, no sound, no pad) go to
 //! `ux0:data/marie/dies-irae/log.txt`, one line each with the app's version; a clean run writes nothing there. Past 64 KiB the
 //! file keeps its first 16 KiB and its newest lines ([`error_log`]). A fatal error after boot shows a message box pointing at that file; a panic only
 //! writes its line.
 //!
-//! It reads `game.dat` (exec.dat, the SVGs, DZIs, PNG pictures, the masks and the sound), and the picture packs and
-//! movies the converter wrote under `data/`. It writes into `out/`: the trace (`trace.jsonl`), the frame each
+//! It reads `game.dat` (exec.dat, the SVGs, DZIs, PNG pictures, the masks and the sound) and `packs.dat`, the picture
+//! packs and movies the converter made. It writes into `out/`: the trace (`trace.jsonl`), the frame each
 //! picture change ends on (`change-N.ppm`, with `compare.txt`), the frame times (`frames.csv`) and `done.txt` last. `frames.txt`, when
 //! present, holds the frame limit. Sound plays from `game.dat`; `frames.csv` counts the mixer's underrun frames so far, and `underruns.csv` gives each
 //! frame and channel that starved; `movies.csv` gives, per frame and playing movie, the packet count its clock asks for,
@@ -73,7 +72,7 @@ mod vita {
     use std::collections::HashMap;
     use std::ffi::CStr;
     use std::fs::{self, File};
-    use std::io::{BufWriter, Read as _, Write as _};
+    use std::io::{BufWriter, Write as _};
     use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex, PoisonError, mpsc};
 
@@ -91,7 +90,8 @@ mod vita {
         Archives, Controls, Keyboard, Message, Movie, Renderer, SceIo, TexelFormat, TextureMemory,
         VideoFrame, exit_process, free_memory, log, place_current_thread, process_time_us, site,
     };
-    use res::pack::{PackLoad, Plain};
+    use res::manifest::MANIFEST;
+    use res::pack::PackLoad;
     use res::picture::{self, Kind};
     use res::{Chunk, Queue, Source as _, Storage, Vfs, next_chunk};
     use scene::page::{BAKES_AHEAD, Story};
@@ -145,7 +145,7 @@ mod vita {
     const FIRST_FRAME_US: u64 = 2_000_000;
     /// Bytes of a movie read first for its box headers. A faststart MP4 puts `moov` first; a longer one is read on to
     /// its end (`mv_11`'s `moov` ends at 2,311, `mv_01e`'s at 278,420).
-    const MOVIE_HEAD: u64 = 64 * 1024;
+    const MOVIE_HEAD: usize = 64 * 1024;
     /// The first read of a short movie's frames file: its header, up to 508 frames' times.
     const FRAMES_HEAD: usize = 4096;
 
@@ -660,22 +660,6 @@ mod vita {
         /// sleep or a stalled frame thread does not use up [`FIRST_FRAME_US`] while the decoder cannot run either.
         polled_us: u64,
         awake_us: u64,
-    }
-
-    /// The open pack files the I/O thread reads, indexed by [`Entry::archive`]: the worker opens a pack into a free
-    /// slot, requests it, and closes it after its last chunk.
-    #[derive(Clone)]
-    struct Packs(Arc<Mutex<Vec<Option<Archives>>>>);
-
-    impl Storage for Packs {
-        fn read_at(&self, archive: u8, offset: u64, buf: &mut [u8]) -> Result<(), String> {
-            let packs = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-            packs
-                .get(usize::from(archive))
-                .and_then(Option::as_ref)
-                .ok_or_else(|| format!("pack slot {archive} is not open"))?
-                .read_at(0, offset, buf)
-        }
     }
 
     /// The frame thread's side of loading: it queues jobs, and uploads what the worker finished (architecture
@@ -1725,14 +1709,13 @@ mod vita {
         }
     }
 
-    /// The decode worker's state: `game.dat` for DZIs and masks, and the queue it requests packs on.
+    /// The decode worker's state: the archives, and the queue it requests packs on.
     struct Worker {
         vfs: Arc<Vfs<Archives>>,
         queue: Arc<Queue>,
-        packs: Packs,
         chunks: mpsc::Receiver<Chunk>,
         /// The tag of the last pack request; each request takes a new one, so a failed request's late chunks are told
-        /// apart from the next request's even when both use the same pack slot.
+        /// apart from the next request's.
         tag: Cell<u32>,
         /// Set when a decode found no texture memory, until its result is sent.
         refused: Cell<bool>,
@@ -1775,7 +1758,7 @@ mod vita {
                     ))
                 }
                 Job::ScreenMovie(path) => {
-                    let frames = format!("{}/{}.frames", dir(), path.trim_end_matches(".webm"));
+                    let frames = format!("{}.frames", path.trim_end_matches(".webm"));
                     short_movie(self, &frames)
                 }
                 Job::Story(path) => self.unit(path),
@@ -1972,7 +1955,7 @@ mod vita {
             self.dzi_level(path, &LEVEL.to_string())
         }
 
-        /// [`Loader::dzi`] from the pack named `pack` in the DZI's install folder.
+        /// [`Loader::dzi`] from the pack named `pack` in the DZI's folder of `packs.dat`.
         fn dzi_level(&self, path: &str, pack: &str) -> Result<(Inflated, u32, u32), String> {
             let bytes = read(&self.vfs, path)?;
             let dzi = Dzi::parse(&bytes).map_err(|error| format!("{path}: {error}"))?;
@@ -1980,46 +1963,22 @@ mod vita {
                 return Err(format!("{path} has no level {LEVEL}"));
             }
             let stem = path.trim_end_matches(".dzi");
-            let pack_path = format!("{}/{stem}/{pack}.mpk", dir());
+            let pack_path = format!("{stem}/{pack}.mpk");
             Ok((self.inflate(&pack_path)?, dzi.width, dzi.height))
         }
 
         /// Requests the pack at `path` from the I/O thread and LZ4-inflates each chunk into texture memory as it
         /// arrives. Each tile is laid out at its stored (power-of-two) size, padding included.
         fn inflate(&self, path: &str) -> Result<Inflated, String> {
-            let len = fs::metadata(path)
-                .map_err(|error| format!("{path}: {error}"))?
-                .len();
-            let size = u32::try_from(len).map_err(|_| format!("{path} is over 4 GiB"))?;
-            let file =
-                Archives::open(SceIo, &[path.to_owned()]).map_err(|error| error.to_string())?;
-            let slot = {
-                let mut packs = self.packs.0.lock().unwrap_or_else(PoisonError::into_inner);
-                let slot = packs
-                    .iter()
-                    .position(Option::is_none)
-                    .unwrap_or(packs.len());
-                let slot = u8::try_from(slot).map_err(|_| "every pack slot is open".to_owned())?;
-                if usize::from(slot) == packs.len() {
-                    packs.push(None);
-                }
-                packs[usize::from(slot)] = Some(file);
-                slot
-            };
-            let entry = Entry {
-                archive: slot,
-                offset: 0,
-                size,
-            };
+            let entry = found(&self.vfs, path)?;
             let tag = self.tag.get().wrapping_add(1);
             self.tag.set(tag);
             let now = process_time_us();
             self.queue.request(tag, entry, now, 0, now);
-            let inflated = self.receive(path, size, tag);
+            let inflated = self.receive(path, entry.size, tag);
             if inflated.is_err() {
                 self.queue.cancel(tag);
             }
-            self.packs.0.lock().unwrap_or_else(PoisonError::into_inner)[usize::from(slot)] = None;
             inflated
         }
 
@@ -2084,26 +2043,24 @@ mod vita {
     /// Opens the H.264 MP4 `tools vita-install` made of movie `path`, playing once. The frame thread waits for its first
     /// frame (`Loader::open_movies`), so this worker never blocks on the decoder.
     fn movie(worker: &Worker, path: &str) -> Result<Decoded, String> {
-        let frames = format!("{}/{}.frames", dir(), path.trim_end_matches(".webm"));
-        if fs::exists(&frames).unwrap_or(false) {
+        let stem = path.trim_end_matches(".webm");
+        let frames = format!("{stem}.frames");
+        if worker.vfs.lookup(&frames).is_some() {
             return short_movie(worker, &frames);
         }
-        let mp4 = format!("{}/{}.mp4", dir(), path.trim_end_matches(".webm"));
-        let len = fs::metadata(&mp4)
-            .map_err(|error| format!("{mp4}: {error}"))?
-            .len();
-        let mut file = File::open(&mp4).map_err(|error| format!("{mp4}: {error}"))?;
-        let mut head = Vec::new();
-        (&mut file)
-            .take(MOVIE_HEAD)
-            .read_to_end(&mut head)
-            .map_err(|error| format!("{mp4}: {error}"))?;
+        let mp4 = format!("{stem}.mp4");
+        let entry = found(&worker.vfs, &mp4)?;
+        let read = |from: usize, to: usize| {
+            worker
+                .vfs
+                .read(entry, from as u64, to.saturating_sub(from))
+                .map_err(|error| format!("{mp4}: {error}"))
+        };
+        let size = usize::try_from(entry.size).map_err(|error| error.to_string())?;
+        let mut head = read(0, MOVIE_HEAD.min(size))?;
         let moov_end =
             format::mp4::moov_end(&head).ok_or_else(|| format!("{mp4}: no movie header"))?;
-        let rest = moov_end.saturating_sub(head.len()) as u64;
-        file.take(rest)
-            .read_to_end(&mut head)
-            .map_err(|error| format!("{mp4}: {error}"))?;
+        head.extend(read(head.len(), moov_end.min(size))?);
         let size = format::mp4::video_size(&head)
             .ok_or_else(|| format!("{mp4}: no video track header"))?;
         let length = format::mp4::video_length(&head)
@@ -2111,27 +2068,32 @@ mod vita {
         let packets = format::mp4::video_packet_times(&head)
             .filter(|packets| !packets.is_empty())
             .ok_or_else(|| format!("{mp4}: no video sample times"))?;
-        let storage = Archives::open(SceIo, &[mp4]).map_err(|error| error.to_string())?;
+        let packs = format!("{}/{}", dir(), res::PACKS);
+        let storage = Archives::open(SceIo, &[packs]).map_err(|error| error.to_string())?;
         if Movie::any_open() {
             return Ok(Decoded::PlayerTaken);
         }
         let gain = f32::from_bits(MOVIE_GAIN.load(Ordering::Relaxed));
-        Ok(match Movie::open(storage, 0, 0, len, gain) {
-            Ok(movie) => Decoded::Movie(movie, size, length, packets),
-            Err(error) => Decoded::NotOpened(error.to_string()),
-        })
+        Ok(
+            match Movie::open(storage, 0, entry.offset, entry.size.into(), gain) {
+                Ok(movie) => Decoded::Movie(movie, size, length, packets),
+                Err(error) => Decoded::NotOpened(error.to_string()),
+            },
+        )
     }
 
     /// Reads short movie `path`'s frames file in one pass: the header, then every frame straight into texture memory.
     fn short_movie(worker: &Worker, path: &str) -> Result<Decoded, String> {
-        let len = fs::metadata(path)
-            .map_err(|error| format!("{path}: {error}"))?
-            .len();
-        let len = usize::try_from(len).map_err(|error| error.to_string())?;
-        let mut file = File::open(path).map_err(|error| format!("{path}: {error}"))?;
+        let entry = found(&worker.vfs, path)?;
+        let len = usize::try_from(entry.size).map_err(|error| error.to_string())?;
+        let read = |from: usize, buf: &mut [u8]| {
+            worker
+                .vfs
+                .read_into(entry, from as u64, buf)
+                .map_err(|error| format!("{path}: {error}"))
+        };
         let mut head = vec![0; FRAMES_HEAD.min(len)];
-        file.read_exact(&mut head)
-            .map_err(|error| format!("{path}: {error}"))?;
+        read(0, &mut head)?;
         let frames = format::frames::Frames::parse(&head, len)
             .map_err(|error| format!("{path}: {error}"))?;
         let mut memory = worker
@@ -2139,8 +2101,7 @@ mod vita {
             .map_err(|error| error.to_string())?;
         let bytes = memory.bytes();
         bytes[..head.len()].copy_from_slice(&head);
-        file.read_exact(&mut bytes[head.len()..len])
-            .map_err(|error| format!("{path}: {error}"))?;
+        read(head.len(), &mut bytes[head.len()..len])?;
         Ok(Decoded::Frames { memory, frames })
     }
 
@@ -2321,6 +2282,11 @@ mod vita {
 
     fn mask_path(name: &str) -> String {
         format!("data/picture/mask/{name}.png")
+    }
+
+    fn found(vfs: &Vfs<Archives>, path: &str) -> Result<Entry, String> {
+        vfs.lookup(path)
+            .ok_or_else(|| format!("{path} is in no archive"))
     }
 
     fn read(vfs: &Vfs<Archives>, path: &str) -> Result<Vec<u8>, String> {
@@ -2549,31 +2515,12 @@ mod vita {
 
     const CONVERTER: &str = "Run the converter again and copy its output.";
 
-    /// The converter's list of what it wrote, a `<sha256>  <bytes>  <path>` line per file, `game.dat` included,
-    /// written last, so its presence means the conversion finished.
-    const MANIFEST: &str = "manifest.sha256";
-    /// What the last full check passed: a hash of the manifest and `game.dat`'s size.
-    const CHECK_STAMP: &str = "install-checked.txt";
-    /// The box for a short or missing file the manifest lists. It names no path: one under `data/` means nothing
-    /// to a player and a long one overflows the box; the path goes to [`ERROR_LOG`].
+    /// The box for a file that is not the one the manifest lists; how it differs goes to [`ERROR_LOG`].
     const INCOMPLETE: &str =
         "The converted files are incomplete.\nRun the converter again and copy all of its output.";
-    /// Shown while a first check runs past [`CHECKING_AFTER_US`].
-    const CHECKING: &str = "Checking the converted files. This runs once after each copy.";
-    const CHECKING_AFTER_US: u64 = 1_000_000;
-    /// How often the busy message gets a frame. Each submit waits for the display: one every 32 files made a
-    /// 0.26 s check take 3.9 s on `Vita3K`.
-    const CHECK_FRAME_US: u64 = 100_000;
 
     /// A folder problem: the line for [`ERROR_LOG`] and the message box's text.
     type Unfit = (String, String);
-
-    /// FNV-1a, 64-bit: names the manifest in [`CHECK_STAMP`].
-    fn fnv(bytes: &[u8]) -> u64 {
-        bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &byte| {
-            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
-        })
-    }
 
     fn black() -> gfx::DrawList {
         gfx::DrawList {
@@ -2585,107 +2532,49 @@ mod vita {
         }
     }
 
-    /// Checks the folder before the engine starts: `game.dat`, the manifest and every file it lists, its size included.
-    ///
-    /// The per-file check runs when [`CHECK_STAMP`] does not match the manifest and `game.dat`'s size, and writes it
-    /// when every file passes; a failed check leaves no stamp. A check that runs past [`CHECKING_AFTER_US`] shows
-    /// [`CHECKING`] until it ends.
-    fn check_folder(renderer: &mut Renderer) -> Result<(), Unfit> {
-        let mut busy = None;
-        let checked = check_files(renderer, &mut busy);
-        if let Some(message) = busy {
-            // Gone before the caller opens a box for what the check found.
-            if let Err(error) = message_box::close(&mut OverBlack(renderer), message) {
-                report(&format!("checking box: {error}"));
-            }
-        }
-        renderer.set_dialog(false);
-        checked
-    }
-
-    /// [`check_folder`]'s check, which leaves in `busy` the box it showed.
-    fn check_files(renderer: &mut Renderer, busy: &mut Option<Message>) -> Result<(), Unfit> {
+    /// Checks the folder before the engine starts: both archives' sizes and last bytes against the manifest's.
+    fn check_folder() -> Result<(), Unfit> {
         let dir = dir();
-        let missing = |file: &str, from: &str| {
-            let message = format!("{file} is missing from {dir}.\n{from}");
+        let started = process_time_us();
+        let missing = |file: &str| {
+            let message = format!("{file} is missing from {dir}.\n{CONVERTER}");
             (message.clone(), message)
         };
-        let game = platform_vita::file_size(&format!("{dir}/{}", res::GAME))
-            .map_err(|_| missing(res::GAME, CONVERTER))?;
-        let started = process_time_us();
-        let manifest =
-            fs::read(format!("{dir}/{MANIFEST}")).map_err(|_| missing(MANIFEST, CONVERTER))?;
-        let stamp = format!("{:016x} {game}\n", fnv(&manifest));
-        let stamp_path = format!("{dir}/{CHECK_STAMP}");
-        if fs::read(&stamp_path).is_ok_and(|old| old == stamp.as_bytes()) {
-            log(&format!(
-                "marie: install check: stamp matches, {} us",
-                process_time_us() - started
-            ));
-            return Ok(());
-        }
-        drop(fs::remove_file(&stamp_path));
-        let incomplete = |problem: String| (problem, INCOMPLETE.to_owned());
-        let mut drawn_us = 0;
-        let mut files = 0_usize;
-        for line in String::from_utf8_lossy(&manifest).lines() {
-            let (size, path) = line
-                .split_once("  ")
-                .and_then(|(_, rest)| rest.split_once("  "))
-                .and_then(|(size, path)| Some((size.parse::<u64>().ok()?, path)))
-                .ok_or_else(|| incomplete(format!("{MANIFEST}: line {} unreadable", files + 1)))?;
-            match platform_vita::file_size(&format!("{dir}/{path}")) {
-                Ok(found) if found == size => {}
-                Ok(found) => {
-                    return Err(incomplete(format!(
-                        "{path}: {found} B, the manifest lists {size} B"
-                    )));
-                }
-                Err(error) => return Err(incomplete(format!("{path}: {error:?}"))),
-            }
-            files += 1;
-            let now = process_time_us();
-            if files % 32 != 0
-                || now - started < CHECKING_AFTER_US
-                || now - drawn_us < CHECK_FRAME_US
-            {
-                continue;
-            }
-            drawn_us = now;
-            if busy.is_none() {
-                match Message::busy(CHECKING) {
-                    Ok(message) => *busy = Some(message),
-                    Err(error) => log(&format!("marie: checking box: {error:?}, asked again")),
-                }
-                renderer.set_dialog(true);
-            }
-            renderer
-                .submit(&black())
-                .map_err(|error| incomplete(format!("check frame: {error:?}")))?;
-        }
-        if let Err(error) = fs::write(&stamp_path, stamp) {
-            report(&format!("{stamp_path}: {error}"));
-        }
+        let size =
+            |file| platform_vita::file_size(&format!("{dir}/{file}")).map_err(|_| missing(file));
+        let sizes = [size(res::GAME)?, size(res::PACKS)?];
+        let manifest = fs::read(format!("{dir}/{MANIFEST}")).map_err(|_| missing(MANIFEST))?;
+        let end = |file: &str, from: u64, len: usize| {
+            let archive = Archives::open(SceIo, &[format!("{dir}/{file}")])
+                .map_err(|error| error.to_string())?;
+            let mut end = vec![0; len];
+            archive.read_at(0, from, &mut end)?;
+            Ok(end)
+        };
+        res::manifest::check(&String::from_utf8_lossy(&manifest), sizes, end)
+            .map_err(|problem| (problem, INCOMPLETE.to_owned()))?;
         log(&format!(
-            "marie: install check: {files} files in {} us",
+            "marie: install check: {} us",
             process_time_us() - started
         ));
         Ok(())
     }
 
     /// `game.dat`, which holds every archive file the Vita reads, sound and story pictures included, in the copy the
-    /// PC's merge makes win.
+    /// PC's merge makes win, and `packs.dat`, what the converter made of the rest.
     fn mount_archives() -> Result<Vfs<Archives>, String> {
         let dir = dir();
+        let files = [res::GAME, res::PACKS];
         let unreadable = |error: &dyn std::fmt::Display| {
             format!(
-                "{} in {dir} cannot be read ({error}).\n{CONVERTER}",
-                res::GAME
+                "{} or {} in {dir} cannot be read ({error}).\n{CONVERTER}",
+                res::GAME,
+                res::PACKS
             )
         };
-        let archives = Archives::open(SceIo, &[format!("{dir}/{}", res::GAME)])
+        let archives = Archives::open(SceIo, &files.map(|file| format!("{dir}/{file}")))
             .map_err(|error| unreadable(&error))?;
-        Vfs::mount(archives, vec![res::GAME_KEY]).map_err(|error| unreadable(&error))
+        Vfs::mount(archives, [Some(res::GAME_KEY), None]).map_err(|error| unreadable(&error))
     }
 
     /// The system's message box over black frames.
@@ -2696,10 +2585,6 @@ mod vita {
 
         fn open(&mut self, text: &str) -> Result<Message, String> {
             Message::open(text).map_err(|error| format!("{error:?}"))
-        }
-
-        fn close(&mut self, message: &mut Message) -> Result<(), String> {
-            message.close().map_err(|error| format!("{error:?}"))
         }
 
         fn gone(&mut self, message: &mut Message) -> Result<bool, String> {
@@ -2723,7 +2608,7 @@ mod vita {
     }
 
     /// Starts the long-lived I/O thread (core 1, serving the need-by queue) and the decode worker, and returns the
-    /// frame thread's loader, the white texture and `game.dat`.
+    /// frame thread's loader, the white texture and the archives.
     fn new_loader(
         mut renderer: Renderer,
         vfs: Vfs<Archives>,
@@ -2736,17 +2621,16 @@ mod vita {
             .make_captures(engine::CAPTURE_SLOTS)
             .map_err(|error| error.to_string())?;
         let queue = Arc::new(Queue::new(CHUNK));
-        let packs = Packs(Arc::new(Mutex::new(Vec::new())));
         let (chunk_sender, chunks) = mpsc::sync_channel(CHUNKS_AHEAD);
         {
             let queue = Arc::clone(&queue);
-            let packs = Plain(packs.clone());
+            let vfs = Arc::clone(&vfs);
             std::thread::spawn(move || {
                 if let Err(error) = place_current_thread(CORE_1, IO_PRIORITY) {
                     log(&format!("marie: I/O thread placement: {error}"));
                 }
                 site(c"I/O thread");
-                queue.serve(&packs, process_time_us, |chunk| {
+                queue.serve(&*vfs, process_time_us, |chunk| {
                     drop(chunk_sender.send(chunk));
                 });
             });
@@ -2756,7 +2640,6 @@ mod vita {
         let worker = Worker {
             vfs: Arc::clone(&vfs),
             queue,
-            packs,
             chunks,
             tag: Cell::new(0),
             refused: Cell::new(false),
@@ -3538,14 +3421,12 @@ mod vita {
             None => false,
         };
         if !grains {
-            return Ok(
-                crate::sound::Sound::start(dir(), Arc::clone(vfs), None::<Spooled>)
-                    .inspect_err(|error| report(&format!("no sound: {error}")))
-                    .ok(),
-            );
+            return Ok(crate::sound::Sound::start(Arc::clone(vfs), None::<Spooled>)
+                .inspect_err(|error| report(&format!("no sound: {error}")))
+                .ok());
         }
         let grains = spooled(spool, &format!("{OUT}/grains.bin"))?;
-        crate::sound::Sound::start(dir(), Arc::clone(vfs), Some(grains))
+        crate::sound::Sound::start(Arc::clone(vfs), Some(grains))
             .map(Some)
             .map_err(|error| {
                 format!("grains.txt asks for the mixer's log, and there is no sound: {error}")
@@ -3772,7 +3653,7 @@ mod vita {
         site(c"renderer");
         let mut renderer = Renderer::new().map_err(|error| error.to_string())?;
         site(c"archive index");
-        let vfs = match check_folder(&mut renderer)
+        let vfs = match check_folder()
             .and_then(|()| mount_archives().map_err(|problem| (problem.clone(), problem)))
         {
             Ok(vfs) => vfs,

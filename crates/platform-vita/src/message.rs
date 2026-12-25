@@ -4,9 +4,9 @@ use std::ffi::CString;
 
 use vitasdk_sys::{
     SCE_COMMON_DIALOG_MAGIC_NUMBER, SCE_COMMON_DIALOG_STATUS_FINISHED,
-    SCE_MSG_DIALOG_BUTTON_TYPE_NONE, SCE_MSG_DIALOG_BUTTON_TYPE_OK, SCE_MSG_DIALOG_MODE_USER_MSG,
-    SceMsgDialogParam, SceMsgDialogUserMessageParam, sceMsgDialogAbort, sceMsgDialogClose,
-    sceMsgDialogGetStatus, sceMsgDialogInit, sceMsgDialogTerm,
+    SCE_MSG_DIALOG_BUTTON_TYPE_OK, SCE_MSG_DIALOG_MODE_USER_MSG, SceMsgDialogParam,
+    SceMsgDialogUserMessageParam, sceMsgDialogAbort, sceMsgDialogGetStatus, sceMsgDialogInit,
+    sceMsgDialogTerm,
 };
 
 use crate::{Error, check};
@@ -14,7 +14,7 @@ use crate::{Error, check};
 /// The SDK version `sceMsgDialogParamInit` writes (vitasdk's `message_dialog.h`).
 const SDK_VERSION: u32 = 0x0315_0021;
 
-/// An open message, with an OK button or none. While it runs, [`crate::Renderer::set_dialog`] must be on, so each
+/// An open message, with an OK button. While it runs, [`crate::Renderer::set_dialog`] must be on, so each
 /// frame hands the dialog its colour surface. Dropping it closes it.
 pub struct Message {
     /// Held for the system until the dialog ends; boxed, as the common dialog's magic number is its own address.
@@ -31,22 +31,10 @@ impl Message {
     /// # Errors
     /// When the system refuses the dialog, such as while another common dialog runs.
     pub fn open(text: &str) -> Result<Self, Error> {
-        Self::with_button(text, SCE_MSG_DIALOG_BUTTON_TYPE_OK)
-    }
-
-    /// Opens a message showing `text` with no button, for the app to [`Self::close`] when its work ends.
-    ///
-    /// # Errors
-    /// When the system refuses the dialog, such as while another common dialog runs.
-    pub fn busy(text: &str) -> Result<Self, Error> {
-        Self::with_button(text, SCE_MSG_DIALOG_BUTTON_TYPE_NONE)
-    }
-
-    fn with_button(text: &str, button: u32) -> Result<Self, Error> {
         let text = CString::new(text.replace('\0', " ")).unwrap_or_default();
         // SAFETY: plain data; all zero is `sceMsgDialogUserMessageParam`'s start.
         let mut user: Box<SceMsgDialogUserMessageParam> = Box::new(unsafe { core::mem::zeroed() });
-        user.buttonType = i32::try_from(button).unwrap_or(0);
+        user.buttonType = i32::try_from(SCE_MSG_DIALOG_BUTTON_TYPE_OK).unwrap_or(0);
         user.msg = text.as_ptr().cast();
         // SAFETY: plain data; all zero is `sceMsgDialogParamInit`'s start.
         let mut param: Box<SceMsgDialogParam> = Box::new(unsafe { core::mem::zeroed() });
@@ -72,16 +60,7 @@ impl Message {
         })
     }
 
-    /// Tells the message to close: it is gone once [`Self::poll`] says so, some frames later.
-    ///
-    /// # Errors
-    /// When the system refuses, such as when the message is closing already.
-    pub fn close(&mut self) -> Result<(), Error> {
-        // SAFETY: the dialog was opened by `with_button` and has not ended.
-        check("sceMsgDialogClose", unsafe { sceMsgDialogClose() }).map(drop)
-    }
-
-    /// Whether the message has closed, by the player or by [`Self::close`].
+    /// Whether the player has closed the message.
     ///
     /// # Errors
     /// When the dialog cannot be ended.
