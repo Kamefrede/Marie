@@ -24,7 +24,7 @@ any you find. Your saves keep working in later versions.
 
 1. Install the game from Steam. Unpack the 18+ patch into the game's folder, so that `data4.dat` lies beside `data1.dat`.
 2. Double-click `marie-converter` (`marie-converter.exe` on Windows). It looks for the game in Steam and asks when it cannot find
-   it. Converting takes about 15 minutes on a fast PC. You can stop it at any time: the next start goes on from there.
+   it. Converting takes 15 to 30 minutes on a fast PC. You can stop it at any time: the next start goes on from there.
    - With the Vita connected through VitaShell's USB, it offers to write straight to the memory card. Then skip step 3.
    - Otherwise it asks for a folder on the PC.
 3. Copy the `data` folder and `Dies irae.vpk` to the top of the memory card (`ux0:`) by VitaShell's USB or FTP. This takes 4 to 16
