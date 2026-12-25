@@ -111,9 +111,11 @@ static VITA_SIZES: AtomicBool = AtomicBool::new(false);
 const EMULATED_DECODER: usize = 4 << 20;
 const VITA_DECODER: usize = 15 << 20;
 
+/// The film pool's address, once taken from the kernel.
+static BASE: OnceLock<usize> = OnceLock::new();
+
 /// The film pool's address, taken from the kernel once and kept until the process ends.
 fn film_memory() -> Result<usize, Error> {
-    static BASE: OnceLock<usize> = OnceLock::new();
     static TAKING: Mutex<()> = Mutex::new(());
     let _taking = TAKING.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(&base) = BASE.get() {
@@ -523,10 +525,10 @@ impl Movie {
         }
     }
 
-    /// The film pool's bytes no film holds.
+    /// The film pool's bytes no film holds, none before it is taken.
     #[must_use]
     pub fn free_pool_bytes() -> usize {
-        POOL.free_bytes()
+        BASE.get().map_or(0, |_| POOL.free_bytes())
     }
 
     /// Closes the player, so another movie may open. The last frame taken stays readable until the movie drops.
