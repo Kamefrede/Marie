@@ -197,7 +197,7 @@ fn options_and_the_backlog_bake_where_no_frame_reads() {
         name: Some("Anna"),
         flags: 0,
     });
-    run.story.open_log(&run.exec, entries).unwrap();
+    run.story.open_log(&run.exec, entries, true).unwrap();
     for entry in 0..letters.len() {
         run.frame(Text::Backlog {
             entries: entry..entry + 1,

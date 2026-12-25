@@ -439,6 +439,7 @@ fn the_backlog_stacks_its_entries_by_their_lines() {
         .open_log(
             &exec,
             [entry(&[0], Some(NAME)), entry(&[1], None)].into_iter(),
+            true,
         )
         .unwrap();
     assert_eq!(laid.heights.len(), 2);
@@ -485,7 +486,7 @@ fn a_backlog_entry_boxes_each_line_and_centres_a_centred_pages() {
         entry(&[1], 0),
         entry(&[1], Align::CENTRED.flags()),
     ];
-    let laid = text.0.open_log(&exec, entries.into_iter()).unwrap();
+    let laid = text.0.open_log(&exec, entries.into_iter(), true).unwrap();
 
     assert_eq!(
         laid.lines.iter().map(Vec::len).collect::<Vec<_>>(),

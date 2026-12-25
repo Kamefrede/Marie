@@ -29,7 +29,7 @@ struct Slow {
 }
 
 impl Slow {
-    fn new(delay: u64) -> Self {
+    const fn new(delay: u64) -> Self {
         Self {
             delay,
             frame: 0,
@@ -158,7 +158,7 @@ fn read_to(exec: &Exec, page: u32) -> Stands {
 }
 
 /// Skips with the button held `held` frames from page 0, then waits.
-fn skip<'a>(exec: &'a Exec, read: u32, held: usize, delay: u64) -> (Engine<'a>, Slow) {
+fn skip(exec: &Exec, read: u32, held: usize, delay: u64) -> (Engine<'_>, Slow) {
     let mut engine = boot(exec, read);
     let mut pictures = Slow::new(delay);
     for _ in 0..30 {

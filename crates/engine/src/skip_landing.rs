@@ -93,7 +93,10 @@ impl Engine<'_> {
             asked,
             window,
             shows,
-            unsplit: self.unsplit.then(|| self.reveal_from..self.segment_to),
+            unsplit: self
+                .screens
+                .unsplit
+                .then_some(self.reveal_from..self.segment_to),
         });
     }
 

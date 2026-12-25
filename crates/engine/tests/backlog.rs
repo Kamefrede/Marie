@@ -332,6 +332,7 @@ fn lay_out_backlog(engine: &mut Engine<'_>, exec: &Exec) -> Vec<scene::text::Bac
             }];
             texts.len()
         ],
+        0,
     );
     texts
 }
@@ -1202,4 +1203,112 @@ fn a_shortcut_does_its_menu_buttons_command_with_no_menu() {
     input(&mut engine, engine::Input::Shortcut(backlog));
     assert!(engine.menu.is_none());
     assert!(engine.backlog_wanted().is_some());
+}
+
+/// After a long skip the backlog opens on the entries its view shows and lays the others out a few a frame: each frame
+/// shows what it shows with every entry laid out at once.
+#[test]
+fn a_backlog_opened_after_a_skip_lays_out_a_few_entries_a_frame() {
+    use engine::backlog_screen::{BacklogScreen, Opening};
+    use scene::page::{Entries, Logged, Story};
+
+    let texts: Vec<String> = (1..=CAP)
+        .map(|entry| "The jolly fjord keeps going by. ".repeat(1 + entry * 7 % 9))
+        .collect();
+    let mut script = Script::new();
+    for (message, text) in (0..).zip(&texts) {
+        script.text(text).page(message);
+    }
+    let exec = script.build();
+    let messages: Vec<[u32; 1]> = (0..).take(CAP).map(|message| [message]).collect();
+    let log = || {
+        messages.iter().map(|messages| Logged {
+            messages,
+            name: None,
+            flags: 0,
+        })
+    };
+    let story = || {
+        let font = include_bytes!("../../glyph/fonts/Literata-24.ttf").as_slice();
+        Story::new(font.into(), std::sync::Arc::new([]), &mut Sheets).unwrap()
+    };
+    for opening in [Opening::First, Opening::Later] {
+        let open =
+            |laid: &Entries| BacklogScreen::new(&laid.heights, &laid.lines, &laid.items, opening);
+        let mut all = story();
+        let whole = open(&all.open_log(&exec, log(), true).unwrap());
+        let of_all = all.work().layouts;
+
+        let mut story = story();
+        let laid = story.open_log(&exec, log(), false).unwrap();
+        assert!(laid.missing > 0);
+        assert!(story.work().layouts * 2 < of_all, "the first frame");
+        let mut screen = open(&laid);
+        let mut missing = laid.missing;
+        for frame in 0.. {
+            assert_eq!(screen.selected(), whole.selected());
+            assert!((screen.knob() - whole.knob()).abs() < 0.01, "frame {frame}");
+            let (shown, wanted) = (screen.in_view(), whole.in_view());
+            assert_eq!(shown.len(), wanted.len(), "frame {frame}");
+            for (shown, wanted) in shown.iter().zip(&wanted) {
+                assert!(shown.0 == wanted.0 && (shown.1 - wanted.1).abs() < 0.05);
+                assert!(shown.0 >= missing, "an entry in the view is not laid out");
+            }
+            if missing == 0 {
+                break;
+            }
+            let before = story.work().layouts;
+            let laid = story.open_log(&exec, log(), false).unwrap();
+            assert!(story.work().layouts - before <= of_all / 8, "a later frame");
+            screen.lay_older(&laid.heights, &laid.lines, &laid.items, laid.missing);
+            missing = laid.missing;
+        }
+    }
+}
+
+/// An input waits for the entries not laid out yet, and acts on the frame they come.
+#[test]
+fn an_input_to_a_part_laid_backlog_acts_once_every_entry_is_in() {
+    let exec = exec(2);
+    let mut engine = at_second_wait(&exec);
+    let mut pictures = BacklogPictures { loading: None };
+    input(&mut engine, engine::Input::Back);
+    engine.show_backlog(&[64.0], &[Vec::new()], &[Vec::new()], 1);
+    step(&mut engine, &mut pictures, 40);
+    assert!(!engine.backlog_moves());
+    input(&mut engine, engine::Input::Cancel);
+    assert!(engine.backlog_moves() && engine.backlog_screen.is_some());
+    lay_out_backlog(&mut engine, &exec);
+    step(&mut engine, &mut pictures, 1);
+    assert!(engine.backlog_screen.is_none(), "closed");
+}
+
+struct Sheets;
+
+impl gfx::Renderer for Sheets {
+    type Error = ();
+
+    fn upload(&mut self, _: u32, _: u32, _: &[u8]) -> Result<TextureId, ()> {
+        Ok(TextureId(0))
+    }
+
+    fn update(&mut self, _: TextureId, _: &[u8]) -> Result<(), ()> {
+        Ok(())
+    }
+
+    fn write(&mut self, _: TextureId, _: [u32; 2], _: [u32; 2], _: &[u8]) -> Result<(), ()> {
+        Ok(())
+    }
+
+    fn bake_ahead(&mut self, _: TextureId, _: gfx::Filter) -> Result<(), ()> {
+        Ok(())
+    }
+
+    fn submit(&mut self, _: &gfx::DrawList) -> Result<(), ()> {
+        Ok(())
+    }
+
+    fn read_frame(&mut self) -> Result<Vec<u8>, ()> {
+        Ok(Vec::new())
+    }
 }

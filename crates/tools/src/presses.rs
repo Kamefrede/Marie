@@ -600,7 +600,7 @@ fn show_backlog(engine: &mut Engine) {
         .map(|lines| lines.last().map_or(ENTRY_HEIGHT, |line| line[3]))
         .collect();
     let items: Vec<Vec<BacklogItem>> = voices.iter().map(|&count| entry_items(count)).collect();
-    engine.show_backlog(&heights, &lines, &items);
+    engine.show_backlog(&heights, &lines, &items, 0);
 }
 
 /// An entry's lines, one [`ENTRY_HEIGHT`] high for each of its `voices` (one when it has none).

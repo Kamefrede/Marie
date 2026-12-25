@@ -192,6 +192,7 @@ fn show_backlog(engine: &mut Engine) {
         &vec![100.0; count],
         &vec![Vec::new(); count],
         &vec![Vec::new(); count],
+        0,
     );
 }
 

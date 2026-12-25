@@ -1455,8 +1455,6 @@ pub struct Engine<'a> {
     segment_to: usize,
     /// The screens the page takes: none while [`Run::fonts`] are not set.
     screens: screens::Screens,
-    /// Whether the page's segment waits for its split: a high skip passes it unseen, and `reveal_to` stands at its end.
-    unsplit: bool,
     /// Whether the shown segment was read when it showed: passing its page wait does not recolour it.
     shown_as: Segment,
     /// How many of `page_pauses` the page's `_ms_out`s have reached. Two pauses with no glyph between end two segments,
@@ -2322,7 +2320,6 @@ impl<'a> Engine<'a> {
             reveal_to: 0,
             segment_to: 0,
             screens: screens::Screens::default(),
-            unsplit: false,
             shown_as: Segment::Unread,
             reveal_pauses: 0,
             reveal_start: 0,
@@ -3790,9 +3787,7 @@ impl<'a> Engine<'a> {
         self.close_menu(time, sink);
         self.touch_hold(time, sink);
         let mut resumed = self.end_dialog_sweep(time);
-        if !self.passes_unseen() {
-            self.split_late();
-        }
+        self.backlog_held(sink);
         self.turn_auto(time);
         self.skip_read(time, sink);
         self.play_due_sounds(time, sink);
@@ -3844,7 +3839,6 @@ impl<'a> Engine<'a> {
             lap = Instant::now();
         }
         self.load_page(look_ahead, time, pictures);
-        self.split_shown();
         let drawing = Instant::now();
         self.end_finished(time);
         self.ask_close_mask(pictures);
@@ -3897,7 +3891,8 @@ impl<'a> Engine<'a> {
         }
     }
 
-    /// Loads the pictures of the page the script stands on, then those of the pages ahead when `look_ahead`.
+    /// Loads the pictures of the page the script stands on, then those of the pages ahead when `look_ahead`, and splits a
+    /// page that shows after all.
     fn load_page(&mut self, look_ahead: bool, time: Micros, pictures: &mut impl Pictures) {
         self.fetch_passed(time, pictures);
         self.thaw(time);
@@ -3909,6 +3904,7 @@ impl<'a> Engine<'a> {
             self.look_ahead_now(pictures);
             self.times.ahead_us += micros(ahead.elapsed());
         }
+        self.split_shown();
     }
 
     /// Draws the stage in the shape Config has now, from this frame on: the PC reshapes at once, whatever is on screen.
@@ -4044,30 +4040,57 @@ impl<'a> Engine<'a> {
         }
     }
 
-    /// The backlog's entries, oldest first, while it stands open without their heights.
+    /// The backlog's entries, oldest first, while it stands open without all their heights.
     #[must_use]
     pub fn backlog_wanted(&self) -> Option<impl ExactSizeIterator<Item = &backlog::Entry> + Clone> {
-        matches!(self.backlog_screen, Some(backlog_screen::Open::Wanted))
-            .then(|| self.run.backlog.entries())
+        let wanted = match &self.backlog_screen {
+            Some(backlog_screen::Open::Wanted) => true,
+            Some(backlog_screen::Open::Shown(screen)) => screen.missing > 0,
+            None => false,
+        };
+        wanted.then(|| self.run.backlog.entries())
+    }
+
+    /// Whether the open backlog has an input that waits for every entry's height.
+    #[must_use]
+    pub fn backlog_moves(&self) -> bool {
+        matches!(&self.backlog_screen, Some(backlog_screen::Open::Shown(screen)) if !screen.held.is_empty())
     }
 
     /// Shows the open backlog on its entries' `heights` in SVG px and their `lines` (`[left, top, right, bottom]` from
-    /// each entry's top) with their `items` (each voice's first and last line), laid out by the platform.
+    /// each entry's top) with their `items` (each voice's first and last line), laid out by the platform. The first
+    /// `missing`, above the view, are not laid out yet: the platform hands all in again on the next frames.
     pub fn show_backlog(
         &mut self,
         heights: &[f32],
         lines: &[Vec<[f32; 4]>],
         items: &[Vec<scene::text::BacklogItem>],
+        missing: usize,
     ) {
+        if let Some(backlog_screen::Open::Shown(screen)) = &mut self.backlog_screen {
+            screen.lay_older(heights, lines, items, missing);
+            return;
+        }
         let dialog = match self.prepared.take() {
             Some(Prepared::Backlog(dialog)) => dialog,
             _ => None,
         };
         let screen =
             backlog_screen::BacklogScreen::new(heights, lines, items, self.backlog_opening)
-                .with_dialog(dialog);
+                .with_dialog(dialog)
+                .with_missing(missing);
         self.backlog_screen = Some(backlog_screen::Open::Shown(Box::new(screen)));
         self.backlog_opening = backlog_screen::Opening::Later;
+    }
+
+    /// The inputs the backlog held for its entries' heights, once those are in.
+    fn backlog_held(&mut self, sink: &mut impl Sink) {
+        let Some(backlog_screen::Open::Shown(screen)) = &mut self.backlog_screen else {
+            return;
+        };
+        for input in std::mem::take(&mut screen.held) {
+            self.backlog_input(input, sink);
+        }
     }
 
     /// The open backlog's input: none until its heights are in, then the screen's own.
@@ -4077,6 +4100,10 @@ impl<'a> Engine<'a> {
             return;
         };
         if !screen.ready() {
+            return;
+        }
+        if screen.missing > 0 {
+            screen.held.push(input);
             return;
         }
         let (sound, command) = screen.input(time, input);
@@ -4303,6 +4330,9 @@ impl<'a> Engine<'a> {
     /// `10 * (3 * (100 - speed) + 100)` ms. Ours: a screen cut inside its segment leaves under a voice once the voice has
     /// played its share ([`Engine::screen_leaves_ms`]), and by its letters when the voice's length is not known.
     fn turn_auto(&mut self, time: Micros) {
+        if !self.passes_unseen() {
+            self.split_late();
+        }
         if !self.at_page_wait() {
             return;
         }
@@ -4534,7 +4564,7 @@ impl<'a> Engine<'a> {
             self.skip.due = from + SKIP_NORMAL_PAGE_US + std::mem::take(&mut self.skip.owed);
         }
         // The skip passes the page's later screens with it, split or not.
-        self.unsplit = false;
+        self.screens.unsplit = false;
         if self.cut_by_screen() {
             self.reveal_cut = Some(self.reveal_end());
             self.reveal_to = self.segment_to;
@@ -5970,7 +6000,6 @@ impl<'a> Engine<'a> {
         self.reveal_to = 0;
         self.segment_to = 0;
         self.screens = screens::Screens::default();
-        self.unsplit = false;
         self.reveal_pauses = 0;
         self.reveal_cut = None;
         std::mem::take(&mut self.page)
@@ -6080,9 +6109,8 @@ impl<'a> Engine<'a> {
             .message_window
             .show(!self.voice_only(), time, self.skip.on);
         self.segment_to = to;
-        self.unsplit = self.passes_unseen();
-        if self.unsplit {
-            self.screens = screens::Screens::default();
+        if self.passes_unseen() {
+            self.screens = screens::Screens::unsplit();
         } else {
             self.split_page();
         }
@@ -6117,7 +6145,7 @@ impl<'a> Engine<'a> {
 
     /// Splits a page left unsplit by [`Engine::next_segment`] and stands it on the segment's first screen.
     fn split_late(&mut self) {
-        if std::mem::take(&mut self.unsplit) {
+        if std::mem::take(&mut self.screens.unsplit) {
             self.split_page();
             self.reveal_to = self.screens.end_in(&(self.reveal_from..self.segment_to));
         }

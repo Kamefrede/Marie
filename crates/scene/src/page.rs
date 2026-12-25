@@ -38,6 +38,15 @@ const BAR: [i32; 2] = [5, 34];
 const BAR_TOP_READING: i32 = 0;
 /// The backlog's `log` view on the display, top and bottom: the SVG's 98 and 671.
 const VIEW: [f32; 2] = [75.5, 505.25];
+/// How far past the view the laid entries reach before the backlog opens without the older ones, in display pixels: the
+/// list may open a little above its end.
+const LOG_MARGIN: f32 = 32.0;
+/// The scroll past which the open backlog's knob stands at one place whatever the list's length: 2 px short of the end
+/// is less than a pixel of the knob's 547.
+const LOG_RANGE: f32 = 2.0 * 547.0 * DISPLAY_SCALE;
+/// The entries laid out a frame while the backlog stands open. One takes 1 to 2 ms on the Vita, 7 us a letter
+/// (session 4, `06-skip-high`).
+const LOG_A_FRAME: usize = 2;
 
 /// A page and what the window lays it out by.
 #[derive(Clone, Debug, PartialEq)]
@@ -285,6 +294,8 @@ struct Entry {
     items: Vec<BacklogItem>,
     /// Whether the sheet holds all its glyphs.
     baked: bool,
+    /// Whether it is laid out: until then it has no glyph, and the fewest lines its text can take.
+    laid: bool,
 }
 
 /// A choice's option texts laid out: their glyphs, option after option, each option's end among them.
@@ -335,6 +346,8 @@ pub struct Entries {
     pub heights: Vec<f32>,
     pub lines: Vec<Vec<[f32; 4]>>,
     pub items: Vec<Vec<BacklogItem>>,
+    /// The oldest entries not laid out yet, none of them in the view: their heights are the least they can be.
+    pub missing: usize,
 }
 
 /// What baking cost so far.
@@ -581,8 +594,10 @@ impl Story {
             }
         }
         if self.queue.is_empty() && !self.laid_late {
-            self.file(exec, log, 1)?;
-            let entry = self.log.iter_mut().rev().find(|entry| !entry.baked);
+            self.file(log);
+            self.lay_newest(exec)?;
+            let mut laid = self.log.iter_mut().rev().filter(|entry| entry.laid);
+            let entry = laid.find(|entry| !entry.baked);
             if let Some(entry) = entry {
                 entry.baked = true;
                 let keys = missing(entry.glyphs.iter());
@@ -717,32 +732,42 @@ impl Story {
             .collect()
     }
 
-    /// Lays out up to `most` entries of `log` not laid out yet, and drops those it no longer holds.
-    fn file<'a>(
-        &mut self,
-        exec: &Exec,
-        log: impl ExactSizeIterator<Item = Logged<'a>> + Clone,
-        most: usize,
-    ) -> Result<(), String> {
+    /// Holds an entry for each of `log`, laid out or not yet.
+    fn file<'a>(&mut self, log: impl ExactSizeIterator<Item = Logged<'a>> + Clone) {
         let mut both = self.log.iter().zip(log.clone());
         if self.log.len() == log.len() && both.all(|(entry, logged)| entry.logged() == logged) {
-            return Ok(());
+            return;
         }
         let mut held = core::mem::take(&mut self.log);
-        let mut left = most;
         for logged in log {
-            if let Some(at) = held.iter().position(|entry| entry.logged() == logged) {
-                self.log.push(held.swap_remove(at));
-            } else if left > 0 {
-                left -= 1;
-                let entry = lay_out(&mut self.fonts, exec, logged)?;
-                self.log.push(entry);
-            }
+            let at = held.iter().position(|entry| entry.logged() == logged);
+            let entry = at.map_or_else(|| Entry::unlaid(logged), |at| held.swap_remove(at));
+            self.log.push(entry);
         }
-        Ok(())
     }
 
-    /// Every entry of `log` laid out, for the backlog to open on.
+    /// Lays out the newest entry that is not yet; false when all are.
+    fn lay_newest(&mut self, exec: &Exec) -> Result<bool, String> {
+        let Some(at) = self.log.iter().rposition(|entry| !entry.laid) else {
+            return Ok(false);
+        };
+        self.log[at] = lay_out(&mut self.fonts, exec, self.log[at].logged())?;
+        Ok(true)
+    }
+
+    /// Whether the backlog can open at its end without its older entries: those laid out fill the view, and the list is
+    /// long enough for the knob to stand where the whole list puts it.
+    fn fills_view(&self) -> bool {
+        let height =
+            |entries: &[Entry]| -> i32 { entries.iter().map(|entry| entry.height(false)).sum() };
+        let unlaid = self.log.iter().rposition(|entry| !entry.laid);
+        let laid = &self.log[unlaid.map_or(0, |at| at + 1)..];
+        let view = VIEW[1] - VIEW[0];
+        pixels(height(laid)) > view + LOG_MARGIN && pixels(height(&self.log)) > view + LOG_RANGE
+    }
+
+    /// `log`'s entries for the backlog to open on, at its end: the newest laid out until they fill the view, and on each
+    /// later call [`LOG_A_FRAME`] more; every one when `whole`.
     ///
     /// # Errors
     /// When a message is not in the table.
@@ -750,9 +775,19 @@ impl Story {
         &mut self,
         exec: &Exec,
         log: impl ExactSizeIterator<Item = Logged<'a>> + Clone,
+        whole: bool,
     ) -> Result<Entries, String> {
-        self.file(exec, log, usize::MAX)?;
-        let mut out = Entries::default();
+        self.file(log);
+        if self.fills_view() && !whole {
+            for _ in 0..LOG_A_FRAME {
+                self.lay_newest(exec)?;
+            }
+        }
+        while (whole || !self.fills_view()) && self.lay_newest(exec)? {}
+        let mut out = Entries {
+            missing: self.log.iter().filter(|entry| !entry.laid).count(),
+            ..Entries::default()
+        };
         for (index, entry) in self.log.iter().enumerate() {
             out.heights
                 .push(svg(entry.height(index + 1 == self.log.len())));
@@ -977,6 +1012,20 @@ fn plate(fonts: &mut Fonts, name: Option<&str>) -> Vec<Placed> {
 }
 
 impl Entry {
+    /// `logged` before it is laid out: a line at least.
+    fn unlaid(logged: Logged<'_>) -> Self {
+        Self {
+            messages: logged.messages.to_vec(),
+            name: logged.name.map(str::to_owned),
+            flags: logged.flags,
+            glyphs: Vec::new(),
+            bars: vec![[0; 4]],
+            items: Vec::new(),
+            baked: false,
+            laid: false,
+        }
+    }
+
     fn logged(&self) -> Logged<'_> {
         Logged {
             messages: &self.messages,
@@ -1039,6 +1088,7 @@ fn entry(fonts: &mut Fonts, text: &BacklogText, logged: Logged<'_>) -> Entry {
         bars,
         items,
         baked: false,
+        laid: true,
     }
 }
 

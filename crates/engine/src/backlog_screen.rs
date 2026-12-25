@@ -89,6 +89,22 @@ pub struct BacklogScreen {
     knob_over: KnobOver<()>,
     /// A knob drag: the press's page y and the scroll then.
     drag: Option<(f32, f32)>,
+    /// How many of the oldest entries are not laid out yet, all above the view.
+    pub missing: usize,
+    /// The inputs that wait for them.
+    pub held: Vec<Input>,
+}
+
+/// The entries' heights and lines in page px, from SVG px.
+fn on_page(heights: &[f32], lines: &[Vec<[f32; 4]>]) -> (Vec<f32>, Vec<Vec<[f32; 4]>>) {
+    let line = |line: &[f32; 4]| line.map(|v| v * SVG_SCALE);
+    (
+        heights.iter().map(|height| height * SVG_SCALE).collect(),
+        lines
+            .iter()
+            .map(|lines| lines.iter().map(line).collect())
+            .collect(),
+    )
 }
 
 impl BacklogScreen {
@@ -106,19 +122,7 @@ impl BacklogScreen {
         items: &[Vec<BacklogItem>],
         opening: Opening,
     ) -> Self {
-        let heights: Vec<f32> = svg_heights
-            .iter()
-            .map(|height| height * SVG_SCALE)
-            .collect();
-        let lines = svg_lines
-            .iter()
-            .map(|lines| {
-                lines
-                    .iter()
-                    .map(|line| line.map(|v| v * SVG_SCALE))
-                    .collect()
-            })
-            .collect();
+        let (heights, lines) = on_page(svg_heights, svg_lines);
         let mut screen = Self {
             dialog: None,
             close: Buttons::new([()], None, 0),
@@ -135,12 +139,35 @@ impl BacklogScreen {
             knob_over: KnobOver::default(),
             scroll: 0.0,
             drag: None,
+            missing: 0,
+            held: Vec::new(),
         };
         match screen.selected.filter(|_| opening == Opening::Later) {
             Some(item) => screen.select(item),
             None => screen.scroll = screen.last(),
         }
         screen
+    }
+
+    #[must_use]
+    pub const fn with_missing(mut self, missing: usize) -> Self {
+        self.missing = missing;
+        self
+    }
+
+    /// Takes the entries again, all but the first `missing` laid out by now: those in the view stay where they stand.
+    pub fn lay_older(
+        &mut self,
+        svg_heights: &[f32],
+        svg_lines: &[Vec<[f32; 4]>],
+        items: &[Vec<BacklogItem>],
+        missing: usize,
+    ) {
+        let end = self.last() - self.scroll;
+        (self.heights, self.lines) = on_page(svg_heights, svg_lines);
+        self.items = items.to_vec();
+        self.missing = missing;
+        self.set(self.last() - end);
     }
 
     /// The largest scroll: the list's height less the view's (`0x57d0a0`), 0 when the list fits.

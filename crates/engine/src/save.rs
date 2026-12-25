@@ -444,7 +444,7 @@ impl Engine<'_> {
                 self.frame
             ));
         }
-        if self.unsplit {
+        if self.screens.unsplit {
             return Err(format!(
                 "frame {}: a skip passes the page unseen",
                 self.frame

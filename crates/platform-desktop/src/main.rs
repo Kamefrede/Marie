@@ -1717,10 +1717,12 @@ impl TextLog {
         let Some(entries) = engine.backlog_wanted() else {
             return Ok(());
         };
-        let laid = self
-            .story
-            .open_log(exec, entries.map(engine::backlog::logged))?;
-        engine.show_backlog(&laid.heights, &laid.lines, &laid.items);
+        let laid = self.story.open_log(
+            exec,
+            entries.map(engine::backlog::logged),
+            engine.backlog_moves(),
+        )?;
+        engine.show_backlog(&laid.heights, &laid.lines, &laid.items, laid.missing);
         Ok(())
     }
 

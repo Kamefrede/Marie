@@ -18,6 +18,8 @@ pub struct Screens {
     all: Vec<Screen>,
     /// The letter each of the page's voices starts at.
     voices: Vec<usize>,
+    /// Whether the segment waits for its split: a high skip passes it unseen, and it counts as one screen.
+    pub unsplit: bool,
 }
 
 #[derive(Debug)]
@@ -77,6 +79,15 @@ impl Screens {
             made_for: Some((messages.len(), column, style)),
             all: screens,
             voices: voice_letters,
+            unsplit: false,
+        }
+    }
+
+    /// A page still to be split.
+    pub fn unsplit() -> Self {
+        Self {
+            unsplit: true,
+            ..Self::default()
         }
     }
 

@@ -242,7 +242,9 @@ fn main() -> Result<(), String> {
             name,
             flags: 0,
         });
-    studio.story.open_log(&studio.exec, entries.into_iter())?;
+    studio
+        .story
+        .open_log(&studio.exec, entries.into_iter(), true)?;
     studio.draw(
         "backlog",
         Text::Backlog {
