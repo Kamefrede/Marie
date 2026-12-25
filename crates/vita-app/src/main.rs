@@ -48,6 +48,8 @@
 #[cfg(any(target_os = "vita", test))]
 mod error_log;
 #[cfg(any(target_os = "vita", test))]
+mod exact_swap;
+#[cfg(any(target_os = "vita", test))]
 mod film_sync;
 #[cfg(any(target_os = "vita", test))]
 mod message_box;
@@ -725,6 +727,7 @@ mod vita {
         exact_sources: HashMap<String, ExactSource>,
         /// The exact textures each key holds, swapped with its BC textures: the BC ids draw the exact texels.
         exact_shown: HashMap<String, Vec<TextureId>>,
+        exact_swaps: crate::exact_swap::ExactSwaps,
         /// The frame each waiting key first wanted its exact copy, and the frame a BC load or the busy worker last
         /// kept it waiting: the log names which held a copy back.
         exact_waits: HashMap<String, ExactWait>,
@@ -928,6 +931,7 @@ mod vita {
                 self.slots.remove(&key);
                 self.exact_sources.remove(&key);
                 self.exact_shown.remove(&key);
+                self.exact_swaps.forget(&key);
             }
         }
 
@@ -956,19 +960,19 @@ mod vita {
 
         /// Bakes `texture`'s copy through `filter` ahead of the frame that draws it, when the copy fits beside the
         /// pinned pictures ([`Residency::admit_copy`]). A copy not baked ahead is baked by the draw that names it.
-        fn bake_ahead(&mut self, texture: TextureId, filter: gfx::Filter) -> Result<(), String> {
+        /// Returns the copy's bytes, 0 when it is left to the draw.
+        fn bake_ahead(&mut self, texture: TextureId, filter: gfx::Filter) -> Result<usize, String> {
             let Some(bytes) = self
                 .renderer
                 .copy_bytes(texture)
                 .map_err(|error| error.to_string())?
             else {
-                return Ok(());
+                return Ok(0);
             };
-            if self.residency.admit_copy(texture, filter, bytes) {
-                // A failed bake ahead leaves the copy to the draw.
-                let _ = self.renderer.bake_ahead(texture, filter);
-            }
-            Ok(())
+            // A failed bake ahead leaves the copy to the draw.
+            let baked = self.residency.admit_copy(texture, filter, bytes)
+                && self.renderer.bake_ahead(texture, filter).is_ok();
+            Ok(if baked { bytes } else { 0 })
         }
 
         /// Frees the evicted textures the GPU no longer reads, on every frame, drawn or not: a run of undrawn frames
@@ -1225,6 +1229,7 @@ mod vita {
             }
             self.residency.set_skipping(skipping);
             for key in self.residency.take_exact_dropped() {
+                self.exact_swaps.forget(&key);
                 if let Some(exact) = self.exact_shown.remove(&key) {
                     self.swap(&key, &exact)?;
                     log(&format!(
@@ -1236,8 +1241,9 @@ mod vita {
             }
             while let Ok((key, decoded)) = self.exact_done.try_recv() {
                 self.exact_busy.retain(|busy| *busy != key);
-                self.exact_arrived(key, decoded, covered)?;
+                self.exact_arrived(key, decoded)?;
             }
+            self.swap_ready(covered)?;
             self.count_still();
             self.start_exact(covered)
         }
@@ -1341,7 +1347,6 @@ mod vita {
             &mut self,
             key: String,
             decoded: Result<Exact, NoCopy>,
-            covered: bool,
         ) -> Result<(), String> {
             let made = decoded.and_then(|(memory, layouts)| {
                 self.renderer
@@ -1388,14 +1393,35 @@ mod vita {
                     .sample_levels(texture, PackTile::LEVELS)
                     .map_err(|error| error.to_string())?;
             }
-            self.swap(&key, &textures)?;
-            log(&format!(
-                "marie: exact swap {key} at frame {}, after {} frames in view, covered {covered}",
-                self.frame,
-                self.inexact.stood(&key)
-            ));
-            self.exact_shown.insert(key, textures);
+            let copies = self.renderer.copies().map_err(|error| error.to_string())?;
+            let shown = &self.exact_sources[&key].textures;
+            self.exact_swaps.hold(key, shown, textures, &copies);
             Ok(())
+        }
+
+        /// Swaps in the exact copies whose filtered copies are all baked.
+        fn swap_ready(&mut self, covered: bool) -> Result<(), String> {
+            for (key, textures) in self.exact_swaps.take_ready() {
+                self.swap(&key, &textures)?;
+                log(&format!(
+                    "marie: exact swap {key} at frame {}, after {} frames in view, covered {covered}",
+                    self.frame,
+                    self.inexact.stood(&key)
+                ));
+                self.exact_shown.insert(key, textures);
+            }
+            Ok(())
+        }
+
+        /// Bakes the next filtered copy an exact copy waits for: its bytes, or none when none waits.
+        fn bake_swap(&mut self) -> Result<Option<usize>, String> {
+            let Some((texture, filter)) = self.exact_swaps.next_bake() else {
+                return Ok(None);
+            };
+            // A failed bake ahead leaves the copy to the draw.
+            let _ = self.renderer.bake_ahead(texture, filter);
+            let bytes = self.renderer.copy_bytes(texture);
+            Ok(Some(bytes.map_err(|error| error.to_string())?.unwrap_or(0)))
         }
 
         /// Swaps `key`'s BC textures with `exact`, slot for slot; a second swap undoes the first.
@@ -2719,8 +2745,7 @@ mod vita {
         let queue = Arc::new(Queue::new(CHUNK));
         let (chunk_sender, chunks) = mpsc::sync_channel(CHUNKS_AHEAD);
         {
-            let queue = Arc::clone(&queue);
-            let vfs = Arc::clone(&vfs);
+            let (queue, vfs) = (Arc::clone(&queue), Arc::clone(&vfs));
             std::thread::spawn(move || {
                 if let Err(error) = place_current_thread(CORE_1, IO_PRIORITY) {
                     log(&format!("marie: I/O thread placement: {error}"));
@@ -2806,6 +2831,7 @@ mod vita {
             exact_busy: Vec::new(),
             exact_sources: HashMap::new(),
             exact_shown: HashMap::new(),
+            exact_swaps: crate::exact_swap::ExactSwaps::default(),
             exact_waits: HashMap::new(),
             inexact: Still::default(),
             parts: Parts::default(),
@@ -3906,10 +3932,6 @@ mod vita {
         ))
     }
 
-    /// How much of a frame's own time may be gone before the next bake for a page that waits. A bake costs 1.5 to 5 ms
-    /// here and again up to 1 ms in the submit, so the last one still ends well within the frame.
-    const BAKING_US: u64 = 12_000;
-
     /// Bakes the next copy the lookahead asked for, and while a page waits for its copies as many as the
     /// frame begun at `started` has time for.
     fn bake_ahead(
@@ -3917,11 +3939,18 @@ mod vita {
         loader: &mut Loader,
         started: u64,
     ) -> Result<(), String> {
+        let mut bytes = 0;
+        let has_time = |bytes| engine::time_to_bake(process_time_us() - started, bytes);
         while let Some((texture, filter)) = engine.bake_ahead() {
-            loader.bake_ahead(texture, filter)?;
-            if !engine.page_awaits_bakes() || process_time_us() - started >= BAKING_US {
+            bytes += loader.bake_ahead(texture, filter)?;
+            if !engine.page_awaits_bakes() || !has_time(bytes) {
                 break;
             }
+        }
+        while has_time(bytes)
+            && let Some(baked) = loader.bake_swap()?
+        {
+            bytes += baked;
         }
         Ok(())
     }

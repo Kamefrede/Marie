@@ -185,6 +185,8 @@ pub struct Renderer {
     /// Each filtered picture's copy, baked as the PC bakes it before its upload, by source texture and filter: a
     /// filtered quad draws its copy through the plain programs, so the filter maps texels before they are blended.
     baked: HashMap<(TextureId, Filter), TextureId>,
+    /// The copies draws had to bake, as nobody baked them ahead.
+    pub drawn_bakes: Vec<(TextureId, Filter)>,
     sampler: wgpu::Sampler,
     /// Pictures' sampler: trilinear, as the PC samples its two-level picture textures (row 74).
     pictures: wgpu::Sampler,
@@ -388,6 +390,7 @@ impl Renderer {
             captures: HashMap::new(),
             textures: Vec::new(),
             baked: HashMap::new(),
+            drawn_bakes: Vec::new(),
             sampler,
             pictures,
             pipelines,
@@ -508,6 +511,7 @@ impl Renderer {
         } else {
             let copy = self.bake(picture, filter, encoder)?;
             self.baked.insert((picture, filter), copy);
+            self.drawn_bakes.push((picture, filter));
             copy
         };
         let program = if premultiply {

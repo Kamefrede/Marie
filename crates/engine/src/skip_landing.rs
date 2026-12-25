@@ -11,13 +11,15 @@ use scene::Micros;
 use crate::screens::Screens;
 use crate::skip_pass::{Asked, Frozen};
 use crate::{
-    Back, Camera, Chara, Engine, Pictures, ReaderWait, Shake, Story, Window, nested_textures,
+    Back, Camera, Chara, Engine, Pictures, ReaderWait, Shake, StandIn, Story, Window,
+    nested_textures,
 };
 
 /// The state the story's layers are staged from.
 struct Stage {
     back: Option<Back>,
     cg_filter: Option<gfx::Filter>,
+    stands_in: Option<StandIn>,
     cg_blur: Option<f32>,
     cg_src: Option<String>,
     chara_filter: Option<gfx::Filter>,
@@ -197,6 +199,7 @@ impl Engine<'_> {
         Stage {
             back: self.back.clone(),
             cg_filter: self.cg_filter,
+            stands_in: self.stands_in,
             cg_blur: self.cg_blur,
             cg_src: self.cg_src.clone(),
             chara_filter: self.chara_filter,
@@ -210,6 +213,7 @@ impl Engine<'_> {
     const fn swap_stage(&mut self, stage: &mut Stage) {
         swap(&mut self.back, &mut stage.back);
         swap(&mut self.cg_filter, &mut stage.cg_filter);
+        swap(&mut self.stands_in, &mut stage.stands_in);
         swap(&mut self.cg_blur, &mut stage.cg_blur);
         swap(&mut self.cg_src, &mut stage.cg_src);
         swap(&mut self.chara_filter, &mut stage.chara_filter);

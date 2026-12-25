@@ -436,3 +436,99 @@ fn a_page_whose_copies_were_baked_ahead_starts_when_it_did() {
     assert_eq!(waiting.most_baked, 1, "one a frame, nothing waits");
     assert_eq!(waiting.unbaked, []);
 }
+
+/// Pictures that come in some frames after they are asked for, on a platform that bakes ahead.
+#[derive(Default)]
+struct Slow {
+    asked: std::collections::HashMap<String, u32>,
+}
+
+impl Pictures for Slow {
+    fn picture(&mut self, src: &str) -> Result<Option<Layer>, String> {
+        let asks = self.asked.entry(src.to_owned()).or_default();
+        *asks += 1;
+        let texture = if src.contains("new") { FROWN } else { BACK };
+        Ok((*asks > 20 || texture == BACK).then(|| picture(texture)))
+    }
+
+    fn mask(&mut self, name: &str) -> Result<Option<scene::Mask>, MaskError> {
+        Err(MaskError::Failed(format!("no mask {name}")))
+    }
+
+    fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
+        Fixed.screen(path)
+    }
+
+    fn bakes_ahead(&self) -> bool {
+        true
+    }
+}
+
+/// Plays `steps`, skipping at normal speed when `skips`: every filtered picture drawn, and those drawn with no copy
+/// handed out before.
+fn slow_run(steps: &[Step], skips: bool) -> (Vec<TextureId>, Vec<TextureId>) {
+    let exec = exec(steps);
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    engine.run.mode = engine::Mode::Play;
+    engine.set_config("SkipMode", "all".to_owned());
+    let mut pictures = Slow::default();
+    let (mut offered, mut shown, mut unbaked) = (Vec::new(), Vec::new(), Vec::new());
+    for frame in 0..200 {
+        engine.skip.held = skips && frame >= 10;
+        if !skips && frame % 5 == 0 {
+            engine.input(engine::Input::Confirm, &mut Quiet).unwrap();
+        }
+        let list = engine.step(&mut Quiet, &mut pictures).unwrap();
+        for (texture, program) in drawn(&list) {
+            if let Program::Filtered { filter, .. } = program {
+                shown.push(texture);
+                if !offered.contains(&(texture, filter)) {
+                    unbaked.push(texture);
+                }
+            }
+        }
+        offered.extend(engine.bake_ahead());
+    }
+    (shown, unbaked)
+}
+
+/// Run 07-skip-normal, frame 1298: 24 tiles of the page left behind were baked under the filter of the page to come.
+#[test]
+fn an_old_picture_never_takes_the_filter_of_the_one_that_replaces_it() {
+    let passed = [
+        Step::Tag("<cg src='p' time='0'>"),
+        Step::Pause,
+        Step::Tag("<cg src='black' time='0'>"),
+        Step::Filter(false, "inv 100"),
+        Step::Tag("<cg src='new' time='0'>"),
+        Step::Pause,
+        Step::Pause,
+    ];
+    let held = [
+        Step::Tag("<cg src='p' time='0'>"),
+        Step::Pause,
+        Step::Filter(false, "inv 100"),
+        Step::Tag("<cg src='new' time='0'>"),
+        Step::Pause,
+        Step::Pause,
+    ];
+    for (steps, skips) in [(&passed[..], true), (&held[..], true), (&held[..], false)] {
+        let (shown, unbaked) = slow_run(steps, skips);
+        assert!(shown.contains(&FROWN), "the new picture never showed");
+        assert!(!shown.contains(&BACK), "the old picture took the filter");
+        assert!(unbaked.is_empty(), "drawn before baked: {unbaked:?}");
+    }
+}
+
+/// Run 07-skip-normal, frame 4631: 10 MB of copies on kept blocks took 1 ms to make and the submit 112 ms to draw.
+#[test]
+fn a_frame_bakes_no_more_than_its_submit_can_draw() {
+    const TILE: usize = 256 * 256 * 4 * 5 / 4;
+    let in_a_frame = |make_us: u64| {
+        (0..40)
+            .take_while(|&made: &usize| engine::time_to_bake(make_us * made as u64, made * TILE))
+            .count()
+    };
+    assert_eq!(in_a_frame(0), 4);
+    assert_eq!(in_a_frame(5_000), 2);
+}

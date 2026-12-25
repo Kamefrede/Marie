@@ -11,8 +11,8 @@ use vm::Stop;
 
 use crate::skip_landing::Landing;
 use crate::{
-    Engine, LOOKAHEAD_BUDGET, MaskError, Pictures, Reach, SKIP_HIGH_PAGES, Shown, Silent,
-    back_source, cg_name, config, layer_source,
+    Back, Engine, LOOKAHEAD_BUDGET, MaskError, Pictures, Reach, SKIP_HIGH_PAGES, Shown, Silent,
+    StandIn, back_source, cg_name, config, layer_source,
 };
 use natives::{Command, LayerSource, Wait};
 
@@ -491,12 +491,15 @@ impl Engine<'_> {
                     && let Some(old) = chara.leaving.take()
                 {
                     chara.shown = old;
+                    chara.stands_in = true;
                 }
             }
             _ => {
                 let old = self.back.take();
+                let filter = self.back_filter();
                 self.apply_one(time, sink, &mut Passed);
                 self.back = old;
+                self.stands_in = Some(StandIn { filter });
             }
         }
         self.passing.passed.push(command);
@@ -610,6 +613,12 @@ impl Engine<'_> {
                     place: None,
                     ms: 0,
                 };
+                if let Some(dress) = dress
+                    && let Ok(Some(layer)) = pictures.chara(name, dress, expression)
+                    && !self.baked_through(vec![layer], self.chara_filter)
+                {
+                    return false;
+                }
                 self.chara(&stands, time, pictures)
             }
             Command::Movie { src } => {
@@ -621,7 +630,7 @@ impl Engine<'_> {
                             film.play_once();
                             film.end_movie(time);
                         }
-                        self.back = Some(back);
+                        self.show_back(Some(back));
                     }
                     Err(error) => self.run.missing.push((self.frame, error)),
                 }
@@ -633,7 +642,13 @@ impl Engine<'_> {
                 };
                 match self.cg_source(&src, self.cg_blur, time, pictures) {
                     Ok(None) => return false,
-                    Ok(back) => self.back = back,
+                    Ok(back) => {
+                        let shown = back.iter().flat_map(Back::pictures).cloned().collect();
+                        if !self.baked_through(shown, self.cg_filter) {
+                            return false;
+                        }
+                        self.show_back(back);
+                    }
                     Err(error) => self.run.missing.push((self.frame, error)),
                 }
                 true

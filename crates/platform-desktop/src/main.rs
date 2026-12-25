@@ -160,6 +160,8 @@ struct Loader {
     ahead: bool,
     /// Whether an asked load is waited for, so every run draws the same: a window goes on without it, as the Vita does.
     waits: bool,
+    /// Under `--vita-pace`, the frame each picture still loading is in on, and the decodes done before theirs.
+    paced: Option<Paced>,
     frame: u64,
     /// Every resident movie by the texture it draws into.
     movies: HashMap<TextureId, Player>,
@@ -173,8 +175,53 @@ struct Loader {
     uploaded: u32,
     /// The engine's own uploads it freed, each with the frame it freed it in: the GPU may draw it until that frame ends.
     freed: Vec<(u64, TextureId)>,
+    /// The copies baked ahead since the last `frames.csv` row, and their bytes.
+    baked_ahead: [usize; 2],
     /// The files the frame thread read itself, and their bytes.
     read: [usize; 2],
+}
+
+/// Loads and bakes held to about what the Vita does, by frame count, so a run that waits for them is the same each time.
+#[derive(Default)]
+struct Paced {
+    due: BTreeMap<String, u64>,
+    early: Vec<(String, Result<Decoded, String>)>,
+}
+
+/// The frames a picture takes under `--vita-pace`, one after the other as on the Vita's one worker.
+const PACED_LOAD_FRAMES: u64 = 4;
+
+impl Paced {
+    fn ask(&mut self, key: &str, frame: u64) {
+        let last = self.due.values().copied().max().unwrap_or(frame);
+        self.due
+            .insert(key.to_owned(), last.max(frame) + PACED_LOAD_FRAMES);
+    }
+
+    /// The decodes due by `frame`, waiting for those `done` has not brought yet.
+    fn take_due(
+        &mut self,
+        frame: u64,
+        done: &mpsc::Receiver<(String, Result<Decoded, String>)>,
+    ) -> Vec<(String, Result<Decoded, String>)> {
+        let mut due = Vec::new();
+        while let Some(key) = self
+            .due
+            .iter()
+            .find_map(|(key, &at)| (at <= frame).then(|| key.clone()))
+        {
+            let early = self.early.iter().position(|(early, _)| *early == key);
+            if let Some(at) = early {
+                due.push(self.early.swap_remove(at));
+                self.due.remove(&key);
+            } else if let Ok(decoded) = done.recv() {
+                self.early.push(decoded);
+            } else {
+                break;
+            }
+        }
+        due
+    }
 }
 
 impl Loader {
@@ -228,6 +275,7 @@ impl Loader {
             residency: Residency::new(picture_budget()),
             ahead: false,
             waits: true,
+            paced: None,
             frame: 0,
             movies: HashMap::new(),
             movie_paths: HashMap::new(),
@@ -235,6 +283,7 @@ impl Loader {
             uploads: HashMap::new(),
             uploaded: 0,
             freed: Vec::new(),
+            baked_ahead: [0; 2],
             read: [0; 2],
         }
     }
@@ -243,8 +292,14 @@ impl Loader {
     /// a load finishes on the frame that asks and every run of the same engine time draws the same list. None when a
     /// lookahead asks for a new picture past the budget.
     fn poll(&mut self, job: Job) -> Option<&Slot> {
-        while let Ok(done) = self.done.try_recv() {
-            self.finish(done);
+        if let Some(paced) = &mut self.paced {
+            for done in paced.take_due(self.frame, &self.done) {
+                self.finish(done);
+            }
+        } else {
+            while let Ok(done) = self.done.try_recv() {
+                self.finish(done);
+            }
         }
         let key = job.key();
         if self.ahead {
@@ -256,6 +311,9 @@ impl Loader {
         }
         if !self.slots.contains_key(&key) {
             self.residency.request(&key, PICTURE_ESTIMATE);
+            if let Some(paced) = &mut self.paced {
+                paced.ask(&key, self.frame);
+            }
             let queued = self.jobs.as_ref().map(|jobs| jobs.send(job));
             let slot = match queued {
                 Some(Ok(())) => Slot::Loading,
@@ -297,14 +355,19 @@ impl Loader {
 
     /// Bakes `texture`'s copy through `filter` ahead of the frame that draws it, when the copy fits beside the pinned
     /// pictures ([`Residency::admit_copy`]). A copy not baked ahead is baked by the draw that names it.
-    fn bake_ahead(&mut self, texture: TextureId, filter: gfx::Filter) {
+    /// Returns the copy's bytes, 0 when it is left to the draw.
+    fn bake_ahead(&mut self, texture: TextureId, filter: gfx::Filter) -> usize {
         let Some(bytes) = self.renderer.copy_bytes(texture) else {
-            return;
+            return 0;
         };
-        if self.residency.admit_copy(texture, filter, bytes) {
-            // A failed bake ahead leaves the copy to the draw.
-            let _ = self.renderer.bake_ahead(texture, filter);
+        if !self.residency.admit_copy(texture, filter, bytes)
+            || self.renderer.bake_ahead(texture, filter).is_err()
+        {
+            return 0;
         }
+        self.baked_ahead[0] += 1;
+        self.baked_ahead[1] += bytes;
+        bytes
     }
 
     /// Draws `list`, counting each filtered picture's copy with the picture ([`Residency::copy`]).
@@ -1159,7 +1222,7 @@ impl FrameTimes {
         writeln!(
         csv,
         "frame,step_us,vita_bytes,vm_us,apply_us,ahead_us,draw_us,stage_us,dialogs_us,text_us,commands,layouts,letters,baked,\
-         files,file_bytes"
+         files,file_bytes,copies_ahead,copies_ahead_bytes,copies_drawn,copies_drawn_bytes"
     )
     .map_err(|error| error.to_string())?;
         Ok(Self { csv, worked })
@@ -1171,15 +1234,21 @@ impl FrameTimes {
         [step_us, text_us]: [u128; 2],
         engine: &Engine<'_>,
         text: &TextLog,
-        loader: &Loader,
+        loader: &mut Loader,
     ) -> Result<(), String> {
+        let baked_ahead = std::mem::take(&mut loader.baked_ahead);
+        let drawn = std::mem::take(&mut loader.renderer.drawn_bakes);
+        let drawn_bytes: usize = drawn
+            .iter()
+            .filter_map(|&(picture, _)| loader.renderer.copy_bytes(picture))
+            .sum();
         let now = work(engine, text, loader);
         let done: [usize; 5] = std::array::from_fn(|kind| now[kind] - self.worked[kind]);
         self.worked = now;
         let times = engine.times;
         writeln!(
             self.csv,
-            "{frame},{step_us},{},{},{},{},{},{},{},{text_us},{},{}",
+            "{frame},{step_us},{},{},{},{},{},{},{},{text_us},{},{},{},{},{},{drawn_bytes}",
             loader.residency.resident(),
             times.vm_us,
             times.apply_us,
@@ -1188,17 +1257,23 @@ impl FrameTimes {
             times.stage_us,
             times.dialogs_us,
             times.commands,
-            done.map(|count| count.to_string()).join(",")
+            done.map(|count| count.to_string()).join(","),
+            baked_ahead[0],
+            baked_ahead[1],
+            drawn.len(),
         )
         .map_err(|error| error.to_string())
     }
 }
 
-/// Bakes the next copy the lookahead asked for, and all of those a page waits for.
+/// Bakes the next copy the lookahead asked for, and all of those a page waits for, or under
+/// `--vita-pace` as many as the Vita has time for on blocks it kept ([`engine::time_to_bake`]).
 fn bake_ahead(engine: &mut Engine<'_>, loader: &mut Loader) {
+    let mut bytes = 0;
     while let Some((texture, filter)) = engine.bake_ahead() {
-        loader.bake_ahead(texture, filter);
-        if !engine.page_awaits_bakes() {
+        bytes += loader.bake_ahead(texture, filter);
+        let busy = loader.paced.is_some() && !engine::time_to_bake(0, bytes);
+        if busy || !engine.page_awaits_bakes() {
             break;
         }
     }
@@ -1220,6 +1295,10 @@ fn run(
     fs::create_dir_all(out).map_err(|error| format!("{}: {error}", out.display()))?;
     let text_out = Box::new(create(&out.join("text.jsonl"))?);
     let mut loader = Loader::start(&vfs, packs, renderer);
+    if options.vita_pace {
+        loader.waits = false;
+        loader.paced = Some(Paced::default());
+    }
     let mut recorder = options
         .drawlist
         .as_ref()
@@ -1291,8 +1370,8 @@ fn run(
         let typeset = Instant::now();
         text.prepare(&exec, &engine, &mut loader.renderer)?;
         let text_us = drawn_us + typeset.elapsed().as_micros();
-        frames.write(frame, [step_us, text_us], &engine, &text, &loader)?;
         draw_or_record(pages.as_mut(), &engine, &list, &text, &mut loader, white)?;
+        frames.write(frame, [step_us, text_us], &engine, &text, &mut loader)?;
         print_memory(frame, &text, &loader);
         if pages.is_none() {
             write_changes(&engine, &list, &mut loader.renderer, out, &mut written)?;
@@ -2037,6 +2116,8 @@ struct Options {
     /// `--skip-from <frame>`: the skip button is held from that frame on. Needs `--play`. A press before the story
     /// shows, in the logo or the title, skips nothing: a screen takes it.
     skip_from: Option<u64>,
+    /// Whether pictures load and copies bake at about the Vita's pace.
+    vita_pace: bool,
     /// `--skip-after-page <ms>`: the skip button is held from that long after the first `_ms_page` or `_ms_pause` call
     /// on, as the PC recordings' plans hold Ctrl (`on-call _ms_page max 1 after 300`, the same for `_ms_pause`). Needs
     /// `--at-pages` or `--at-frames`.
@@ -2309,6 +2390,10 @@ fn cli(all: &[String]) -> Result<(), String> {
             }
             [flag, every, rest @ ..] if flag == "--seen-every" => {
                 options.seen_every = Some(parse_count(every, "--seen-every")?);
+                args = rest;
+            }
+            [flag, rest @ ..] if flag == "--vita-pace" => {
+                options.vita_pace = true;
                 args = rest;
             }
             [flag, rest @ ..] if flag == "--play" => {

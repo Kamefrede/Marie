@@ -927,6 +927,12 @@ fn in_box(unit: &Layer, rect: [f32; 4]) -> ([f32; 2], [f32; 2]) {
     )
 }
 
+/// An old background shown in the place of one a skip passed: the filters set since are the new one's.
+#[derive(Clone, Copy)]
+struct StandIn {
+    filter: Option<gfx::Filter>,
+}
+
 /// The `<cg>` picture under every other layer. The PC draws a picture by one rule for `<cg>` and `<layer>`, so a story
 /// SVG draws each frame from the time it showed, as a story layer's does.
 #[derive(Clone)]
@@ -980,11 +986,18 @@ impl Back {
 struct BakesAhead {
     queue: VecDeque<(TextureId, gfx::Filter)>,
     offered: HashSet<(TextureId, gfx::Filter)>,
+    /// Whether the platform bakes them ([`Pictures::bakes_ahead`]), so a page may wait for its copies.
+    waits: bool,
     /// How many of the queue's first bakes a page is kept off the screen for.
     awaited: usize,
 }
 
 impl BakesAhead {
+    const fn begin_frame(&mut self, waits: bool) {
+        self.awaited = 0;
+        self.waits = waits;
+    }
+
     fn offer(&mut self, bake: (TextureId, gfx::Filter)) {
         if self.offered.insert(bake) {
             self.queue.push_back(bake);
@@ -1000,6 +1013,20 @@ impl BakesAhead {
     }
 }
 
+/// What baking a MiB of copies takes the frame's submit, in us, beside what making them takes: on the Vita 7 to 12 ms
+/// (`submit_draw_us` against the bytes, run 07-skip-normal), and all of it where their blocks are kept ones.
+const BAKE_DRAW_US: u64 = 12_000;
+
+/// How much of a frame may be gone before the next bake for a page that waits, what the bakes will take the submit
+/// included: the last one still ends well within the frame.
+const BAKING_US: u64 = 12_000;
+
+/// Whether a frame `elapsed` us old, with `bytes` of copies already to bake in its submit, has time for one more.
+#[must_use]
+pub const fn time_to_bake(elapsed: u64, bytes: usize) -> bool {
+    elapsed + ((bytes as u64 * BAKE_DRAW_US) >> 20) < BAKING_US
+}
+
 /// A character on screen; `leaving` holds its previous picture, crossfaded into `shown` by `shown`'s opacity tween.
 /// Without one, `shown` fades in by it.
 #[derive(Clone)]
@@ -1013,6 +1040,8 @@ struct Chara {
     /// Its slot's draw depth, running with the slide: the PC draws the larger behind.
     depth: Tween,
     shown: Layer,
+    /// Whether `shown` is the old picture of a `<char>` a skip passed: it keeps its filter until the new one shows.
+    stands_in: bool,
     leaving: Option<Layer>,
     /// The page x its layer centres its pictures on, set when the layer is made.
     centre: f32,
@@ -1405,6 +1434,8 @@ pub struct Engine<'a> {
     back: Option<Back>,
     /// The filters `MALIE_CGFILTER` and `MALIE_CHARFILTER` last set: on the `<cg>` picture and on each character.
     cg_filter: Option<gfx::Filter>,
+    /// Set while the background is the old picture of a `<cg>` a skip passed ([`Engine::pass_picture`]).
+    stands_in: Option<StandIn>,
     /// `MALIE_CGFILTER`'s `blur` amount: the `<cg>` picture is shown as its [`scene::filter::blurred`] copy.
     cg_blur: Option<f32>,
     /// The shown `<cg>` picture's script name, which a blur set or clear swaps for its copy.
@@ -2297,6 +2328,7 @@ impl<'a> Engine<'a> {
             choice_screen: ChoiceScreen::default(),
             back: None,
             cg_filter: None,
+            stands_in: None,
             cg_blur: None,
             cg_src: None,
             chara_filter: None,
@@ -3785,7 +3817,7 @@ impl<'a> Engine<'a> {
     ) -> Result<DrawList, String> {
         let started = Instant::now();
         self.times = StepTimes::default();
-        self.bakes.awaited = 0;
+        self.bakes.begin_frame(pictures.bakes_ahead());
         let time = frame_time(self.frame);
         self.hide_idle_pointer(time, sink)?;
         self.end_logo(time, sink);
@@ -4484,7 +4516,7 @@ impl<'a> Engine<'a> {
         if !self.skip.on {
             if self.skip.reach == Reach::Choice {
                 // The jump's black holds until the page it ends on is whole.
-                if self.passing.standing() {
+                if self.passing.standing() || !self.stage_baked(time) {
                     return;
                 }
                 self.restart_standing_sounds(sink);
@@ -5722,6 +5754,7 @@ impl<'a> Engine<'a> {
         // hands the shake's parser an empty source). New Game after an end or the menu's
         // Title so starts with none of them.
         self.cg_filter = None;
+        self.stands_in = None;
         self.cg_blur = None;
         self.chara_filter = None;
         self.text_speed = None;
@@ -6466,8 +6499,8 @@ impl<'a> Engine<'a> {
                     } else {
                         self.back
                             .iter()
-                            .flat_map(|back| back.layers(0, None))
-                            .flat_map(|layer| tiles(&layer))
+                            .flat_map(Back::pictures)
+                            .flat_map(tiles)
                             .collect()
                     };
                     bakes.extend(shown.into_iter().map(|texture| (texture, filter)));
@@ -6521,6 +6554,26 @@ impl<'a> Engine<'a> {
             }
         }
         baked
+    }
+
+    /// Whether `layers`, once drawn through `filter`, find every copy baked, on a platform that bakes them.
+    fn baked_through(&mut self, mut layers: Vec<Layer>, filter: Option<gfx::Filter>) -> bool {
+        if !self.bakes.waits || filter.is_none() {
+            return true;
+        }
+        for layer in &mut layers {
+            layer.filter = filter;
+        }
+        self.copies_baked(&layers)
+    }
+
+    /// Whether the story's scene at `time` finds every copy baked, on a platform that bakes them.
+    fn stage_baked(&mut self, time: Micros) -> bool {
+        if !self.bakes.waits {
+            return true;
+        }
+        let layers = self.stage_layers(time);
+        self.copies_baked(&layers)
     }
 
     /// The next picture tile to bake through its filter ahead of the switch that draws it
@@ -6956,7 +7009,7 @@ impl<'a> Engine<'a> {
         let mut layers: Vec<Layer> = self
             .back
             .iter()
-            .flat_map(|back| back.layers(time, self.cg_filter))
+            .flat_map(|back| back.layers(time, self.back_filter()))
             .chain(stories)
             .chain(charas)
             .chain(over)
@@ -7191,12 +7244,24 @@ impl<'a> Engine<'a> {
         };
         if character {
             self.chara_filter = filter;
-            for chara in &mut self.charas {
+            for chara in self.charas.iter_mut().filter(|chara| !chara.stands_in) {
                 chara.shown.filter = filter;
             }
         } else {
             self.cg_filter = filter;
         }
+    }
+
+    /// What the background on screen draws through: the script's filter, unless an old picture stands in for a passed one.
+    fn back_filter(&self) -> Option<gfx::Filter> {
+        self.stands_in
+            .map_or(self.cg_filter, |stands_in| stands_in.filter)
+    }
+
+    /// Shows `back` as the script has it.
+    fn show_back(&mut self, back: Option<Back>) {
+        self.back = back;
+        self.stands_in = None;
     }
 
     /// Switches the shown `<cg>` picture to its copy blurred as `text` asks, or back to the sharp one; false while
@@ -7218,7 +7283,7 @@ impl<'a> Engine<'a> {
                     {
                         svg.sounds.clear();
                     }
-                    self.back = Some(back);
+                    self.show_back(Some(back));
                 }
                 Err(error) => self.run.missing.push((self.frame, error)),
             }
@@ -7301,6 +7366,7 @@ impl<'a> Engine<'a> {
                             standard: None,
                         },
                         leaving: None,
+                        stands_in: false,
                         centre: SCREEN_CENTRE,
                     });
                 }
@@ -7348,6 +7414,7 @@ impl<'a> Engine<'a> {
             depth,
             shown,
             leaving,
+            stands_in: false,
             centre,
         });
         true
@@ -7511,7 +7578,7 @@ impl<'a> Engine<'a> {
         if let Some(layer) = back.flat_mut() {
             layer.start_movie(time);
         }
-        self.back = Some(back);
+        self.show_back(Some(back));
         self.cg_src = matches!(command, Command::Cg { .. }).then(|| src.clone());
         self.charas.clear();
         self.exits.clear();
@@ -7969,16 +8036,19 @@ impl<'a> Engine<'a> {
         {
             return true;
         }
-        let layers = self.held_scene(time, pictures);
-        self.copies_baked(&layers)
+        let (layers, whole) = self.held_scene(time, pictures);
+        // Set while a picture held behind it loads, a filter would show on the picture that one replaces.
+        let early = !whole && matches!(self.held.front(), Some(Command::Filter { .. }));
+        self.copies_baked(&layers) && !early
     }
 
-    /// The pictures under a filter once the held commands apply, but for those that still load.
-    fn held_scene(&self, time: Micros, pictures: &mut impl Pictures) -> Vec<Layer> {
-        let mut back = self
-            .back
-            .as_ref()
-            .map_or_else(Vec::new, |back| back.layers(time, None));
+    /// The pictures under a filter once the held commands apply, but for those that still load, and whether none does.
+    /// An SVG's come whole: one it shows later is under the filter by then.
+    fn held_scene(&self, time: Micros, pictures: &mut impl Pictures) -> (Vec<Layer>, bool) {
+        let every = |back: &Back| back.pictures().cloned().collect::<Vec<_>>();
+        let mut whole = true;
+        let mut back = self.back.as_ref().map_or_else(Vec::new, every);
+        let mut dresses = self.held_dresses();
         let mut charas: BTreeMap<&str, Layer> = self
             .charas
             .iter()
@@ -7989,10 +8059,9 @@ impl<'a> Engine<'a> {
             match command {
                 Command::Cg { src, .. } => {
                     charas.clear();
-                    back = back_source(&cg_name(src, self.cg_blur), time, pictures)
-                        .ok()
-                        .flatten()
-                        .map_or_else(Vec::new, |back| back.layers(time, None));
+                    let found = back_source(&cg_name(src, self.cg_blur), time, pictures);
+                    whole &= !matches!(found, Ok(None));
+                    back = found.ok().flatten().as_ref().map_or_else(Vec::new, every);
                 }
                 Command::Movie { .. } => {
                     charas.clear();
@@ -8000,11 +8069,19 @@ impl<'a> Engine<'a> {
                 }
                 Command::Char {
                     name,
-                    dress: Some(dress),
+                    dress,
                     expression,
                     ..
                 } => {
-                    if let Ok(Some(layer)) = pictures.chara(name, dress, expression) {
+                    if let Some(dress) = dress {
+                        dresses.insert(name, dress);
+                    }
+                    let Some(dress) = dresses.get(name.as_str()) else {
+                        continue;
+                    };
+                    let found = pictures.chara(name, dress, expression);
+                    whole &= !matches!(found, Ok(None));
+                    if let Ok(Some(layer)) = found {
                         charas.insert(name, layer);
                     }
                 }
@@ -8035,7 +8112,7 @@ impl<'a> Engine<'a> {
             layer.filter = chara_filter;
         }
         back.extend(charas.into_values());
-        back
+        (back, whole)
     }
 
     /// Shows movie `src` as the background, to play once; false while it loads.
