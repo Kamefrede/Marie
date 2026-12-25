@@ -1183,6 +1183,17 @@ enum Quick {
     },
 }
 
+/// Who hears how the store's writes on their way ended ([`Engine::settle_writes`]).
+#[derive(Clone, Copy, Debug)]
+enum Unsettled {
+    /// The menu's quick save, pressed then: a notice, saved or not.
+    Quick(Micros),
+    /// The Save screen's pick: its page is read again, with a notice when it failed.
+    Picked,
+    /// The player asked for none: a notice when one fails, once.
+    Unasked,
+}
+
 /// How the pointer or a touch rests, for the over it ends once still for [`POINTER_IDLE`].
 #[derive(Clone, Copy, Debug)]
 enum PointerRest {
@@ -1264,6 +1275,8 @@ pub struct Engine<'a> {
     /// The frame a write the player did not ask for (the auto save, the system file) failed and said so; held until
     /// one succeeds, so a full card tells once rather than at every choice.
     told_unwritten: Option<u64>,
+    /// The store's writes on their way, and who hears how they ended.
+    unsettled: Option<Unsettled>,
     /// The comment the comment box gave, for the Save screen's next save.
     comment: Option<String>,
     /// A quick save or load the menu asked for, done by the next [`Engine::file_io`].
@@ -2169,6 +2182,7 @@ impl<'a> Engine<'a> {
             replaying: None,
             asking: Ask::Quit,
             told_unwritten: None,
+            unsettled: None,
             comment: None,
             quick: None,
             wants_thumbnail: false,
@@ -2449,6 +2463,10 @@ impl<'a> Engine<'a> {
     pub fn close_system(&mut self, store: &mut impl saves::slot::Store) {
         if let Err(error) = self.store_system(store) {
             self.store_failed(format!("system file: {error}"));
+        }
+        store.wait();
+        for error in store.take_failed() {
+            self.store_failed(error);
         }
     }
 
@@ -4724,9 +4742,53 @@ impl<'a> Engine<'a> {
             self.tell_unwritten(error);
             return;
         }
-        let prompt = self.prompt(translation::QUICK_SAVED);
-        self.yes_no = Some(YesNo::timed_notice(prompt, pressed));
-        self.asking = Ask::Notice;
+        self.unsettled = Some(Unsettled::Quick(pressed));
+        self.settle_writes(store);
+    }
+
+    /// Once none of the store's writes is on its way, tells how they ended: "saved" is said of a file on the card only.
+    fn settle_writes(&mut self, store: &mut impl saves::slot::Store) {
+        if store.writing() {
+            return;
+        }
+        let Some(unsettled) = self.unsettled.take() else {
+            return;
+        };
+        let failed = store.take_failed();
+        let written = if failed.is_empty() {
+            Ok(())
+        } else {
+            Err(failed.join(", "))
+        };
+        match (unsettled, written) {
+            (Unsettled::Unasked, written) => self.tell_unwritten_once(written),
+            (Unsettled::Quick(pressed), Ok(())) => {
+                let prompt = self.prompt(translation::QUICK_SAVED);
+                self.yes_no = Some(YesNo::timed_notice(prompt, pressed));
+                self.asking = Ask::Notice;
+            }
+            (Unsettled::Quick(_), Err(error)) => self.tell_unwritten(error),
+            (Unsettled::Picked, written) => {
+                if let Err(error) = written {
+                    self.tell_unwritten(error);
+                }
+                self.read_page_again();
+            }
+        }
+    }
+
+    /// The writes just handed over are nobody's asking: whoever already waits to hear hears of them too.
+    fn settle_unasked_writes(&mut self, store: &mut impl saves::slot::Store) {
+        self.unsettled.get_or_insert(Unsettled::Unasked);
+        self.settle_writes(store);
+    }
+
+    const fn read_page_again(&mut self) {
+        if let Some((file, page)) = &mut self.file {
+            file.newest = None;
+            file.stale = true;
+            *page = Some(file.page);
+        }
     }
 
     /// The choice's auto save from when its thumbnail is due: asks for the frame, waits for the platform to capture
@@ -4773,11 +4835,11 @@ impl<'a> Engine<'a> {
             });
         if let Err(error) = saved {
             self.tell_unwritten(error);
+            self.read_page_again();
+            return;
         }
-        if let Some((file, page)) = &mut self.file {
-            file.newest = None;
-            *page = Some(file.page);
-        }
+        self.unsettled = Some(Unsettled::Picked);
+        self.settle_writes(store);
     }
 
     /// Opens the comment box for a save into `slot`, its field the slot's own comment, as `0x638860` reads it from
@@ -4805,7 +4867,10 @@ impl<'a> Engine<'a> {
             }
             self.store_system(store)
         });
-        self.tell_unwritten_once(saved.map_err(|error| format!("auto save: {error}")));
+        match saved {
+            Ok(()) => self.settle_unasked_writes(store),
+            Err(error) => self.tell_unwritten_once(Err(format!("auto save: {error}"))),
+        }
     }
 
     /// Tells the player a write failed: the old file stands (`saves::dir`), so one line says so, in a notice of our
@@ -4842,7 +4907,14 @@ impl<'a> Engine<'a> {
 
     /// The menu's quick load asks first, as the PC's `0x64ef00` does: with no quick slot nothing opens (screens-2); a
     /// newest one this build cannot read gets [`UNREAD_QUICK`]; a readable one gets a yes/no question.
-    fn ask_quick_load(&mut self, store: &impl saves::slot::Store) {
+    fn ask_quick_load(&mut self, store: &mut impl saves::slot::Store) {
+        let ready = store.ready(&[])
+            && saves::slot::newest(store, saves::slot::Kind::Quick)
+                .map_or(true, |newest| store.ready(newest.as_slice()));
+        if !ready {
+            self.quick = Some(Quick::Ask);
+            return;
+        }
         let newest = saves::slot::newest(store, saves::slot::Kind::Quick).and_then(|newest| {
             let Some(slot) = newest else {
                 return Ok(None);
@@ -5027,12 +5099,8 @@ impl<'a> Engine<'a> {
         }
     }
 
-    /// Reads what the Save and Load screen waits for from `store`: the page it turned to, a save to a slot, or, once its
-    /// black is whole, the slot it loads. A pick of a filled slot in Save mode asks yes or no first. Back gives back
-    /// what stood under the screen once the mask has closed: the title with Load focused, or the story's page. The
-    /// platform calls it after each input and step. A store that fails shows an empty page and joins `missing`. A
-    /// picked slot that does not load opens [`UNREAD_SAVE`] over the screen, which stays and reads its page again.
-    pub fn file_io(&mut self, store: &mut impl saves::slot::Store, pictures: &mut impl Pictures) {
+    /// Writes the system file when a gallery mark, a Config change or a passed point of the script asks for it.
+    fn store_due_system(&mut self, store: &mut impl saves::slot::Store) {
         if self.run.seen_due && self.rest == Some(Wait::Key) && !self.skip.on {
             self.run.system_due = true;
         }
@@ -5042,9 +5110,21 @@ impl<'a> Engine<'a> {
             self.run.system_due = true;
         }
         if std::mem::take(&mut self.run.system_due) {
-            let written = self.store_system(store);
-            self.tell_unwritten_once(written.map_err(|error| format!("system file: {error}")));
+            match self.store_system(store) {
+                Ok(()) => self.settle_unasked_writes(store),
+                Err(error) => self.tell_unwritten_once(Err(format!("system file: {error}"))),
+            }
         }
+    }
+
+    /// Reads what the Save and Load screen waits for from `store`: the page it turned to, a save to a slot, or, once its
+    /// black is whole, the slot it loads. A pick of a filled slot in Save mode asks yes or no first. Back gives back
+    /// what stood under the screen once the mask has closed: the title with Load focused, or the story's page. The
+    /// platform calls it after each input and step. A store that fails shows an empty page and joins `missing`. A
+    /// picked slot that does not load opens [`UNREAD_SAVE`] over the screen, which stays and reads its page again.
+    pub fn file_io(&mut self, store: &mut impl saves::slot::Store, pictures: &mut impl Pictures) {
+        self.settle_writes(store);
+        self.store_due_system(store);
         // A save waits for the thumbnail the platform is still making rather than store an older one.
         let thumbnail_due = store.thumbnail_due();
         match self.quick.take() {
@@ -5052,7 +5132,8 @@ impl<'a> Engine<'a> {
             Some(Quick::Save(pressed)) => self.quick_save(store, pressed),
             Some(Quick::Ask) => self.ask_quick_load(store),
             Some(Quick::Load(slot, at))
-                if frame_time(self.frame) >= at + file_screen::LOAD_BLACK =>
+                if frame_time(self.frame) >= at + file_screen::LOAD_BLACK
+                    && store.ready(&[slot]) =>
             {
                 self.quick_load(store, slot, pictures);
                 return;
@@ -5067,6 +5148,7 @@ impl<'a> Engine<'a> {
             return;
         };
         match file.picked {
+            Some((file_screen::Command::Save(slot), _)) if !store.ready(&[slot]) => {}
             // The PC builds the comment box's tween on the pick's frame clock: after the overwrite's Yes, on the
             // frame the slots got the focus back, so the cursor eases from 1 (leftovers-20 i2, both tweens at 510).
             Some((file_screen::Command::Save(slot), picked)) if ask_comment => {
@@ -5098,7 +5180,13 @@ impl<'a> Engine<'a> {
         let Some((_, page)) = &mut self.file else {
             return;
         };
-        if let Some(page) = page.take() {
+        if let Some(page) = page.take_if(|page| {
+            let (kind, numbers) = FileScreen::page_slots(*page);
+            let slots: Vec<_> = numbers
+                .map(|number| saves::slot::Slot { kind, number })
+                .collect();
+            store.ready(&slots)
+        }) {
             self.show_page(store, page, time, pictures);
         }
         let Some((file, _)) = &mut self.file else {
@@ -5109,6 +5197,9 @@ impl<'a> Engine<'a> {
         }
         let picked = file.picked.map(|(command, _)| command);
         if let Some(file_screen::Command::Load(slot)) = picked {
+            if !store.ready(&[slot]) {
+                return;
+            }
             self.load_picked(store, slot, time, pictures);
             return;
         }

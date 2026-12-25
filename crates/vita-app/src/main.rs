@@ -128,6 +128,8 @@ mod vita {
     const FRAME_PRIORITY: i32 = 96;
     const IO_PRIORITY: i32 = 140;
     const WORKER_PRIORITY: i32 = 160;
+    /// The saves, `log.txt` and `stop.txt`: below the sound and the loads, which a late frame would show.
+    const FILES_PRIORITY: i32 = 170;
     const SPOOL_PRIORITY: i32 = 180;
     /// Below every other thread, the mixer and the BC decode worker included: an exact copy only ever waits.
     const EXACT_PRIORITY: i32 = 190;
@@ -170,24 +172,72 @@ mod vita {
         bench().then(|| format!("{BENCH_DIR}/{name}"))
     }
 
-    /// The lines [`report`] wrote in the last minute. Held through the write, as the I/O thread reports too.
+    /// The lines [`report`] wrote in the last minute.
     static REPORTED: Mutex<Option<Repeats>> = Mutex::new(None);
+
+    enum ToLog {
+        Line(String),
+        /// Answered once every line before it is on the card.
+        Finish(mpsc::Sender<()>),
+    }
+
+    /// The thread that writes [`ERROR_LOG`]: a line takes the card tens of ms, and most come from the frame thread.
+    static LOG_THREAD: std::sync::OnceLock<mpsc::Sender<ToLog>> = std::sync::OnceLock::new();
+
+    fn start_log_thread() {
+        let (sender, lines) = mpsc::channel();
+        std::thread::spawn(move || {
+            place_files_thread();
+            for message in lines {
+                match message {
+                    ToLog::Line(line) => write_error(&line),
+                    ToLog::Finish(done) => drop(done.send(())),
+                }
+            }
+        });
+        drop(LOG_THREAD.set(sender));
+    }
+
+    /// Waits, a second at most, until the lines reported so far are in [`ERROR_LOG`].
+    fn finish_log() {
+        let (done, finished) = mpsc::channel();
+        if let Some(thread) = LOG_THREAD.get()
+            && thread.send(ToLog::Finish(done)).is_ok()
+        {
+            let _ = finished.recv_timeout(std::time::Duration::from_secs(1));
+        }
+    }
+
+    fn place_files_thread() {
+        if let Err(error) = place_current_thread(CORE_1, FILES_PRIORITY) {
+            log(&format!("marie: file thread placement: {error}"));
+        }
+    }
+
+    fn write_error(line: &str) {
+        drop(fs::create_dir_all(PLAYER_DIR));
+        if let Err(error) = error_log::append(ERROR_LOG, &format!("marie {VERSION}: {line}")) {
+            log(&format!("marie: {ERROR_LOG}: {error}"));
+        }
+    }
 
     /// Logs `line` and adds it to [`ERROR_LOG`], unless the same line went there in the last minute.
     pub fn report(line: &str) {
-        let mut reported = REPORTED.lock().unwrap_or_else(PoisonError::into_inner);
-        let due = reported
+        let due = REPORTED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
             .get_or_insert_default()
             .due(line, process_time_us());
         if !due {
             return;
         }
         log(&format!("marie: {line}"));
-        drop(fs::create_dir_all(PLAYER_DIR));
-        if let Err(error) = error_log::append(ERROR_LOG, &format!("marie {VERSION}: {line}")) {
-            log(&format!("marie: {ERROR_LOG}: {error}"));
+        let unsent = LOG_THREAD
+            .get()
+            .is_none_or(|thread| thread.send(ToLog::Line(line.to_owned())).is_err());
+        if unsent {
+            write_error(line);
         }
-        drop(reported);
     }
 
     /// Reports the reads and writes of saves and the system file that failed since the last call.
@@ -235,7 +285,9 @@ mod vita {
         // follows a panic is a trap, a system error screen for the player.
         std::panic::set_hook(Box::new(|info| {
             let line = format!("panic {info}");
-            report(&line);
+            log(&format!("marie: {line}"));
+            finish_log();
+            write_error(&line);
             if bench() {
                 drop(fs::write(
                     format!("{OUT}/panic.txt"),
@@ -244,6 +296,7 @@ mod vita {
             }
             exit_process();
         }));
+        start_log_thread();
         log(&format!(
             "marie: {} run from {}",
             if bench() { "benchmark" } else { "player's" },
@@ -270,6 +323,7 @@ mod vita {
                 log(&format!("marie: done.txt: {error}"));
             }
         }
+        finish_log();
         exit_process();
     }
 
@@ -671,6 +725,7 @@ mod vita {
         exact_waits: HashMap<String, ExactWait>,
         /// The pictures left on screen as their BC packs.
         inexact: Still,
+        parts: Parts,
     }
 
     impl Loader {
@@ -2291,9 +2346,22 @@ mod vita {
             .unwrap_or(DEFAULT_FRAMES)
     }
 
-    /// Whether `stop.txt` is there: whoever watches the run ends it, with its outputs whole.
-    fn stop_asked() -> bool {
-        control("stop.txt").is_some_and(|path| fs::exists(path).unwrap_or(false))
+    /// Set once `stop.txt` is there: whoever watches a benchmark run ends it, with its outputs whole.
+    static STOP_ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    /// Looks for `stop.txt` on a thread of its own: beside a load the look alone took the card 27 to 60 ms (session 4,
+    /// 01-chapter, frames 3200, 6500, 9100 and 14700).
+    fn watch_for_stop() {
+        let Some(path) = control("stop.txt") else {
+            return;
+        };
+        std::thread::spawn(move || {
+            place_files_thread();
+            while !fs::exists(&path).unwrap_or(false) {
+                std::thread::sleep(std::time::Duration::from_secs(3));
+            }
+            STOP_ASKED.store(true, Ordering::Relaxed);
+        });
     }
 
     fn create(path: &str) -> Result<BufWriter<File>, String> {
@@ -2759,6 +2827,7 @@ mod vita {
             exact_shown: HashMap::new(),
             exact_waits: HashMap::new(),
             inexact: Still::default(),
+            parts: Parts::default(),
         };
         Ok((loader, white, vfs))
     }
@@ -2900,7 +2969,7 @@ mod vita {
         let mut times = spooled(spool, &format!("{OUT}/frames.csv"))?;
         writeln!(
             times,
-            "frame,step_us,load_us,text_us,typeset_us,upload_us,update_waits,update_wait_us,update_write_us,submit_us,submit_gpu_wait_us,submit_display_wait_us,submit_vertex_us,submit_draw_us,resident_bytes,underruns,vm_us,apply_us,ahead_us,draw_us,stage_us,dialogs_us,at_us,flipped_vcount,commands,layouts,letters,baked"
+            "frame,step_us,load_us,text_us,typeset_us,upload_us,update_waits,update_wait_us,update_write_us,submit_us,submit_gpu_wait_us,submit_display_wait_us,submit_vertex_us,submit_draw_us,resident_bytes,underruns,vm_us,apply_us,ahead_us,draw_us,stage_us,dialogs_us,at_us,flipped_vcount,commands,layouts,letters,baked,files_us,settle_us,exact_us,movies_us,writing"
         )
         .map_err(|error| error.to_string())?;
         Ok(times)
@@ -3155,6 +3224,19 @@ mod vita {
             .map_err(|error| format!("{path}: {error}"))
     }
 
+    /// The parts of a frame that no other column of `frames.csv` names, each a place the frame thread could wait in.
+    #[derive(Default)]
+    struct Parts {
+        /// The engine's reads and writes of saves, before the step and after it. The ones before are not in `step_us`.
+        files_us: u64,
+        /// [`Loader::end_frame`]: evictions and frees.
+        settle_us: u64,
+        exact_us: u64,
+        movies_us: u64,
+        /// The files' thread has a write to do or under way.
+        writing: bool,
+    }
+
     /// What each frame cost: its `frames.csv` row and the sound it left short.
     struct FrameReport {
         times: Spooled,
@@ -3184,6 +3266,13 @@ mod vita {
             marks: [u64; 5],
         ) -> Result<(), String> {
             let [at_us, stepped, typeset, texted, submitted] = marks;
+            let Parts {
+                files_us,
+                settle_us,
+                exact_us,
+                movies_us,
+                writing,
+            } = std::mem::take(&mut loader.parts);
             let step_us = stepped - at_us - loader.load_us;
             let (text_us, typeset_us) = (texted - stepped, typeset - stepped);
             let (upload_us, submit_us) = (texted - typeset, submitted - texted);
@@ -3202,7 +3291,7 @@ mod vita {
             writeln!(
                 self.times,
                 "{frame},{step_us},{},{text_us},{typeset_us},{upload_us},{},{},{},{submit_us},{},{},{},{},{},\
-             {underrun_frames},{},{},{},{},{},{},{at_us},{},{},{},{},{}",
+             {underrun_frames},{},{},{},{},{},{},{at_us},{},{},{},{},{},{files_us},{settle_us},{exact_us},{movies_us},{}",
                 loader.load_us,
                 updates.waited,
                 updates.wait_us,
@@ -3222,7 +3311,8 @@ mod vita {
                 engine.times.commands,
                 work[0],
                 work[1],
-                work[2]
+                work[2],
+                u8::from(writing)
             )
             .map_err(|error| error.to_string())?;
             sound.map_or(Ok(()), |sound| {
@@ -3258,7 +3348,7 @@ mod vita {
     /// Then reads what the Save and Load screen waits for.
     fn capture_and_file_io(
         engine: &mut Engine,
-        store: &mut saves::dir::Dir,
+        store: &mut saves::behind::Behind,
         loader: &mut Loader,
     ) -> Result<(), String> {
         if std::mem::take(&mut engine.wants_thumbnail) {
@@ -3269,18 +3359,18 @@ mod vita {
                     u32::from(saves::slot::THUMB_HEIGHT),
                 )
                 .map_err(|error| error.to_string())?;
-            store.frame_due = true;
+            store.dir.frame_due = true;
             log(&format!("marie: thumbnail asked at frame {}", loader.frame));
         }
-        if store.frame_due {
+        if store.dir.frame_due {
             let started = process_time_us();
             let taken = loader
                 .renderer
                 .take_thumbnail()
                 .map_err(|error| error.to_string())?;
             if let Some(rgba) = taken {
-                store.frame = Some(saves::slot::Thumbnail(rgba));
-                store.frame_due = false;
+                store.dir.frame = Some(saves::slot::Thumbnail(rgba));
+                store.dir.frame_due = false;
                 log(&format!(
                     "marie: thumbnail read at frame {} in {} us",
                     loader.frame,
@@ -3288,10 +3378,46 @@ mod vita {
                 ));
             }
         }
-        if platform_vita::take_left() {
+        let left = platform_vita::take_left();
+        if left {
             engine.leave_app();
         }
+        file_io(engine, store, loader);
+        if left {
+            // The system may end the app from here on, and nobody sees the frame that waits.
+            saves::slot::Store::wait(store);
+        }
+        Ok(())
+    }
+
+    fn file_io(engine: &mut Engine, store: &mut saves::behind::Behind, loader: &mut Loader) {
+        let started = process_time_us();
         engine.file_io(store, loader);
+        loader.parts.files_us += process_time_us() - started;
+        loader.parts.writing = saves::slot::Store::writing(store);
+    }
+
+    /// Ends the frame `list` draws: evictions, exact copies, films.
+    fn settle_frame(
+        engine: &Engine<'_>,
+        loader: &mut Loader,
+        list: &gfx::DrawList,
+        frame: u64,
+        movies: &mut Spooled,
+    ) -> Result<(), String> {
+        let started = process_time_us();
+        // `file_io` can load a save after the step built `list`, which still draws what stood before it.
+        loader.end_frame(engine.textures().chain(list.textures()))?;
+        let settled = process_time_us();
+        loader.exact(
+            engine.skip.on,
+            engine.load_covers(engine::frame_time(frame)),
+        )?;
+        let copied = process_time_us();
+        loader.play_movies(&engine.scene, frame, movies)?;
+        loader.parts.settle_us = settled - started;
+        loader.parts.exact_us = copied - settled;
+        loader.parts.movies_us = process_time_us() - copied;
         Ok(())
     }
 
@@ -3429,6 +3555,23 @@ mod vita {
     /// The player's saves, each dated by the system's local clock.
     fn saves_dir() -> saves::dir::Dir {
         saves::dir::Dir::new(SAVES, platform_vita::local_seconds)
+    }
+
+    /// The saves behind their thread. A benchmark run's `slow-card.txt` holds the ms each of its jobs waits first, as a
+    /// slow card would.
+    fn saves_behind() -> saves::behind::Behind {
+        let slow_ms = control("slow-card.txt")
+            .and_then(|path| fs::read_to_string(path).ok())
+            .and_then(|text| text.trim().parse().ok())
+            .unwrap_or(0);
+        let mut placed = false;
+        saves::behind::Behind::start(saves_dir(), move || {
+            if !placed {
+                place_files_thread();
+                placed = true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(slow_ms));
+        })
     }
 
     /// The label `label.txt` holds, which the first boot's scenario plays instead.
@@ -3618,6 +3761,7 @@ mod vita {
     /// Reports `problem` to [`ERROR_LOG`], then shows `message` until the player closes it.
     fn end_shown(renderer: &mut Renderer, problem: &str, message: &str) -> Fatal {
         report(&format!("end fatal {problem}"));
+        finish_log();
         tell(renderer, message);
         Fatal::Shown
     }
@@ -3689,7 +3833,8 @@ mod vita {
         site(c"frame loop");
         let (max_frames, mut ppms) = (max_frames(), compares()?.then_some(0));
         let mut clock = (engine::Clock::start(engine.frame, process_time_us()), skips);
-        let (mut worked, mut store, mut keyboard) = (0, saves_dir(), None);
+        let (mut worked, mut store, mut keyboard) = (0, saves_behind(), None);
+        watch_for_stop();
         let mut ticked = None;
         report.counted = text.work(&engine);
         loader.frame = engine.frame;
@@ -3698,7 +3843,7 @@ mod vita {
                 break "frame limit".to_owned();
             }
             let frame = engine.frame;
-            if loader.frame.is_multiple_of(MEMORY_EVERY) && stop_asked() {
+            if STOP_ASKED.load(Ordering::Relaxed) {
                 break "stop.txt".to_owned();
             }
             writer.set_time(engine::frame_time(frame) / 1000, frame);
@@ -3724,17 +3869,11 @@ mod vita {
             loader.load_us = 0;
             let started = process_time_us();
             let mut list = step(&mut engine, &mut writer, loader)?;
-            engine.file_io(&mut store, loader);
+            file_io(&mut engine, &mut store, loader);
             report_store_errors(&mut engine);
             let shot = shots.take(frame, resting, &engine);
             let draw = draw || shot.is_some() || engine.scene.captures(engine::frame_time(frame));
-            // `file_io` can load a save after the step built `list`, which still draws what stood before it.
-            loader.end_frame(engine.textures().chain(list.textures()))?;
-            loader.exact(
-                engine.skip.on,
-                engine.load_covers(engine::frame_time(frame)),
-            )?;
-            loader.play_movies(&engine.scene, frame, &mut movies)?;
+            settle_frame(&engine, loader, &list, frame, &mut movies)?;
             let stepped = process_time_us();
             worked = stepped - started;
             hand_sound(sound.as_ref(), &mut engine, frame)?;

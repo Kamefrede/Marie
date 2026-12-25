@@ -1116,6 +1116,61 @@ fn quick_save_writes_the_quick_slot_with_a_notice_and_quick_load_asks_then_reads
     assert_eq!(engine.page, [7], "Yes loads the quick slot's page");
 }
 
+/// A quick save over a card that stands still: frames run on, and "saved" is said once the file is on the card, so a
+/// power cut takes no save the player was told of. A write that fails there gets [`engine::UNWRITTEN`] in its place.
+#[test]
+fn a_quick_save_is_told_once_the_card_has_it() {
+    use saves::slot::Store as _;
+
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join(format!("../../target/told-{}", std::process::id()));
+    let slot = saves::slot::Slot {
+        kind: saves::slot::Kind::Quick,
+        number: 1,
+    };
+    let blocked = path.join(format!("{}.new", slot.file_name()));
+    let exec = exec();
+    for fails in [false, true] {
+        let mut engine = at_page_wait(&exec);
+        let mut pictures = WithFile::default();
+        let (go, gate) = std::sync::mpsc::channel::<()>();
+        let dir = saves::dir::Dir::new(path.clone(), || 0);
+        let mut store = saves::behind::Behind::start(dir, move || {
+            let _ = gate.recv();
+        });
+        store.dir.frame = Some(blank_thumbnail());
+        go.send(()).unwrap();
+        while store.thumbnail_due() {
+            std::thread::yield_now();
+        }
+        if fails {
+            std::fs::create_dir(&blocked).unwrap();
+        }
+        input(&mut engine, Input::Menu);
+        steps(&mut engine, 1);
+        input(&mut engine, Input::Tap { x: 280.0, y: 30.0 });
+        for _ in 0..CLOSE_FRAMES + 30 {
+            engine.step(&mut Ignore, &mut pictures).unwrap();
+            engine.file_io(&mut store, &mut pictures);
+        }
+        assert!(store.writing(), "the save is on its way");
+        assert!(engine.yes_no.is_none(), "and nothing is told yet");
+        drop(go);
+        store.wait();
+        engine.file_io(&mut store, &mut pictures);
+        let told = engine
+            .yes_no
+            .as_ref()
+            .map(|notice| notice.prompt() == engine::UNWRITTEN);
+        assert_eq!(told, Some(fails));
+        assert!(
+            saves::slot::load(&store, slot).is_ok(),
+            "a whole save stands"
+        );
+    }
+    std::fs::remove_dir_all(path).unwrap();
+}
+
 /// A quick save on a full card opens our own notice instead of the PC's "saved" one (gaps-1: the PC shows its saved
 /// notice over a failed write); the notice waits for the player, and the quick slot keeps the earlier save.
 #[test]

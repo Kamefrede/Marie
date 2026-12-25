@@ -180,24 +180,27 @@ impl TextureMemory {
                 Ok(taken) => return Ok(taken),
                 Err(refused) => refused,
             };
-            let mut account = self.lock();
-            if !waited {
-                account.stats.waits += 1;
-                waited = true;
-            }
-            account.wanted = account.wanted.max(Pool::Main.block_bytes(bytes));
             let left = until.saturating_duration_since(Instant::now());
-            let (woken, _) = self
-                .freed
-                .wait_timeout_while(account, left, |account| account.given == given)
-                .unwrap_or_else(PoisonError::into_inner);
-            let mut account = woken;
-            if account.given == given {
-                account.stats.failed += 1;
-                drop(account);
+            if !self.wait_for_room(bytes, given, !waited, left) {
                 return Err(refused);
             }
+            waited = true;
         }
+    }
+
+    /// Asks the frame thread for `bytes` and waits up to `left` until a block came or went since `given`: whether one did.
+    fn wait_for_room(&self, bytes: usize, given: u64, first: bool, left: Duration) -> bool {
+        let mut account = self.lock();
+        account.stats.waits += usize::from(first);
+        account.wanted = account.wanted.max(Pool::Main.block_bytes(bytes));
+        (account, _) = self
+            .freed
+            .wait_timeout_while(account, left, |account| account.given == given)
+            .unwrap_or_else(PoisonError::into_inner);
+        let moved = account.given != given;
+        account.stats.failed += usize::from(!moved);
+        drop(account);
+        moved
     }
 
     /// The bytes loads want evicted since the last call.

@@ -12,7 +12,7 @@ use crate::slot::{Store, Thumbnail};
 
 pub struct Dir {
     /// The platform's local clock, as [`Store::now`] gives it.
-    clock: fn() -> u64,
+    pub(crate) clock: fn() -> u64,
     pub path: PathBuf,
     /// The story's frame as last drawn without a screen over it, set by the renderer's read back.
     pub frame: Option<Thumbnail>,

@@ -103,6 +103,8 @@ pub struct FileScreen {
     pub page: u32,
     /// The page's six slots as the store holds them.
     pub slots: Vec<State>,
+    /// `slots` were not read since the screen opened or a save changed them: no slot is picked until they are.
+    pub stale: bool,
     /// Which of `slots` show black for their thumbnail: with the 18+ scenes off, a save made where they play.
     pub covered: Vec<bool>,
     /// The newest save, which wears the `new` badge.
@@ -156,6 +158,7 @@ impl FileScreen {
             can_save: true,
             page: 0,
             slots: Vec::new(),
+            stale: true,
             covered: Vec::new(),
             newest: None,
             buttons: Buttons::new(Self::targets(), Some(Target::Slot(0)), opened),
@@ -354,6 +357,7 @@ impl FileScreen {
         self.thumbnails = kept;
         self.page = page;
         self.slots = slots;
+        self.stale = false;
         self.slide = self.turn.take().map(|side| (time, side));
         self.buttons
             .set(time, Some(Target::Slot(0)), self.buttons.over());
@@ -447,6 +451,8 @@ impl FileScreen {
                 return (None, Some(page));
             }
             Target::Back => Command::Back,
+            // A slot not read yet would look empty, and a save over it would not ask.
+            Target::Slot(_) if self.stale => return (None, None),
             Target::Slot(index) => {
                 let slot = self.slot(index);
                 let state = self.slots.get(index as usize).unwrap_or(&State::Empty);

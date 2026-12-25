@@ -11,7 +11,7 @@ const MAGIC: &[u8; 4] = b"MRSH";
 pub const HEAD_VERSION: u32 = 2;
 /// The bytes up to the checksum's end, then those up to the end of the save's rank.
 const CHECKED_FROM: usize = 12;
-const RANKED: usize = CHECKED_FROM + 8;
+pub(crate) const RANKED: usize = CHECKED_FROM + 8;
 /// Slots the Save and Load screens page through: 8 pages of 6 (`itemMax: 48`, screens-8).
 pub const SLOTS: u32 = 48;
 /// The thumbnail's stored size, the PC's (its config defaults at `0x638ca0`).
@@ -141,6 +141,21 @@ pub trait Store {
     /// Whether the platform is still making the thumbnail it was asked for: a save waits until it is there.
     fn thumbnail_due(&self) -> bool {
         false
+    }
+    /// Whether [`Store::list`] and a whole [`Store::read`] of each of `slots` answer without waiting for the card. If not,
+    /// the store reads them meanwhile: ask again next frame.
+    fn ready(&mut self, _slots: &[Slot]) -> bool {
+        true
+    }
+    /// Whether a write that returned is still on its way: it is safe, or in [`Store::take_failed`], once none is.
+    fn writing(&self) -> bool {
+        false
+    }
+    /// Waits until no write is on its way.
+    fn wait(&self) {}
+    /// The errors of the writes that failed after they returned, since the last call.
+    fn take_failed(&mut self) -> Vec<String> {
+        Vec::new()
     }
 }
 
