@@ -1,21 +1,16 @@
 //! The PC engine's global save, `global.dat`.
 //!
-//! A u32 record count, then per record a u32 name length in bytes (top bit set for UTF-16, else the system code page),
-//! the name with its NUL, a u32 value size and the value, all little-endian.
+//! A record count, then per record a name length in bytes (top bit set for UTF-16), the name with its NUL, a value
+//! size and the value. Numbers are little-endian `u32`s.
 
 const UTF16_NAME: u32 = 0x8000_0000;
 
-/// One record: a global variable's name and its bytes.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Record<'a> {
     pub name: String,
     pub value: &'a [u8],
 }
 
-/// Every record, in file order.
-///
-/// # Errors
-/// When the save ends inside a record.
 pub fn records(save: &[u8]) -> Result<Vec<Record<'_>>, String> {
     let mut rest = save;
     let count = word(&mut rest)?;

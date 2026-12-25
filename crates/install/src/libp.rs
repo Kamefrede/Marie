@@ -1,10 +1,7 @@
-//! Writing a LIBP archive's index (`format::libp` reads it).
-
 use std::collections::BTreeMap;
 
 use format::libp::Header;
 
-/// Where an archive's file data may start.
 pub const ALIGN: u64 = 1024;
 const RECORD: usize = 32;
 const NAME: usize = 0x16;
@@ -15,7 +12,6 @@ struct Dir<'a> {
     files: BTreeMap<&'a str, usize>,
 }
 
-/// The index's records for a list of files, and the list's positions in the order of the offset table.
 pub struct Records {
     records: Vec<[u8; RECORD]>,
     pub order: Vec<usize>,
@@ -32,10 +28,6 @@ fn record(name: &str) -> Result<[u8; RECORD], String> {
 }
 
 impl Records {
-    /// The records of `files`, each a `/`-separated path and a size.
-    ///
-    /// # Errors
-    /// When a path's folder or name does not fit a record.
     pub fn of(files: &[(&str, u32)]) -> Result<Self, String> {
         let mut root = Dir::default();
         for (n, (path, _)) in files.iter().enumerate() {
@@ -79,16 +71,11 @@ impl Records {
         })
     }
 
-    /// The bytes the header, the records and the offset table take.
     pub const fn len(&self) -> usize {
         Header::LEN + self.records.len() * RECORD + self.order.len() * 4
     }
 
-    /// The index, `offsets` its offset table: each file's in KiB from the first file's data, in [`Self::order`]. A
-    /// longer table's rest is padding.
-    ///
-    /// # Errors
-    /// When there are too many records.
+    /// `offsets` are in KiB from the first file's data. A longer table's rest is padding.
     pub fn index(&self, offsets: &[u32]) -> Result<Vec<u8>, String> {
         let mut index = b"LIBP".to_vec();
         for count in [self.records.len(), offsets.len(), 0] {

@@ -1,5 +1,5 @@
-//! `.tf` sidecars: how a 4:3 picture is framed on a 16:9 screen and on a 4:3 one. Each line is
-//! `<aspect>,<transform list>`, for example `16:9,translate(0 48)`.
+//! `.tf` sidecars: how a picture is framed on a 16:9 screen and on a 4:3 one. Each line is `<aspect>,<transform
+//! list>`, for example `16:9,translate(0 48)`.
 
 use crate::TextError;
 
@@ -16,7 +16,7 @@ impl Transform {
         offset: [0.0, 0.0],
     };
 
-    /// Appends one operation; a list applies right to left, as SVG's does.
+    /// A list applies right to left, as in SVG.
     fn then(self, op: &str, args: &[f32]) -> Option<Self> {
         let Self { scale, offset } = self;
         match (op, args) {
@@ -40,15 +40,9 @@ impl Transform {
     }
 }
 
-/// The operations the PC's SVG `transform` lexer names (0x665880 in the r18 `malie_fabula.exe`); any other name
-/// lexes as token 0, and its parser (0x664fc0) then drops the whole list, which the PC applies as identity.
+/// The PC drops a whole list that names any other operation and applies identity.
 const PC_OPERATIONS: [&str; 6] = ["matrix", "translate", "scale", "rotate", "skewX", "skewY"];
 
-/// Reads an SVG `transform` list as the PC does; `line` labels the error. A list naming any operation outside
-/// [`PC_OPERATIONS`], `position(x y z)` included, is identity, whatever else it holds.
-///
-/// # Errors
-/// A malformed argument list, or an operation the PC knows that is not read yet (`matrix`, `rotate`, skews).
 pub fn parse(line: usize, text: &str) -> Result<Transform, TextError> {
     let bad = TextError {
         line,
@@ -82,8 +76,6 @@ pub fn parse(line: usize, text: &str) -> Result<Transform, TextError> {
         })
 }
 
-/// The screen shape Config's Display Aspect Ratio picks: which `.tf` line frames a picture, and how much of the page
-/// shows.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Aspect {
     /// 16:9: an 800x450 cut of the 800x600 page.
@@ -95,13 +87,10 @@ pub enum Aspect {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Framing {
-    /// The `16:9` line, the one the Vita shows.
     pub wide: Transform,
-    /// The `4:3` line.
     pub standard: Transform,
 }
 
-/// Picture `path`'s sidecar, its extension swapped for `tf`, as the PC's loader names it.
 #[must_use]
 pub fn sidecar(path: &str) -> String {
     let stem = path.rsplit_once('.').map_or(path, |(stem, _)| stem);
@@ -109,8 +98,6 @@ pub fn sidecar(path: &str) -> String {
 }
 
 impl Framing {
-    /// # Errors
-    /// When a line is malformed, or the 16:9 or 4:3 line is missing or repeated.
     pub fn parse(bytes: &[u8]) -> Result<Self, TextError> {
         let mut wide = None;
         let mut standard = None;

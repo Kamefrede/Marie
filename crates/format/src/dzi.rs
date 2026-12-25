@@ -1,13 +1,10 @@
-//! DZI picture descriptors: a CRLF text file giving the full size and, per level from full size down, the tile grid
-//! and each tile's name.
-
 use crate::TextError;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Dzi<'a> {
     pub width: u32,
     pub height: u32,
-    /// Full size first; each further level halves the size.
+    /// Full size first. Each further level halves the size.
     pub levels: Vec<Level<'a>>,
 }
 
@@ -15,14 +12,11 @@ pub struct Dzi<'a> {
 pub struct Level<'a> {
     pub cols: u32,
     pub rows: u32,
-    /// Row-major, `cols * rows` slots. A name is `<picture>\<level>\<NN>`; a repeated name reuses one file. `None` is
-    /// a fully transparent tile with no file.
+    /// Row-major. `None` is a fully transparent tile with no file.
     pub tiles: Vec<Option<&'a str>>,
 }
 
 impl<'a> Dzi<'a> {
-    /// # Errors
-    /// When `bytes` is not a well-formed DZI.
     pub fn parse(bytes: &'a [u8]) -> Result<Self, TextError> {
         let mut lines = crate::lines(bytes)?;
         let mut next = |what| lines.next().ok_or(TextError { line: 0, what });
@@ -76,7 +70,6 @@ fn pair((line, text): (usize, &str)) -> Result<(u32, u32), TextError> {
     Ok((a.parse().map_err(|_| bad)?, b.parse().map_err(|_| bad)?))
 }
 
-/// The archive path of a tile without its extension: `tex/` beside the DZI, then the name with `/` separators.
 #[must_use]
 pub fn tile_stem(dzi_path: &str, name: &str) -> String {
     let dir = dzi_path.rsplit_once('/').map_or("", |(dir, _)| dir);

@@ -1,24 +1,21 @@
-//! `exec.dat`: the compiled Malie VM script.
+//! `exec.dat`, the compiled script.
 //!
-//! Sections in file order: variables, the variable memory size, functions, labels, `VM_DATA` (constants), `VM_CODE` (bytecode), the message index and the message table. Every count and size
-//! is a little-endian `u32`; names carry a `u32` byte length whose top bit marks UTF-16LE (else Shift-JIS), with the
-//! terminator included in the length.
+//! In file order: variables, the variable memory size, functions, labels, constants, bytecode, the message index and
+//! the message table. Counts and sizes are little-endian `u32`s. A name's length covers its terminator.
 
 use std::fmt;
 use std::ops::Range;
 
-/// A type-chain kind whose value is an array count (`path` is 128 of a 4-byte element).
+/// A type-chain kind whose value is an array count.
 const ARRAY: u32 = 18;
-/// A type-chain kind whose value is an element's bytes, a scalar's 4 among them.
+/// A type-chain kind whose value is an element's bytes.
 const ELEMENT: u32 = 6;
-/// The bit of a name's length that marks UTF-16LE.
+/// The bit of a name's length that marks UTF-16LE. Other names are Shift-JIS.
 const UTF16: u32 = 0x8000_0000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
-    /// The file ends inside the named section.
     Truncated(&'static str),
-    /// Bytes remain after the message table.
     TrailingBytes,
 }
 
@@ -33,16 +30,14 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// A variable-table row. Class 0 is a scenario variable, 3 a global flag, 4 a native (its address is then the
-/// native's function id).
+/// Class 0 is a scenario variable, 3 a global flag and 4 a native, whose address is its function id.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Variable {
     pub name: String,
     pub class: u32,
     pub address: u32,
-    /// Bytes of variable memory from `address`: the type chain's element size times its array counts.
     pub size: u32,
-    /// 1 marks a function whose callers put an argument byte count after the `0x2D` call, read back on return.
+    /// 1 marks a function whose callers put an argument byte count after the call, read back on return.
     pub convention: u32,
 }
 
@@ -50,7 +45,7 @@ pub struct Variable {
 pub struct Function {
     pub name: String,
     pub id: u32,
-    /// The function's first `VM_CODE` byte; 0 for a native.
+    /// 0 for a native.
     pub offset: u32,
 }
 
@@ -70,21 +65,17 @@ pub struct Label {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Exec {
     pub variables: Vec<Variable>,
-    /// Bytes of variable memory the variables' addresses index.
     pub memory_size: u32,
     pub functions: Vec<Function>,
     pub labels: Vec<Label>,
     pub data: Vec<u8>,
     pub code: Vec<u8>,
-    /// Byte ranges into [`Exec::messages`], one per message index.
     pub message_index: Vec<Range<u32>>,
-    /// UTF-16LE message text.
+    /// UTF-16LE.
     pub messages: Vec<u8>,
 }
 
 impl Exec {
-    /// # Errors
-    /// When a section runs past the end of `bytes`, or bytes follow the last section.
     pub fn parse(bytes: &[u8]) -> Result<Self, Error> {
         let mut reader = Reader { bytes, at: 0 };
 
@@ -166,11 +157,7 @@ impl Exec {
         })
     }
 
-    /// The file [`Exec::parse`] reads back as this. A variable's type chain is written as one element of its whole size,
-    /// and the words `parse` skips as 0.
-    ///
-    /// # Errors
-    /// When a table or section passes 4 GiB.
+    /// Writes a variable's type chain as one element of its whole size, and the words `parse` skips as 0.
     pub fn to_bytes(&self) -> Result<Vec<u8>, String> {
         let mut out = Writer(Vec::new());
         out.len(self.variables.len())?;
@@ -217,7 +204,6 @@ impl Exec {
         self.variables.iter().find(|variable| variable.name == name)
     }
 
-    /// The zero-terminated UTF-16LE constant at a `VM_DATA` byte offset, as code units.
     #[must_use]
     pub fn data_utf16(&self, offset: u32) -> Option<Vec<u16>> {
         let tail = self.data.get(usize::try_from(offset).ok()?..)?;
@@ -225,7 +211,6 @@ impl Exec {
         Some(units)
     }
 
-    /// Message `index`'s UTF-16LE text, as code units.
     #[must_use]
     pub fn message_utf16(&self, index: u32) -> Option<Vec<u16>> {
         let range = self.message_index.get(usize::try_from(index).ok()?)?;

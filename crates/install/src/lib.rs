@@ -1,10 +1,5 @@
-//! The PC-side install step: reads the player's Dies irae archives and writes the folder the player copies to the
-//! Vita: [`game::GAME`], the archive of the game's own files, [`packs::PACKS`], the archive of what the converter made, and
-//! last [`MANIFEST`], a line for each of the two. The packs hold the pictures (`format::pack`), one per DZI from its level 0
-//! (each tile carries its own second level; no draw reads the DZI's smaller levels) and one per blurred picture ([`blur`]),
-//! and the movies ([`movie`]).
-//!
-//! It lives in its own crate because it ships to players inside the converter, and `tools` must not ship.
+//! The PC-side install step: reads the player's archives and writes the folder the player copies to the Vita. The
+//! converter ships this crate to players, so it stays apart from `tools`.
 
 pub mod blur;
 pub mod game;
@@ -49,32 +44,24 @@ impl Storage for Files {
     }
 }
 
-/// Where the player gets the Steam archives.
 const STEAM_SOURCE: &str = "They come with Dies irae ~Amantes amentes~ on Steam: choose the game's folder, \
      steamapps/common/Dies irae ~Amantes amentes~.";
-/// Where the player gets `data4.dat`.
 const PATCH_SOURCE: &str =
     "data4.dat comes from the free English 18+ patch for Dies irae; Steam does not ship it.";
 
-/// What an archive is, told by its index: the key that opens it and its record count.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Archive {
-    /// Steam's `data1`-`data3`, numbered.
     Steam(u8),
-    /// Steam's `data4.cn.dat`, its Chinese text.
     SteamChinese,
-    /// An archive the Steam key opens with a record count no known build has.
+    /// The Steam key opens it, but no known build has its record count.
     SteamOther,
-    /// The 18+ patch's `data4.dat`.
     Patch,
     Unknown,
 }
 
-/// Index records per Steam archive. `data3` has two known builds: 6,798 records (58,967,040 B) and 7,525
-/// (84,934,656 B) (`research/pc-data.md`).
+/// Index records per Steam archive. `data3` has two known builds.
 const STEAM_RECORDS: [(u32, u8); 4] = [(82_346, 1), (20_467, 2), (6_798, 3), (7_525, 3)];
 
-/// Index records of Steam's `data4.cn.dat` (102,170,624 B).
 const STEAM_CHINESE_RECORDS: u32 = 2_377;
 
 fn identify(file: &File) -> Archive {
@@ -102,8 +89,6 @@ fn identify(file: &File) -> Archive {
         .map_or(Archive::SteamOther, |&(_, number)| Archive::Steam(number))
 }
 
-/// Opens `data1`-`data3` from `steam_dir` and `data4` at its path, and checks each is the archive its place needs.
-/// Every error names the file and says where the player gets the right one.
 fn open_inputs(steam_dir: &Path, data4: &Path) -> Result<Vec<File>, String> {
     let mut files = Vec::new();
     for number in 1..=3 {
@@ -167,19 +152,10 @@ fn open_inputs(steam_dir: &Path, data4: &Path) -> Result<Vec<File>, String> {
     Ok(files)
 }
 
-/// Checks that `steam_dir` and `data4` hold the archives the install reads, in no time.
-///
-/// # Errors
-/// When an archive is missing or not the one its place needs, in words a player can act on.
 pub fn check_inputs(steam_dir: &Path, data4: &Path) -> Result<(), String> {
     open_inputs(steam_dir, data4).map(drop)
 }
 
-/// The Steam edition's `data1`-`data3` from `steam_dir`, then the r18 `data4`, merged in that order.
-///
-/// # Errors
-/// When an archive is missing or not the one its place needs (in words a player can act on), or its index is
-/// malformed.
 pub fn mount(steam_dir: &Path, data4: &Path) -> Result<Vfs<impl Storage + use<>>, String> {
     let files = open_inputs(steam_dir, data4)?;
     let steam = RotateKey::AMANTES_AMENTES;
@@ -189,11 +165,9 @@ pub fn mount(steam_dir: &Path, data4: &Path) -> Result<Vfs<impl Storage + use<>>
     )
 }
 
-/// The archive folder whose pictures pack exact: the screens' translucent UI art, which BC3 visibly damages
-/// (`research/screens.md`).
+/// These pictures pack exact: BC3 visibly damages their translucent art.
 pub(crate) const EXACT: &str = "data/screen/";
 
-/// One pack to write: a DZI level, or its copy blurred by `blur` (`MALIE_CGFILTER`'s `blur <n>`).
 pub struct Job {
     pub dzi: String,
     pub level: usize,
@@ -201,7 +175,6 @@ pub struct Job {
 }
 
 impl Job {
-    /// Whether the job's pictures pack as RGBA8: every picture under `data/screen/`.
     #[must_use]
     pub fn is_exact(&self) -> bool {
         self.dzi
@@ -209,8 +182,6 @@ impl Job {
             .is_some_and(|prefix| prefix.eq_ignore_ascii_case(EXACT))
     }
 
-    /// Its pack's path in [`packs::PACKS`], `<dzi path without .dzi>/<level>.mpk`; a blurred copy's `<level>@blur <n>.mpk`,
-    /// its level named as `scene::filter::blurred` names the picture.
     #[must_use]
     pub fn pack_name(&self) -> String {
         let stem = self
@@ -225,11 +196,6 @@ impl Job {
     }
 }
 
-/// Level 0 of every DZI in the archives, or of every `stride`-th DZI when sampling, or of the DZIs at `pictures`
-/// (archive paths, case-insensitive) when it is not empty.
-///
-/// # Errors
-/// When a DZI cannot be read or parsed.
 pub fn jobs(
     vfs: &Vfs<impl Storage>,
     stride: usize,
@@ -266,7 +232,6 @@ pub fn jobs(
     Ok(jobs)
 }
 
-/// What a run did. `failed` holds one line per job that could not be converted or checked.
 #[derive(Default)]
 pub struct Summary {
     pub done: usize,
@@ -275,10 +240,6 @@ pub struct Summary {
     pub failed: Vec<String>,
 }
 
-/// Writes each job's pack into `packs` on `threads` workers, in the jobs' order, up to the first that fails.
-///
-/// One it holds already is skipped, and one that lies in `folder` as a file of its own, as builds before wrote them, is
-/// moved.
 #[must_use]
 pub fn convert(
     vfs: &Vfs<impl Storage>,
@@ -323,18 +284,15 @@ pub fn convert(
     })
 }
 
-/// The pack at `path`, when there is one that decodes to its end.
 fn whole_pack(path: &Path) -> Option<Vec<u8>> {
     let pack = fs::read(path).ok()?;
     level::decode(&pack).ok()?;
     Some(pack)
 }
 
-/// The kinds of file builds before wrote under `data/`, one for each picture and movie.
+/// The kinds of file older converters wrote under `data/`.
 const OLD_KINDS: [&str; 6] = ["mpk", "mp4", "frames", "ogg", "partial", "part"];
 
-/// Removes what builds before left under `dir`, files of [`OLD_KINDS`] and the folders that empties: what a run took over
-/// is gone from there already. Anything else stays.
 fn clear_old_layout(dir: &Path) -> Result<(), String> {
     let failed = |error| crate::io_error(dir, &error);
     let entries = match fs::read_dir(dir) {
@@ -359,8 +317,6 @@ fn clear_old_layout(dir: &Path) -> Result<(), String> {
     }
 }
 
-/// Decodes each job's pack and compares every slot, byte for byte, with the source picture's tile encoded and decoded
-/// without a pack ([`level::reference`]).
 #[must_use]
 pub fn check(
     vfs: &Vfs<impl Storage>,
@@ -395,10 +351,7 @@ pub fn check(
     })
 }
 
-/// How far a run is, for the caller to draw: items finished of `total`, and the time left.
-///
-/// The time left follows the pace of the items worked on so far, not those skipped as already written (`None` before
-/// the first worked item finishes).
+/// The time left follows the pace of the items worked on, not those skipped as already written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Progress {
     pub done: usize,
@@ -407,7 +360,6 @@ pub struct Progress {
 }
 
 impl Progress {
-    /// `done` of `total` items, of which `worked` were worked on rather than skipped, `elapsed` since the first began.
     #[must_use]
     pub fn at(done: usize, worked: usize, total: usize, elapsed: Duration) -> Self {
         let left = u32::try_from(worked)
@@ -421,8 +373,6 @@ impl Progress {
     }
 }
 
-/// Runs `work` over the jobs on `threads` workers, calling `progress` after each job. `work` returns the tiles it
-/// handled, or `None` for a skipped job.
 fn for_each_job(
     jobs: &[Job],
     threads: usize,
@@ -470,11 +420,8 @@ fn for_each_job(
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// The DZI level's tiles joined into one picture, blurred when the job asks, as the PC blurs its DIB at load. Level `n` is the full size halved `n` times, rounded up; a cell
-/// with no file stays alpha 0.
-///
-/// # Errors
-/// When the DZI or a tile file cannot be read or decoded.
+/// The PC blurs the whole picture at load, so the blur comes after the tiles are joined. A cell with no file stays
+/// alpha 0.
 pub fn source_picture(vfs: &Vfs<impl Storage>, job: &Job) -> Result<Level, String> {
     let entry = vfs.lookup(&job.dzi).ok_or("DZI vanished from the index")?;
     let text = read(vfs, entry)?;
@@ -499,10 +446,9 @@ pub fn source_picture(vfs: &Vfs<impl Storage>, job: &Job) -> Result<Level, Strin
     Ok(picture)
 }
 
-/// The DZI grid's cell pitch in texels.
+/// In texels.
 const PITCH: u32 = 256;
 
-/// Copies `image` into `picture` at `at`, clipped to the picture.
 fn blit(picture: &mut Level, at: [u32; 2], image: &Level) {
     let columns = image.width.min(picture.width.saturating_sub(at[0])) as usize;
     for row in 0..image.height.min(picture.height.saturating_sub(at[1])) {
@@ -512,7 +458,6 @@ fn blit(picture: &mut Level, at: [u32; 2], image: &Level) {
     }
 }
 
-/// The tile file the DZI names, WebP or PNG, decoded.
 fn source_tile(vfs: &Vfs<impl Storage>, stem: &str) -> Result<Level, String> {
     let (path, entry, png) = [("webp", false), ("png", true)]
         .into_iter()
@@ -541,7 +486,6 @@ fn read(vfs: &Vfs<impl Storage>, entry: Entry) -> Result<Vec<u8>, String> {
     vfs.read(entry, 0, len)
 }
 
-/// `path` and the error, or, when the disk is full, a message that says so and that a rerun resumes.
 fn io_error(path: &Path, error: &std::io::Error) -> String {
     if error.kind() == std::io::ErrorKind::StorageFull {
         return format!(
@@ -552,17 +496,10 @@ fn io_error(path: &Path, error: &std::io::Error) -> String {
     format!("{}: {error}", path.display())
 }
 
-/// The script's path in the archives.
 pub const EXEC: &str = "data/system/exec.dat";
 
-/// The script the game plays: the 18+ `data4`'s, the Amantes amentes scenes of `data3`'s spliced in.
-///
-/// [`format::splice`] joins them. The installer writes the result into [`game::GAME`]; the desktop, which reads the
-/// player's own archives, makes it as it opens them. With no other copy under the winning one, as in
-/// [`game::GAME`], it is that one.
-///
-/// # Errors
-/// When a script cannot be read or parsed, or the two do not splice.
+/// The 18+ script with the Amantes amentes scenes spliced in. An archive with one copy holds the spliced script
+/// already.
 pub fn script(vfs: &Vfs<impl Storage>) -> Result<Exec, String> {
     let parse = |entry| Exec::parse(&read(vfs, entry)?).map_err(|error| format!("{EXEC}: {error}"));
     let winning = vfs
@@ -577,20 +514,12 @@ pub fn script(vfs: &Vfs<impl Storage>) -> Result<Exec, String> {
     })
 }
 
-/// Bytes an estimated pack takes per texel of its DZI, ordinary then exact (RGBA8). Fitted to release-1's full
-/// install, 1,483,587,348 B of packs for 4,101 jobs, where BC3 plus a second level would be 1.25 and RGBA8 5: lz4,
-/// BC1 and empty tiles take the rest; rounded up, so that install estimates about 1 % high.
+/// Bytes an estimated pack takes per texel of its DZI, ordinary then exact. Fitted to a full install and rounded up.
 const PACK_BYTES_PER_TEXEL: [f64; 2] = [0.45, 1.8];
 
-/// Converted movie bytes per source `WebM` byte, fitted the same way: release-1's MP4s, frames files and preview
-/// sound, about 261.5 MB, against 551,133,048 B of `WebM`s; rounded up.
+/// Converted movie bytes per source `WebM` byte, fitted the same way.
 const MOVIE_BYTES_PER_SOURCE: f64 = 0.48;
 
-/// The bytes the run will still write: each pack and movie of which `is_there` finds no name, estimated from its size in
-/// the archives.
-///
-/// # Errors
-/// When a DZI cannot be read or parsed.
 pub fn estimate(
     vfs: &Vfs<impl Storage>,
     jobs: &[Job],
@@ -622,13 +551,11 @@ pub fn estimate(
     Ok(bytes as u64)
 }
 
-/// The most bytes one of [`reserve`]'s scratch files takes: a FAT32 card refuses a file of 4 GiB as if it were full.
+/// A FAT32 card refuses a file of 4 GiB as if it were full.
 #[cfg(not(unix))]
 const SCRATCH_BYTES: u64 = 1 << 31;
 
-/// Has the disk set `bytes` aside in scratch files, then removes them. `File::set_len` sets a file's end, for which
-/// Microsoft's MS-FSA (`FileEndOfFileInformation`) reserves the clusters and requires `STATUS_DISK_FULL` when it
-/// cannot.
+/// `File::set_len` makes Windows reserve the clusters, and it fails when the disk is full.
 #[cfg(not(unix))]
 fn has_room(out: &Path, bytes: u64) -> std::io::Result<bool> {
     let mut scratch = Vec::new();
@@ -653,17 +580,13 @@ fn has_room(out: &Path, bytes: u64) -> std::io::Result<bool> {
     }
 }
 
-/// Asks the file system: a file sized there is sparse and reserves nothing.
+/// Asks the file system: a file sized here is sparse and reserves nothing.
 #[cfg(unix)]
 fn has_room(out: &Path, bytes: u64) -> std::io::Result<bool> {
     let disk = rustix::fs::statvfs(out)?;
     Ok(disk.f_bavail.saturating_mul(disk.f_frsize) >= bytes)
 }
 
-/// Checks that the disk holding `out` has `bytes` free before the first write.
-///
-/// # Errors
-/// When the disk is too small (in words a player acts on) or the folder cannot be written.
 pub fn reserve(out: &Path, bytes: u64) -> Result<(), String> {
     fs::create_dir_all(out).map_err(|error| crate::io_error(out, &error))?;
     match has_room(out, bytes) {
@@ -682,13 +605,7 @@ fn to_gb(bytes: u64) -> f64 {
     bytes as f64 / 1e9
 }
 
-/// Clears the way for a run into `folder`.
-///
-/// Each file whose size is not the one a former run's manifest gives is removed, so it is written again. The manifest
-/// goes last, so a run that stops or fails leaves none: the Vita reads a manifest as "the install finished".
-///
-/// # Errors
-/// When the manifest cannot be read, or a file cannot be removed.
+/// The manifest goes last, so a run that stops leaves none: the Vita reads a manifest as a finished install.
 pub fn begin(folder: &Path) -> Result<(), String> {
     let manifest = folder.join(MANIFEST);
     let listed = match fs::read_to_string(&manifest) {
@@ -706,13 +623,7 @@ pub fn begin(folder: &Path) -> Result<(), String> {
     fs::remove_file(&manifest).map_err(|error| crate::io_error(&manifest, &error))
 }
 
-/// Writes `folder`'s manifest, for a run in which nothing failed: a [`Line`] for [`game::GAME`] and one for
-/// [`packs::PACKS`]. It is written under a temporary name and renamed, so it is whole or absent.
-///
-/// `progress` counts the steps of [`HASHED_AT_ONCE`] bytes the two files take to read.
-///
-/// # Errors
-/// When a file cannot be read or the manifest cannot be written.
+/// Written under a temporary name and renamed, so it is whole or absent.
 pub fn write_manifest(folder: &Path, progress: impl Fn(Progress)) -> Result<(), String> {
     let mut files = Vec::new();
     let mut total = 0;
@@ -754,13 +665,8 @@ pub fn write_manifest(folder: &Path, progress: impl Fn(Progress)) -> Result<(), 
     fs::rename(&partial, &manifest).map_err(|error| crate::io_error(&manifest, &error))
 }
 
-/// How much of a file is hashed between two calls of the progress.
 const HASHED_AT_ONCE: u64 = 64 << 20;
 
-/// The bytes the memory card must hold for `folder`: those its manifest lists, the manifest's own included.
-///
-/// # Errors
-/// When the manifest cannot be read or a line is malformed.
 pub fn card_needs(folder: &Path) -> Result<u64, String> {
     let path = folder.join(MANIFEST);
     let manifest = fs::read_to_string(&path).map_err(|error| crate::io_error(&path, &error))?;
@@ -779,7 +685,6 @@ mod tests {
 
     use format::cfi::RotateKey;
 
-    /// A folder of made-up archives: each a LIBP header with `records`, under `key`.
     fn folder(name: &str, archives: &[(&str, RotateKey, u32)]) -> PathBuf {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../target/test-scratch/install-inputs")
@@ -828,7 +733,6 @@ mod tests {
         );
     }
 
-    /// A resumed run skips the packs already written in no time: the pace counts only the packs it converts.
     #[test]
     fn a_resumed_runs_time_left_counts_only_work_done_now() {
         use std::time::Duration;
@@ -840,7 +744,6 @@ mod tests {
         );
     }
 
-    /// Through the job runner: skipped jobs give no pace, so a resumed run shows no time left until it converts one.
     #[test]
     fn skipped_jobs_set_no_pace() {
         let jobs: Vec<super::Job> = (0..4)
@@ -861,7 +764,6 @@ mod tests {
         assert_eq!(seen.into_inner().unwrap(), [false, false, true, true]);
     }
 
-    /// What the old layout wrote goes with its folders; a file it did not write keeps its own.
     #[test]
     fn clearing_the_old_layout_leaves_what_it_did_not_write() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -924,7 +826,6 @@ mod tests {
         assert!(error.contains("English 18+ patch"), "{error}");
     }
 
-    /// An archive is told by its index, not its file name: `data1` copied over `data2` is caught.
     #[test]
     fn an_archive_under_another_name_is_caught_by_its_index() {
         let mut archives = whole(6_798);
@@ -975,8 +876,6 @@ mod tests {
         std::fs::remove_dir_all(&out).unwrap();
     }
 
-    /// The manifest lists both files with their sizes and ends, as the Vita checks them, and a rerun's [`super::begin`]
-    /// removes it with a file cut short, one of the old layout too.
     #[test]
     fn the_manifest_passes_the_vitas_check_and_a_rerun_drops_a_cut_file() {
         let folder = Path::new(env!("CARGO_MANIFEST_DIR"))

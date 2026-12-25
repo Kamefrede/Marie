@@ -1,38 +1,7 @@
-//! `marie`: the engine on the desktop. Headless by default: `marie <data4.dat> <out dir> <frames>` runs the 18+ script
-//! from first boot, advancing every key wait on the next frame, draws each frame through wgpu, and writes the trace
-//! (`trace.jsonl`) and the frame each picture change ends on (`change-N.ppm`). With `--packs <install dir>`, DZI tiles
-//! come from the Vita picture packs `tools vita-install` wrote, BC-decoded as the Vita's GPU samples them, so the
-//! desktop frames can be compared with the Vita's. `pictures.txt` lists every DZI the run read, lookahead requests
-//! included, and every movie a picture names: the install set `tools vita-install --pictures` converts for a device
-//! folder that covers the same run.
-//! `audio.wav` is the run's sound mix, one frame's 1/30 s per frame, and `audio.csv` where each sound starts in it.
-//! Pictures and sound read `data4` alone, or with `--pc <PC game dir>` that copy's `data1`-`data3` merged under it.
-//! A choice stops the run unless `--choices` answers it through [`Engine::answer`], as the player's pick does: `first`
-//! takes the first enabled option, a picks file the n-th enabled option of each choice in order, as the PC's cursor
-//! counts: it moves over the enabled options alone. With `--choices`, a title waiting for a
-//! press gets the player's confirm on New Game, so a sweep from first boot runs on past the prologue's title return.
-//! `--global <save>` loads a PC global save (`tools global-save`, or the PC's own) into the script's global variables;
-//! with `g_pro` set the title waits for a press instead of playing the prologue. `--shots <frame,...>` writes those frames as `shot-<frame>.ppm`. `--inputs <file>` gives
-//! the player's input, one `<frame> <input>` line each, taken before that frame's step: `confirm`, `back`, `forward`,
-//! `hover <x> <y>` or `tap <x> <y>` in display pixels; `text <words>` answers the comment box's ask for a text as
-//! the Vita's keyboard does, and a bare `text` closes it with none; `r down` holds the skip button from its frame until an `r up`, as the Vita's `inputs.txt`. `--config <key>=<value>` sets a Config item over the system file's, and `--skip-from <frame>` holds the skip button from that frame on, and `--skip-after-page <ms>` from that long after the first `_ms_page` or `_ms_pause` call (with `--at-pages` or `--at-frames`), and `--skip-until <label> <message> <segment>` lets it go at that page's call, then clicks each page 1 s after its call. `--play` runs in play mode: key waits hold until an input
-//! advances them, and an open choice takes its cursor and pick from the inputs instead of stopping the run.
-//! `--save-at <frame> <file>` writes a save (`saves`) at the first key wait or open choice at or after that frame, or
-//! at the unanswered choice the run stops at before it; `--load <file>` starts from one instead of first boot.
-//! `--drawlist <file> --at-ms <times>` (or `--at-ms-file <file>`, the same list in a file: a list past 128 KiB, one
-//! argument's limit on Linux) writes the draw list at each engine time in the PC recorder's `dl_quad` and
-//! `dl_frame` records (research/drawlist.md), with every picture load finished on the frame that asks for it so the
-//! same time gives the same list on every run; the run stops after the last time. With `--at-shots` each time's list is
-//! also drawn and written as `at-<us>.ppm`, the frame at that exact engine time; the run then draws every frame on the
-//! PC's 1280x720 grid (`render_wgpu::Grid::Pc`), so its shots and captures pair pixel for pixel with a PC grab. `--label <name>` plays that label
-//! where the first boot's scenario would start, with the same fresh state, as the PC recorder's `MARIE_RECORDER_LABEL`
-//! does, so both sides' draw lists of a label compare like for like. `--drawlist <file> --at-pages` writes, for each
-//! `_ms_page` and `_ms_pause` call, a `page_key` line keyed as the PC recorder's `page` record and the list of the frame
-//! after the call, for `tools page-fold`; no frame is drawn on the GPU, so a route runs at the engine's own pace.
-//! `--page-times <pc.jsonl>` after it holds each page the PC's records hold as long as the PC did, under the skip.
+//! `marie`, the engine on the desktop.
 //!
-//! `marie --window [--saves <dir>] <game dir>` plays the game in a window instead ([`window`]), from the folder with its
-//! `data1.dat` to `data4.dat`. It writes its saves and nothing else.
+//! `marie <data4.dat> <out dir> <frames>` runs the script headless and writes its trace, frames and sound. `marie
+//! --window [--saves <dir>] <game dir>` plays the game in a window.
 
 mod archives;
 mod clock;
@@ -71,52 +40,38 @@ use crate::movie::{EntryReader, Movie, Player};
 
 const LEVEL: usize = 0;
 const PITCH: u32 = 256;
-/// A decoded tile in CPU memory, waiting for the frame thread to upload it.
 struct Pixels {
-    /// What the texture holds, as the draw list names it: `dzi:<file>#<level>/<tile>`, `png:<file>`,
-    /// `movie:<file>` or `mask:<file>`.
+    /// `dzi:<file>#<level>/<tile>`, `png:<file>`, `movie:<file>` or `mask:<file>`.
     name: String,
     rgba: Vec<u8>,
     x: u32,
     y: u32,
     width: u32,
     height: u32,
-    /// [`Tile::shown`].
     shown: [u32; 2],
-    /// [`Tile::border`].
     border: u32,
-    /// The second level of a bordered picture tile, sampled trilinear.
     box_level: Option<codec::tiles::Level>,
-    /// A picture tile's place in its picture, for the draw list.
     cell: Option<trace::drawlist::Cell>,
 }
 
-/// A layer as a worker decodes it: tiles not yet uploaded.
 struct Decoded {
-    /// A picture SVG's fill colour over its rect in the SVG's user units, which `scale` and `offset` place.
+    /// The colour, and its rect in the SVG's user units.
     fill: Option<([u8; 4], [f32; 4])>,
-    /// The movie whose first frame `tiles` holds.
     movie: Option<Movie>,
-    /// The bytes this picture's texture memory takes on the Vita.
     vita_bytes: usize,
     tiles: Vec<Pixels>,
     scale: [f32; 2],
     offset: [f32; 2],
-    /// What the picture's `4:3` line changes of that place.
     standard: Option<scene::Reframe>,
 }
 
-/// What a worker loads, keyed by the name the engine asks for.
 #[derive(Clone)]
 enum Job {
     Picture(String),
     Mask(String),
     Chara(String),
-    /// A screen's DZI, one unit wide.
     Screen(String),
-    /// A screen's movie at its own size.
     ScreenMovie(String),
-    /// A story SVG's image, in the unit square.
     Story(String),
 }
 
@@ -139,65 +94,47 @@ enum Slot {
     Failed(String),
 }
 
-/// Decode workers: read from the archive and decode off the frame thread. The frame thread only queues jobs and
-/// uploads what is done (architecture §3.2).
 const WORKERS: usize = 4;
 
 struct Loader {
     renderer: render_wgpu::Renderer,
     vfs: Arc<Vfs<Archives>>,
     slots: HashMap<String, Slot>,
-    /// The story SVGs read, by source.
     story_svgs: HashMap<String, Arc<StoryPicture>>,
     jobs: Option<mpsc::Sender<Job>>,
     done: mpsc::Receiver<(String, Result<Decoded, String>)>,
     workers: Vec<thread::JoinHandle<()>>,
     dzis: Arc<Mutex<BTreeSet<String>>>,
-    /// The loaded pictures, counted in the bytes they would take in the Vita's texture memory and held to the Vita's
-    /// picture budget, so eviction is tested off hardware.
     residency: Residency,
-    /// Set while the engine's lookahead asks for pictures.
     ahead: bool,
-    /// Whether an asked load is waited for, so every run draws the same: a window goes on without it, as the Vita does.
+    /// Waiting for each load makes every run draw the same.
     waits: bool,
-    /// Under `--vita-pace`, the frame each picture still loading is in on, and the decodes done before theirs.
     paced: Option<Paced>,
     frame: u64,
-    /// Every resident movie by the texture it draws into.
     movies: HashMap<TextureId, Player>,
-    /// Every resident movie's file below the archive root, by the texture it draws into.
     movie_paths: HashMap<TextureId, String>,
-    /// Every uploaded texture's [`Pixels::name`] and [`Pixels::cell`].
     names: HashMap<TextureId, trace::drawlist::Named>,
-    /// The textures of the engine's own uploads, made as it asks.
     uploads: HashMap<Upload, Result<TextureId, String>>,
-    /// The number of the last upload.
     uploaded: u32,
-    /// The engine's own uploads it freed, each with the frame it freed it in: the GPU may draw it until that frame ends.
+    /// Each with the frame it was freed in: the GPU may draw it until that frame ends.
     freed: Vec<(u64, TextureId)>,
-    /// The copies baked ahead since the last `frames.csv` row, and their bytes.
     baked_ahead: [usize; 2],
-    /// The files the frame thread read itself, and their bytes.
     read: [usize; 2],
 }
 
-/// Loads and bakes held to about what the Vita does, by frame count, so a run that waits for them is the same each time.
 #[derive(Default)]
 struct Paced {
     due: BTreeMap<String, u64>,
     early: Vec<(String, Result<Decoded, String>)>,
 }
 
-/// How fast pictures load and copies bake.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Pace {
-    /// All on the frame that asks.
     #[default]
     AtOnce,
     Vita,
 }
 
-/// The frames a picture takes under `--vita-pace`, one after the other as on the Vita's one worker.
 const PACED_LOAD_FRAMES: u64 = 4;
 
 impl Paced {
@@ -207,7 +144,6 @@ impl Paced {
             .insert(key.to_owned(), last.max(frame) + PACED_LOAD_FRAMES);
     }
 
-    /// The decodes due by `frame`, waiting for those `done` has not brought yet.
     fn take_due(
         &mut self,
         frame: u64,
@@ -302,9 +238,6 @@ impl Loader {
         }
     }
 
-    /// Uploads every finished decode, then returns `job`'s slot, queueing it first if it is new and waiting for it when [`Self::waits`], so
-    /// a load finishes on the frame that asks and every run of the same engine time draws the same list. None when a
-    /// lookahead asks for a new picture past the budget.
     fn poll(&mut self, job: Job) -> Option<&Slot> {
         if let Some(paced) = &mut self.paced {
             for done in paced.take_due(self.frame, &self.done) {
@@ -359,7 +292,6 @@ impl Loader {
         self.slots.insert(key, slot);
     }
 
-    /// Ends the frame: pictures past the budget that `engine` no longer draws are evicted.
     fn end_frame(&mut self, referenced: impl IntoIterator<Item = TextureId>) {
         for key in self.residency.end_frame(self.frame, referenced) {
             self.slots.remove(&key);
@@ -367,9 +299,6 @@ impl Loader {
         self.frame += 1;
     }
 
-    /// Bakes `texture`'s copy through `filter` ahead of the frame that draws it, when the copy fits beside the pinned
-    /// pictures ([`Residency::admit_copy`]). A copy not baked ahead is baked by the draw that names it.
-    /// Returns the copy's bytes, 0 when it is left to the draw.
     fn bake_ahead(&mut self, texture: TextureId, filter: gfx::Filter) -> usize {
         let Some(bytes) = self.renderer.copy_bytes(texture) else {
             return 0;
@@ -384,7 +313,6 @@ impl Loader {
         bytes
     }
 
-    /// Draws `list`, counting each filtered picture's copy with the picture ([`Residency::copy`]).
     fn submit(&mut self, list: &DrawList) -> Result<(), String> {
         for quad in list.passes.iter().flat_map(|pass| &pass.quads) {
             let (gfx::Program::Filtered { filter, .. }, gfx::Source::Texture(picture)) =
@@ -399,7 +327,7 @@ impl Loader {
         self.renderer.submit(list)
     }
 
-    /// Frees the evicted textures the GPU finished drawing: those of the frames before the last ended one.
+    /// The GPU may still draw the last ended frame, so only older textures go.
     fn free(&mut self) {
         let Some(completed) = self.frame.checked_sub(2) else {
             return;
@@ -502,8 +430,6 @@ impl Loader {
         Ok(Slot::Layer(layer))
     }
 
-    /// Writes the packet each movie shows at its clock in `clocks` into its texture, when the texture holds another.
-    /// Returns the first movie's file and clock.
     fn play_movies(
         &mut self,
         clocks: Vec<(TextureId, u64, bool)>,
@@ -532,7 +458,6 @@ impl Loader {
         }
     }
 
-    /// Stops the workers once their current job is done, and returns every DZI they read.
     fn stop(mut self) -> BTreeSet<String> {
         self.jobs = None;
         for worker in self.workers.drain(..) {
@@ -542,7 +467,6 @@ impl Loader {
     }
 }
 
-/// The pictures message text draws inline, loaded once as the PC loads them at start.
 fn text_pictures(vfs: &Vfs<Archives>) -> Arc<[Option<Picture>]> {
     scene::text::pictures(|path| {
         let file = read(vfs, &format!("data/{path}")).ok()?;
@@ -564,8 +488,6 @@ fn read(vfs: &Vfs<Archives>, path: &str) -> Result<Vec<u8>, String> {
     vfs.read(entry, 0, len)
 }
 
-/// Hands `engine` the table of voice pauses in `packs`, the Vita install. The PC's own files hold none: auto then leaves
-/// a screen by its letters' share.
 fn take_voice_pauses(
     packs: Option<&Arc<Vfs<Archives>>>,
     engine: &mut Engine<'_>,
@@ -583,8 +505,6 @@ fn take_voice_pauses(
     Ok(())
 }
 
-/// With `packs`, DZI tiles come from that Vita install's packs instead of the lossless tiles. Every DZI read
-/// joins `dzis`.
 fn decode(
     vfs: &Arc<Vfs<Archives>>,
     packs: Option<&Vfs<Archives>>,
@@ -706,8 +626,6 @@ fn decode_picture(
     }
 }
 
-/// Opens movie `path` and decodes its first frame into `rgba`, placed as a full-screen movie. With `fit`, every frame
-/// is drawn into that box ([`Movie::open`]).
 fn decode_movie(
     vfs: &Arc<Vfs<Archives>>,
     dzis: &Mutex<BTreeSet<String>>,
@@ -741,8 +659,6 @@ fn decode_svg(
     decode_svg_in(vfs, packs, dzis, path, None, rgba, false)
 }
 
-/// A picture SVG placed on the display's page by its `.tf`, or with `unit` its canvas in the unit square. `blur` blurs its one
-/// image's DZI before the placement, as the PC blurs `<image>.dzi@filter` (a fill stays as it is).
 fn decode_svg_in(
     vfs: &Vfs<Archives>,
     packs: Option<&Vfs<Archives>>,
@@ -807,8 +723,7 @@ fn decode_svg_in(
     })
 }
 
-/// A story SVG's image `path` in the unit square: its stem through the picture search order's `.svg`, `.png` then
-/// `.dzi` (**assumed** from the archive: `dead/NN_1.png` hrefs exist only as `.svg` and `.dzi`).
+/// The archive holds the files of some `.png` hrefs only as `.svg` and `.dzi`.
 fn decode_unit(
     vfs: &Vfs<Archives>,
     packs: Option<&Vfs<Archives>>,
@@ -847,7 +762,6 @@ fn decode_unit(
     }
 }
 
-/// The tiles of `path`'s level [`LEVEL`], and the picture's width and height.
 fn decode_dzi(
     vfs: &Vfs<Archives>,
     packs: Option<&Vfs<Archives>>,
@@ -858,7 +772,6 @@ fn decode_dzi(
     decode_dzi_blurred(vfs, packs, dzis, path, None, rgba)
 }
 
-/// [`decode_dzi`], the assembled picture blurred by `blur` before it is cut, as the PC blurs its DIB at load.
 fn decode_dzi_blurred(
     vfs: &Vfs<Archives>,
     packs: Option<&Vfs<Archives>>,
@@ -935,8 +848,7 @@ fn decode_dzi_blurred(
     Ok((pixels, vita_bytes, dzi.width, dzi.height))
 }
 
-/// `whole_picture`, picture `path` assembled, blurred by `blur` as the PC blurs its DIB at load, cut into tiles; with
-/// the bytes vita-app's texture memory for them takes.
+/// Blurs before the cut: a blur per tile would show the seams.
 fn cut_assembled(
     mut whole_picture: codec::tiles::Level,
     path: &str,
@@ -995,9 +907,6 @@ fn cell(
     }
 }
 
-/// The BC-decoded levels of `dzi`'s pack `level` (`0`, or `0@blur <n>`) in the Vita install `packs`, one per grid slot, the grid's
-/// columns, and the bytes vita-app's texture memory for the pack takes: each tile at 16-byte alignment, in one 4
-/// KiB-aligned block.
 fn pack_tiles(packs: &Vfs<Archives>, dzi: &str, level: &str) -> Result<PackTiles, String> {
     let pack = format!("{}/{level}.mpk", dzi.trim_end_matches(".dzi"));
     let file = read(packs, &pack)?;
@@ -1021,7 +930,6 @@ type PackTiles = (Vec<Option<[codec::tiles::Level; 2]>>, u32, usize);
 /// vita-app's uncached texture blocks are allocated in 4 KiB pages.
 const VITA_PAGE: usize = 4096;
 
-/// [`PICTURE_BUDGET`], or `MARIE_PICTURE_BUDGET_MIB` MiB when set, so a run can make eviction happen early.
 fn picture_budget() -> usize {
     std::env::var("MARIE_PICTURE_BUDGET_MIB")
         .ok()
@@ -1029,13 +937,12 @@ fn picture_budget() -> usize {
         .map_or(PICTURE_BUDGET, |mib| mib << 20)
 }
 
-/// The bytes an RGBA texture takes on the Vita: rows padded to 8 texels, in its own 4 KiB-aligned block.
+/// Rows are padded to 8 texels.
 fn vita_rgba_bytes(width: u32, height: u32) -> usize {
     let texels = u64::from(width.next_multiple_of(8)) * u64::from(height);
     usize::try_from(texels * 4).map_or(usize::MAX, |bytes| bytes.next_multiple_of(VITA_PAGE))
 }
 
-/// The bytes a texture of `levels` takes on the Vita: each level's rows padded to 8 texels, in one 4 KiB-aligned block.
 fn vita_levels_bytes(levels: &[&codec::tiles::Level]) -> usize {
     let texels: u64 = levels
         .iter()
@@ -1044,7 +951,6 @@ fn vita_levels_bytes(levels: &[&codec::tiles::Level]) -> usize {
     usize::try_from(texels * 4).map_or(usize::MAX, |bytes| bytes.next_multiple_of(VITA_PAGE))
 }
 
-/// Copies the `width` x `height` RGBA `image` into `picture` at `at`, clipped to the picture.
 fn blit(picture: &mut codec::tiles::Level, at: [u32; 2], width: u32, height: u32, image: &[u8]) {
     let columns = width.min(picture.width.saturating_sub(at[0])) as usize;
     for row in 0..height.min(picture.height.saturating_sub(at[1])) {
@@ -1054,7 +960,6 @@ fn blit(picture: &mut codec::tiles::Level, at: [u32; 2], width: u32, height: u32
     }
 }
 
-/// `tiles` placed at `(scale, offset)`.
 const fn placed(
     tiles: Vec<Pixels>,
     vita_bytes: usize,
@@ -1192,7 +1097,6 @@ const fn to_f32(value: u32) -> f32 {
     value as f32
 }
 
-/// Writes an RGBA frame `grid`'s size as a binary PPM.
 fn write_ppm(path: &Path, grid: render_wgpu::Grid, rgba: &[u8]) -> Result<(), String> {
     let [width, height] = grid.size();
     let mut bytes = format!("P6\n{width} {height}\n255\n").into_bytes();
@@ -1206,7 +1110,6 @@ fn create(path: &Path) -> Result<BufWriter<File>, String> {
         .map_err(|error| format!("{}: {error}", path.display()))
 }
 
-/// The run's work so far: layouts, the letters in them, glyphs baked, files the frame thread read and their bytes.
 fn work(engine: &Engine<'_>, text: &TextLog, loader: &Loader) -> [usize; 5] {
     let drawn = text.story.work();
     let split = engine.run.fonts.as_ref().map_or_default(|fonts| fonts.work);
@@ -1221,7 +1124,6 @@ fn work(engine: &Engine<'_>, text: &TextLog, loader: &Loader) -> [usize; 5] {
     ]
 }
 
-/// `frames.csv`, and the run's [`work`] up to its last row.
 struct FrameTimes {
     csv: BufWriter<File>,
     worked: [usize; 5],
@@ -1280,8 +1182,6 @@ impl FrameTimes {
     }
 }
 
-/// Bakes the next copy the lookahead asked for, and all of those a page waits for, or under
-/// `--vita-pace` as many as the Vita has time for on blocks it kept ([`engine::time_to_bake`]).
 fn bake_ahead(engine: &mut Engine<'_>, loader: &mut Loader) {
     let mut bytes = 0;
     while let Some((texture, filter)) = engine.bake_ahead() {
@@ -1403,7 +1303,6 @@ fn run(
     write_pictures(out, &loader.stop())
 }
 
-/// Sets the skip button as `--at-pages`' writer steers it, and clicks when it asks to.
 fn steer(
     pages: Option<&mut drawlist::Pages>,
     engine: &mut Engine<'_>,
@@ -1417,10 +1316,8 @@ fn steer(
     Ok(())
 }
 
-/// A minute of engine time.
 const MEMORY_FRAMES: u64 = 60 * 30;
 
-/// Prints what the run holds after every [`MEMORY_FRAMES`]th frame, so a long one shows what grows.
 fn print_memory(frame: u64, text: &TextLog, loader: &Loader) {
     if !frame.is_multiple_of(MEMORY_FRAMES) {
         return;
@@ -1441,7 +1338,6 @@ fn print_memory(frame: u64, text: &TextLog, loader: &Loader) {
     );
 }
 
-/// `--at-pages`' writer, holding pages as long as `--page-times`' PC records did.
 fn at_pages(options: &Options) -> Result<Option<drawlist::Pages>, String> {
     let Some(path) = &options.at_pages else {
         return Ok(None);
@@ -1462,7 +1358,6 @@ fn at_pages(options: &Options) -> Result<Option<drawlist::Pages>, String> {
     .map(Some)
 }
 
-/// The `--at-ms` lists of the times frame `frame`, which drew `list`, shows, written by `recorder`.
 fn record_at(
     recorder: &mut drawlist::Recorder,
     engine: &Engine<'_>,
@@ -1491,8 +1386,6 @@ fn record_at(
     })
 }
 
-/// Writes the list of the frame `engine` last drew when it made a page call (once it shows the page whole), under
-/// `--at-pages`, which draws nothing; draws it otherwise. Then frees what the frame before it held.
 fn draw_or_record(
     pages: Option<&mut drawlist::Pages>,
     engine: &Engine,
@@ -1516,8 +1409,6 @@ fn draw_or_record(
     Ok(())
 }
 
-/// Scales the display's frame into `store` as a save's thumbnail when the engine asks for it, then reads what the Save
-/// and Load screen waits for.
 fn capture_and_file_io(
     engine: &mut Engine,
     store: &mut saves::dir::Dir,
@@ -1536,9 +1427,7 @@ fn capture_and_file_io(
     Ok(())
 }
 
-/// Writes frame `frame` as `shot-<frame>.ppm` when `--shots` names it, then, with `--at-shots`, draws each `--at-ms`
-/// time's list and writes it as `at-<us>.ppm`. Called after the frame's own list, so a capture the frame takes is the
-/// one its later times sample.
+/// Runs after the frame's own list is drawn: the later times sample the capture that frame takes.
 fn write_shots(
     options: &Options,
     frame: u64,
@@ -1565,8 +1454,6 @@ fn write_shots(
     Ok(())
 }
 
-/// A quad's texture by what it holds: a loaded picture's [`Pixels::name`], `fill` for the white texture fills tint,
-/// `glyph:<code point>` for a glyph atlas cell.
 fn name_quad(
     quad: &gfx::Quad,
     white: TextureId,
@@ -1597,11 +1484,8 @@ fn name_quad(
         .map(|code| named(format!("glyph:{code}"), None))
 }
 
-/// Each glyph atlas texture's side in texels and its glyphs' code points by cell origin.
 type GlyphCodes = HashMap<TextureId, (u32, HashMap<[u32; 2], u32>)>;
 
-/// Prints and writes, as `change-N.ppm`, the frame each picture change ended on, for the changes that ended by the
-/// frame `engine` last stepped, which drew `list`.
 fn write_changes(
     engine: &Engine<'_>,
     list: &DrawList,
@@ -1650,7 +1534,6 @@ fn write_changes(
     Ok(())
 }
 
-/// Reads the system file, then sets `--config`'s items over it.
 fn load_system(
     engine: &mut Engine<'_>,
     store: &mut saves::dir::Dir,
@@ -1670,7 +1553,6 @@ fn load_system(
     Ok(())
 }
 
-/// The engine at first boot, or from the save `--load` names, in the run's mode.
 fn start<'a>(
     exec: &'a Exec,
     white: TextureId,
@@ -1725,8 +1607,6 @@ fn start<'a>(
     Ok(engine)
 }
 
-/// Where the run starts, as the trace header's `start`: `save:<file name>` with `--load`, `label:<name>` with `--label`,
-/// else first boot's `label:main`. `tools drawlist-diff` anchors only traces that start at the same point.
 fn start_point(options: &Options) -> String {
     if let Some(save) = &options.load {
         let name = save.file_name().unwrap_or(save.as_os_str());
@@ -1753,7 +1633,6 @@ fn trace_writer(exec: &Exec, out: &Path, start: &str) -> Result<Writer<BufWriter
     ))
 }
 
-/// Lists every DZI and movie the run read in `pictures.txt`: the install set `tools vita-install --pictures` converts.
 fn write_pictures(out: &Path, dzis: &BTreeSet<String>) -> Result<(), String> {
     let mut list = String::new();
     for dzi in dzis {
@@ -1769,8 +1648,6 @@ fn write_pictures(out: &Path, dzis: &BTreeSet<String>) -> Result<(), String> {
     Ok(())
 }
 
-/// Draws the story text and the screens' labels, and writes each page's reveal as the PC recorder's reveal events, so
-/// `tools text-timeline` compares it with a PC run's.
 struct TextLog {
     story: Story,
     labels: Labels,
@@ -1787,7 +1664,6 @@ impl std::fmt::Display for TextLog {
 }
 
 impl TextLog {
-    /// Gives `engine` the fonts it splits pages with.
     fn new(
         vfs: &Vfs<Archives>,
         out: Box<dyn std::io::Write>,
@@ -1809,7 +1685,6 @@ impl TextLog {
         })
     }
 
-    /// Lays the backlog's entries out when the engine opens it, and hands their heights back before the step.
     fn open_backlog(&mut self, exec: &Exec, engine: &mut Engine) -> Result<(), String> {
         let Some(entries) = engine.backlog_wanted() else {
             return Ok(());
@@ -1823,7 +1698,6 @@ impl TextLog {
         Ok(())
     }
 
-    /// Bakes a few glyphs of the pages the lookahead found and of the backlog, ahead of the frames that show them.
     fn prepare(
         &mut self,
         exec: &Exec,
@@ -1835,7 +1709,6 @@ impl TextLog {
             .prepare(exec, &engine.ahead, log, BAKES_AHEAD, renderer)
     }
 
-    /// Each sheet the shown text and labels sample: its side in texels and its glyphs by cell origin.
     fn glyph_codes(&self) -> GlyphCodes {
         let (texture, size, cells) = self.story.letters();
         let (labels, atlas) = self.labels.atlas();
@@ -1849,8 +1722,6 @@ impl TextLog {
         ])
     }
 
-    /// Writes the pages `engine` cleared: each one's characters, by which `tools text-timeline` finds the PC's page, and its
-    /// reveal.
     fn pages(&mut self, exec: &Exec, engine: &mut Engine<'_>) -> Result<(), String> {
         for (messages, ..) in engine.pages.drain(..) {
             if messages.is_empty() {
@@ -1874,8 +1745,6 @@ impl TextLog {
         Ok(())
     }
 
-    /// Draws the page `engine` showed on the frame it last stepped and the open screens' texts at their marks, and logs
-    /// the page's reveal. Returns each screen's label quads, in the marks' order.
     fn draw(
         &mut self,
         exec: &Exec,
@@ -1903,15 +1772,12 @@ impl TextLog {
         Ok(labels)
     }
 
-    /// Every text's quads but the page's at `marks`, a time inside the frame that drew `drawn`; those when a text changed.
     fn quads_at(&self, marks: &[scene::Mark], drawn: &[Vec<gfx::Quad>]) -> Vec<Vec<gfx::Quad>> {
         self.story
             .quads_at(marks, &self.labels)
             .unwrap_or_else(|| drawn.to_vec())
     }
 
-    /// The page and name plate quads [`Self::draw`] last drew, with the page faded for a record whose two tween passes
-    /// before ran at `prev` and `prevprev`, and its glyphs revealed as at `reveal`.
     fn window_quads(
         &self,
         engine: &Engine<'_>,
@@ -1927,8 +1793,7 @@ impl TextLog {
     }
 }
 
-/// Prints each texture written while the frame before still read it, with how often and after which submits first. A film's
-/// texture is one: the Vita gives each film frame memory of its own.
+/// A film's texture counts as one here. The Vita gives each film frame memory of its own.
 fn print_writes_in_flight(in_flight: &gfx::InFlight) {
     let mut writes: BTreeMap<gfx::TextureId, Vec<u64>> = BTreeMap::new();
     for &(submits, texture) in &in_flight.writes {
@@ -1981,18 +1846,13 @@ fn summarise(engine: &Engine<'_>, end: &str) {
     }
 }
 
-/// How a run answers the script's choices, in the player's place.
 enum Choices {
-    /// The first enabled option.
     First,
-    /// The n-th enabled option of each choice in order, from a picks file; past the last, a choice stops the run.
-    /// The PC's choice keeps only the enabled options in its cursor's list (`0x64ada0` drops a word with no enabled
-    /// bit), so Down n+1 times from no focus lands on the n-th enabled one (`0x652090`).
+    /// The n-th enabled option of each choice: the PC's cursor skips the disabled ones.
     Listed(std::vec::IntoIter<u32>),
 }
 
 impl Choices {
-    /// `first`, or a file of enabled-option counts separated by whitespace.
     fn parse(arg: &str) -> Result<Self, String> {
         if arg == "first" {
             return Ok(Self::First);
@@ -2008,7 +1868,6 @@ impl Choices {
         Ok(Self::Listed(picks.into_iter()))
     }
 
-    /// The option to answer the choice of `enabled` options with; an error when the pick is past the last of them.
     fn pick(&mut self, enabled: &[u32]) -> Result<Option<u32>, String> {
         let nth = match self {
             Self::First => 0,
@@ -2028,8 +1887,6 @@ impl Choices {
     }
 }
 
-/// Writes a save to the file in `save_at` once its frame is reached and the engine takes one, then clears it.
-/// Ends the run's text log with the page on show.
 fn keep_last_page(engine: &mut Engine<'_>) {
     let boxes = engine.text_boxes();
     engine
@@ -2063,9 +1920,6 @@ fn write_save(engine: &Engine<'_>, path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Answers an open choice from `choices`, then takes the frame's scripted inputs. With `choices`, a title waiting
-/// for a press takes the player's confirm on its focused button, New Game, as the title-play run's inputs do. False
-/// when a choice stays open that only an input could answer, outside play mode.
 fn take_input(
     engine: &mut Engine<'_>,
     choices: Option<&mut Choices>,
@@ -2114,55 +1968,35 @@ const USAGE: &str = "usage: marie --window [--saves <dir>] [--packs <install dir
     reason = "one per flag of the command line"
 )]
 struct Options {
-    /// `--saves`: the folder the window's saves go to.
     saves: Option<PathBuf>,
     global: Option<PathBuf>,
     shots: Vec<u64>,
-    /// `--at-shots`: draw each `--at-ms` time's list and write the frame.
     at_shots: bool,
     inputs: Vec<(u64, Input)>,
-    /// The inputs file's `<frame> r down` and `<frame> r up` lines: the skip button's hold, as the Vita's script has it.
     holds: Vec<(u64, bool)>,
-    /// The inputs file's `<frame> text [<words>]` lines: the text the platform hands the comment box, or none.
     texts: Vec<(u64, Option<String>)>,
     play: bool,
-    /// `--marks`: the window shows the marks of auto, the skip and the page wait, which the PC has none of.
     marks: bool,
     save_at: Option<(u64, PathBuf)>,
     load: Option<PathBuf>,
-    /// `--label`: the label the first boot's scenario start plays instead.
     label: Option<String>,
-    /// `--config <key>=<value>`: Config items set over the system file's, as Config's click sets them.
     config: Vec<(String, String)>,
-    /// `--skip-from <frame>`: the skip button is held from that frame on. Needs `--play`. A press before the story
-    /// shows, in the logo or the title, skips nothing: a screen takes it.
     skip_from: Option<u64>,
-    /// Whether pictures load and copies bake at about the Vita's pace.
     pace: Pace,
-    /// `--skip-after-page <ms>`: the skip button is held from that long after the first `_ms_page` or `_ms_pause` call
-    /// on, as the PC recordings' plans hold Ctrl (`on-call _ms_page max 1 after 300`, the same for `_ms_pause`). Needs
-    /// `--at-pages` or `--at-frames`.
+    /// In ms after the first `_ms_page` or `_ms_pause` call.
     skip_after_page: Option<u64>,
-    /// `--skip-until <label> <message> <segment>`: under `--skip-after-page`, the page whose call lets the skip button
-    /// go, as a PC plan's `until-call _ms_page <n>` releases Ctrl; every page from it on is clicked 1 s after its call,
-    /// as the plan's `on-call _ms_page from <n+1> after 1000 revealed` clicks.
+    /// The page whose call releases the skip button. Later pages are clicked 1 s after their call.
     skip_until: Option<drawlist::Key>,
-    /// `--drawlist` and `--at-ms`: where the records go, and each engine time in us with its two passes before.
+    /// Each engine time in us with its two passes before.
     drawlist: Option<(PathBuf, Vec<[u64; 4]>)>,
-    /// `--drawlist <file> --at-pages`: where each page call's frame goes, drawn by no GPU.
     at_pages: Option<PathBuf>,
-    /// `--at-pages --page-times <pc.jsonl>`: the PC's page records, whose pages ours holds as long as the PC did.
     page_times: Option<PathBuf>,
-    /// `--at-frames --page-times <pc.jsonl>`: `--at-pages` paced as the PC's pages, with every frame's list written,
-    /// so a page's moving pictures can be followed on the frames around it.
     every_frame: bool,
-    /// `--seen-every <n>`: every nth name the Extra gallery lists marked seen over the system file's, so a desktop run
-    /// shows Extra's unlocked tiles; 1 marks them all.
+    /// Marks every nth name of the Extra gallery seen.
     seen_every: Option<usize>,
 }
 
 impl Options {
-    /// The PC's grid with `--at-shots`, whose frames pair pixel for pixel with a PC grab; the display's otherwise.
     const fn grid(&self) -> render_wgpu::Grid {
         if self.at_shots {
             render_wgpu::Grid::Pc
@@ -2187,7 +2021,6 @@ fn parse_count(value: &str, flag: &str) -> Result<usize, String> {
         .ok_or_else(|| format!("{flag} takes a count above 0"))
 }
 
-/// What an inputs file holds, each line at its frame.
 #[derive(Debug)]
 struct Script {
     inputs: Vec<(u64, Input)>,
@@ -2235,7 +2068,6 @@ fn main() -> ExitCode {
     }
 }
 
-/// `--drawlist <path>`'s `--at-ms <times>`, `--at-ms-file <file>` or `--at-pages` from `args`, and the args after it.
 fn drawlist_flags<'a>(
     options: &mut Options,
     path: PathBuf,
@@ -2271,7 +2103,6 @@ fn drawlist_flags<'a>(
     }
 }
 
-/// Refuses the headless run's options among `flags` for a window, which the player steers and which writes no records.
 fn refuse_headless(flags: &[String]) -> Result<(), String> {
     const PLAYERS: [&str; 8] = [
         "--window",
@@ -2289,7 +2120,6 @@ fn refuse_headless(flags: &[String]) -> Result<(), String> {
         .map_or(Ok(()), |flag| Err(format!("--window takes no {flag}")))
 }
 
-/// Refuses the options that cannot work together.
 fn check(options: &Options) -> Result<(), String> {
     if options.at_pages.is_some() && !options.play {
         return Err("--at-pages and --at-frames need --play: without it every page record holds the segment before".to_owned());
@@ -2536,7 +2366,7 @@ mod tests {
         assert_eq!(name(backlog, 512.0).as_deref(), Some("glyph:66"));
     }
 
-    /// A picture wider and taller than one tile, so a blur that ran per tile would differ at the seams.
+    /// Wider and taller than one tile, so a blur that ran per tile would differ at the seams.
     fn picture() -> codec::tiles::Level {
         let [width, height] = [codec::tiles::CONTENT * 2 + 3, codec::tiles::CONTENT + 5];
         let rgba = (0..width * height)
@@ -2567,7 +2397,6 @@ mod tests {
         );
     }
 
-    /// The picture `tiles` cut, joined again from each tile's shown texels.
     fn assemble(tiles: &[Pixels]) -> codec::tiles::Level {
         let [width, height] = [0, 1].map(|axis| {
             tiles
@@ -2592,7 +2421,6 @@ mod tests {
         }
     }
 
-    /// A blurred picture SVG the script shows (picture-filters-8's pair-kinds.txt), from `data4`.
     #[test]
     #[ignore = "needs the r18 data4.dat in MARIE_DATA4"]
     fn a_picture_svg_under_a_blur_places_its_dzi_blurred() {

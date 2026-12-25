@@ -1,7 +1,3 @@
-//! Config's preview sound on the desktop is the `WebM`'s own Vorbis track, read through symphonia's `mkv` reader. The
-//! fixture is made by ffmpeg in the test: a 0.7 s stereo sine at 44.1 kHz in libvorbis beside a libvpx picture, as
-//! the game's preview carries both.
-
 use std::path::Path;
 use std::process::Command;
 

@@ -1,20 +1,16 @@
 //! Picture SVGs, which the PC looks up before `.dzi`.
-//!
-//! `data4`'s picture SVGs seen so far are one solid rectangle (`white`, `black`) or a wrapper that places one sibling
-//! `.dzi` under a group transform.
 
 use crate::tf::{self, Transform};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Picture<'a> {
-    /// The first `<rect>`'s fill, opaque, over `rect` (`[x0, y0, x1, y1]` in user units) on a `canvas`-sized page.
+    /// `rect` is `[x0, y0, x1, y1]` in user units.
     Fill {
         colour: [u8; 4],
         canvas: [f32; 2],
         rect: [f32; 4],
     },
-    /// One `<image>`, scaled by `scale` per axis then moved by `offset` (its own `x`/`y`
-    /// folded in). `size` is the image's own `width` and `height`, when it has both: the box its picture fills.
+    /// Scaled by `scale`, then moved by `offset`. `size` is the image's own `width` and `height`.
     Image {
         href: &'a str,
         scale: [f32; 2],
@@ -23,10 +19,7 @@ pub enum Picture<'a> {
     },
 }
 
-/// Whether story picture SVG `text` is a story SVG rather than a [`picture`] shape.
-///
-/// It is when [`picture`] does not read it, or when it animates or is a template: [`picture`] reads a first
-/// `<rect>`'s fill, so an animated page starting with a white rect would otherwise read as a flat fill.
+/// `picture` reads a first `<rect>`'s fill, so an animated page that starts with one would read as a flat fill.
 #[must_use]
 pub fn story(text: &str) -> bool {
     picture(text.as_bytes(), Transform::IDENTITY).is_none()
@@ -34,8 +27,7 @@ pub fn story(text: &str) -> bool {
         || text.contains("{$")
 }
 
-/// Reads either shape, the `<image>` carrying `framing` as its own `transform` (the PC writes a picture's `.tf` line
-/// there); anything else, such as a page of several images, is `None`.
+/// The PC writes a picture's `.tf` line as the `<image>`'s own `transform`.
 #[must_use]
 pub fn picture(bytes: &[u8], framing: Transform) -> Option<Picture<'_>> {
     let text = std::str::from_utf8(bytes).ok()?;
@@ -84,11 +76,8 @@ pub fn picture(bytes: &[u8], framing: Transform) -> Option<Picture<'_>> {
     })
 }
 
-/// Story SVG `text` with `framing` as the `transform` of its element with id `image`.
-///
-/// The PC writes a picture's 16:9 `.tf` line there verbatim, so a line it reads as identity, a rejected one included,
-/// still replaces the element's own `transform`; without a sidecar (`None`) or such an element it frames nothing.
-/// Written first, the attribute overrides any `transform` the element already has.
+/// The PC writes a picture's `.tf` line there even when it reads as identity, so it still replaces the element's own
+/// `transform`. Written first, the attribute overrides a later one.
 #[must_use]
 pub fn framed(text: String, framing: Option<Transform>) -> String {
     let Some(framing) = framing else {
@@ -115,7 +104,6 @@ pub fn framed(text: String, framing: Option<Transform>) -> String {
     text
 }
 
-/// The attribute text of the first `<name …>` element.
 fn element<'a>(text: &'a str, name: &str) -> Option<&'a str> {
     let mut rest = text;
     loop {
@@ -136,7 +124,8 @@ pub(crate) fn attribute<'a>(element: &'a str, name: &str) -> Option<&'a str> {
         let mut before = rest[..at].chars().rev();
         let separated = match before.next() {
             Some(c) if c.is_whitespace() => true,
-            // The effect SVGs write `keySplines='0 .75 .25 1'keyTimes='0;1'`: a closing quote ends the previous attribute.
+            // The effect SVGs write `keySplines='0 .75 .25 1'keyTimes='0;1'`: a closing quote ends the previous
+            // attribute.
             Some('\'' | '"') => before.next().is_some_and(|c| c != '='),
             _ => false,
         };
@@ -180,7 +169,6 @@ mod tests {
 
     #[test]
     fn reads_a_rect_fill_with_its_box() {
-        // data4's only one-rect picture SVGs, `black` and `white`, are this shape (moving-7 rects.txt).
         let svg = |rect: &str| format!("<svg width='800' height='600'>{rect}</svg>");
         assert_eq!(
             picture(
@@ -244,7 +232,6 @@ mod tests {
         );
     }
 
-    /// The PC writes a picture's 16:9 `.tf` line onto its `<image>`, inside the wrapper's group: in DZI pixels.
     #[test]
     fn frames_the_image_inside_the_group() {
         let svg = "<svg width='800' height='600'><g transform='scale(0.5) translate(4 0)'><image id='image' x='2' \
@@ -264,7 +251,6 @@ mod tests {
         );
     }
 
-    /// dead0.svg's shape: the PC moves the group with id `image`, not the page's `<rect>` before it.
     #[test]
     fn frames_the_story_group_with_id_image() {
         let story =
@@ -283,7 +269,6 @@ mod tests {
         assert_eq!(framed(story.to_owned(), None), story);
     }
 
-    /// A rejected `.tf` line reads as identity, and the PC still writes it over the element's own `transform`.
     #[test]
     fn a_rejected_line_resets_the_story_element() {
         let story =

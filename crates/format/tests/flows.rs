@@ -1,5 +1,3 @@
-//! Format flows on synthetic inputs. `real_data.rs` checks the same flows against the game archives.
-
 use format::dzi::{self, Dzi};
 use format::libp::{Entry, Error, Header, IndexBuilder};
 use format::tf::{self, Framing, Transform};
@@ -9,7 +7,6 @@ enum Node {
     File(&'static str, u32, u32),
 }
 
-/// A plaintext LIBP index: header, records, offset table.
 fn index(nodes: &[Node], offsets: &[u32]) -> Vec<u8> {
     let mut bytes = b"LIBP".to_vec();
     for value in [
@@ -185,7 +182,6 @@ fn framing_composes_transforms_in_svg_order() {
     assert!(Framing::parse(b"16:9,rotate(4)\n4:3,\n").is_err());
 }
 
-/// The PC's parser (0x664fc0) drops the whole list on any operation name outside its six, so it applies identity.
 #[test]
 fn framing_rejects_a_list_naming_an_operation_the_pc_lacks() {
     let placed = Framing::parse(b"16:9,position(1 2 3)\n4:3,translate(0 -1)\n").unwrap();

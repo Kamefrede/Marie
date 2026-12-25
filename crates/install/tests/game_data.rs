@@ -1,10 +1,4 @@
-//! `game.dat` against the game's own archives, which stay out of git. Run with
-//! `MARIE_DATA_DIR=<dir with data1.dat..data4.dat> MARIE_VITA_GAME=<folder holding game.dat>
-//! cargo test -p install --release --test game_data -- --ignored --nocapture`.
-//!
-//! Every lookup the Vita makes is a path in the merged index: the script's pictures through `res::picture::find`, the
-//! screens, sound tables and masks by their paths. So the test compares every path of the four archives' merged
-//! index with `game.dat`'s, and `find` over every name a picture folder holds.
+//! Needs `MARIE_DATA_DIR=<dir with data1.dat..data4.dat>` and `MARIE_VITA_GAME=<folder holding game.dat>`.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -104,8 +98,6 @@ fn every_path_the_vita_asks_for_resolves_in_game_dat_as_in_the_archives() {
     assert_eq!(changed, 0);
 }
 
-/// The Vita decodes a picture's exact texels from its DZI's full-size tiles, so `game.dat` holds every one of them a BC
-/// pack stands for, and no tile of a smaller level.
 #[test]
 #[ignore = "needs the game's archives in MARIE_DATA_DIR"]
 fn game_dat_keeps_every_full_size_tile_a_bc_pack_stands_for() {

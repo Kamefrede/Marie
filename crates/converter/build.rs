@@ -1,10 +1,7 @@
-//! Embeds what a release's converter carries, by the absolute paths its build names:
+//! Embeds what a release's converter carries: `MARIE_ENCODER` (the folder `tools/build-encoder.sh` writes),
+//! `MARIE_VPK` (the release VPK) and `MARIE_NOTICES` (the licences `tools/notices.sh` writes).
 //!
-//! - `MARIE_ENCODER`: the folder `tools/build-encoder.sh` writes, with a folder per target;
-//! - `MARIE_VPK`: the VPK `tools/vita-package.sh --release` writes;
-//! - `MARIE_NOTICES`: the licences `tools/notices.sh` writes for the converter.
-//!
-//! A developer's build names none, and the program says what it lacks.
+//! A developer's build names none.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -39,7 +36,6 @@ fn include(path: &Path) -> Result<String, String> {
     Ok(format!("Some(include_bytes!({text:?}))"))
 }
 
-/// The path a build's own variable gives, if it is set.
 fn named(name: &str) -> Option<PathBuf> {
     println!("cargo::rerun-if-env-changed={name}");
     std::env::var_os(name)

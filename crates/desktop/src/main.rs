@@ -1,7 +1,7 @@
-//! Desktop probe: renders the scene headless through wgpu, checks it against the CPU reference and writes a PPM.
-//! `desktop compare A.ppm B.ppm` instead diffs two frames, such as the Vita's against this one.
-//! `desktop compare-rgba FRAME.ppm IMAGE.rgba` diffs a frame against the raw 960x544 RGBA image art-bench drew
-//! full-screen; that draw has no quad edges, so every pixel counts.
+//! `desktop` renders the scene headless and checks it against the CPU reference.
+//!
+//! `desktop compare A.ppm B.ppm` diffs two frames. `desktop compare-rgba FRAME.ppm IMAGE.rgba` diffs a frame against a
+//! raw 960x544 RGBA image.
 
 use std::process::ExitCode;
 use std::task::{Context, Poll, Waker};
@@ -113,7 +113,6 @@ fn compare_rgba(frame: &str, image: &str) -> Result<(), String> {
     )
 }
 
-/// Per-channel differences between two frames, split at an edge band such as the quad's one-pixel edges.
 #[derive(Default)]
 struct Diff {
     max_outside_edges: u8,
@@ -164,7 +163,6 @@ fn verdict(what: &str, diff: &Diff) -> Result<(), String> {
     Ok(())
 }
 
-/// Reads a binary 960x544 PPM with an 8-bit maximum and returns its RGB bytes.
 fn read_ppm(path: &str) -> Result<Vec<u8>, String> {
     let bytes = std::fs::read(path).map_err(|error| format!("read {path}: {error}"))?;
     let header = format!("P6\n{WIDTH} {HEIGHT}\n255\n");
@@ -373,7 +371,7 @@ fn ppm(rgb: &[u8]) -> Vec<u8> {
     out
 }
 
-/// wgpu's native futures complete without an executor, so polling until ready is enough.
+/// wgpu's native futures complete without an executor.
 fn block_on<F: Future>(future: F) -> F::Output {
     let mut future = std::pin::pin!(future);
     let mut context = Context::from_waker(Waker::noop());

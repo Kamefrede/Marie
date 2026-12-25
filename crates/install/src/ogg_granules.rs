@@ -1,13 +1,8 @@
-//! Granule positions for an Ogg Vorbis file remuxed from Matroska. ffmpeg's Ogg muxer writes each page's granule
-//! from the packets' Matroska times, whole milliseconds, so some pages claim fewer samples than their packets hold and
-//! a decoder trims the difference mid-stream. Here each page's granule is counted from the packets' own block sizes,
-//! as an encoder writes it (Vorbis I, section A.2).
+//! ffmpeg's Ogg muxer writes page granules from Matroska's whole milliseconds, so some pages claim fewer samples than
+//! they hold and a decoder trims the rest.
+//!
+//! Here they are counted from the packets' block sizes, as an encoder writes them.
 
-/// `ogg` with every page's granule position counted from its Vorbis packets and its checksum written again.
-///
-/// # Errors
-///
-/// When `ogg` is not a whole single-stream Ogg Vorbis file.
 pub fn count_granules(ogg: &[u8]) -> Result<Vec<u8>, String> {
     let mut out = ogg.to_vec();
     let mut packet = Vec::new();
@@ -73,7 +68,6 @@ pub fn count_granules(ogg: &[u8]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-/// The two block sizes and each mode's choice between them.
 struct Blocks {
     sizes: [u32; 2],
     mode_long: Vec<bool>,
@@ -92,7 +86,7 @@ impl Blocks {
         })
     }
 
-    /// The block size of audio packet `packet`: its first bit is 0, then its mode number in `ilog(modes - 1)` bits.
+    /// The first bit is 0, then the mode number in `ilog(modes - 1)` bits.
     fn of(&self, packet: &[u8]) -> Result<u32, String> {
         let first = *packet.first().ok_or("vorbis: empty audio packet")?;
         if first & 1 != 0 {
@@ -105,10 +99,11 @@ impl Blocks {
     }
 }
 
-/// Each mode's block flag, read from the setup header's end. The modes are its last fields, 41 bits each: block flag
-/// (1), window type (16, zero), transform type (16, zero), mapping (8, under 64), with the mode count less one in the
-/// 6 bits before them and a framing bit after. The codebooks before them are not parsed, so the count is the
-/// longest run of such fields read backwards whose 6 preceding bits name it, as libavcodec's `vorbis_parser` does.
+/// The modes are the setup header's last fields, 41 bits each: block flag (1), window type (16, zero), transform type
+/// (16, zero), mapping (8, under 64).
+///
+/// The mode count less one is in the 6 bits before them, and a framing bit follows. The codebooks are not parsed, so
+/// the count is the longest run of such fields, read backwards, that those 6 bits confirm.
 fn mode_flags(setup: &[u8]) -> Result<Vec<bool>, String> {
     let mut reader = Backwards::new(setup);
     while reader.left() > 97 {
@@ -146,12 +141,11 @@ fn mode_flags(setup: &[u8]) -> Result<Vec<bool>, String> {
     Ok(flags)
 }
 
-/// Reads a Vorbis packet's bits from its last towards its first. Vorbis packs a field's low bit first, so a field read
-/// this way comes most significant bit first.
+/// Vorbis packs a field's low bit first, so a field read backwards comes most significant bit first.
 #[derive(Clone)]
 struct Backwards<'a> {
     bytes: &'a [u8],
-    /// Bits read so far, counted from the end.
+    /// In bits from the end.
     position: usize,
 }
 
@@ -176,7 +170,7 @@ impl<'a> Backwards<'a> {
     }
 }
 
-/// The Ogg page checksum: CRC-32, polynomial 0x04C11DB7, not reflected, starting from zero.
+/// CRC-32, polynomial 0x04C11DB7, not reflected, starting from zero.
 fn crc32(bytes: &[u8]) -> u32 {
     let mut crc = 0u32;
     for &byte in bytes {

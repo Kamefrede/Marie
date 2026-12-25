@@ -1,21 +1,14 @@
-//! Screen SVGs: the subset of the PC system screens' dialect that `screen/title/title.svg` uses.
+//! Screen and story SVGs: the subset of the PC engine's dialect that the game's files use.
 //!
-//! The dialect is in `research/system-screens.md`. Groups with a transform and opacity, `<image>` pictures (a `.png` href standing for the `.dzi` of the same
-//! name), `<use>` of an id, and `ui:button` hit boxes naming a group per state. `<defs>` content is kept for lookup
-//! and never drawn in place. A `<use>`'s opacity `<animate>` is kept; filters and scripts are skipped; an open group at
-//! the end of the file closes there, as the 18+ title's scale wrapper needs.
-//!
-//! Story pictures (`dead0`, `dead1`, `close`, `noise`, `blood2`) add `<rect>` fills, opacity `<animate>`s and translate
-//! `<animateTransform>`s inside groups, images and rects, spline and discrete timing, mirrored images, `<a:audio>` and
-//! `m:plugin='cellanimation'` groups. An image or rect with a transform or animated children reads as a group of its
-//! own (its transform and opacity on the group) holding the bare element, so every animation lives in a group.
+//! `<defs>` content is kept for lookup and never drawn in place. An image or rect with a transform or animated
+//! children reads as a group holding the bare element, so every animation is in a group or a `<use>`. A group still
+//! open at the end of the file closes there, which the 18+ title's file needs.
 
 use crate::svg::{attribute, colour};
 use crate::tf::{self, Transform};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Screen {
-    /// The root's declared `width`/`height`, `px` dropped.
     pub size: [f32; 2],
     pub nodes: Vec<Node>,
 }
@@ -23,7 +16,6 @@ pub struct Screen {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Node {
     pub id: Option<String>,
-    /// Inside `<defs>`: found by id, never drawn in place.
     pub defined: bool,
     pub kind: Kind,
 }
@@ -35,19 +27,15 @@ pub enum Kind {
         href: String,
         rect: [f32; 4],
         opacity: f32,
-        /// `filter='url(#Add)'`: the file's `Add` filter, a screen blend.
+        /// The file's `Add` filter, a screen blend.
         add: bool,
     },
-    /// Draws the node `href` (`#id`) names, placed by its own `transform` and moved and faded by its animations, as a
-    /// group's are.
     Use {
         href: String,
         transform: Transform,
-        /// Its own `opacity`, which its opacity animations replace once they begin.
+        /// Its opacity animations replace it once they begin.
         opacity: f32,
-        /// [`Kind::Opacity`], [`Kind::Translate`] and [`Kind::Scale`] children.
         animations: Vec<Node>,
-        /// `filter='url(#Add)'`: what it draws takes the `Add` blend.
         add: bool,
     },
     Group {
@@ -55,43 +43,35 @@ pub enum Kind {
         opacity: f32,
         children: Vec<Node>,
     },
-    /// A `<rect>` filled with one colour.
     Rect {
         rect: [f32; 4],
         fill: [u8; 4],
         opacity: f32,
     },
-    /// An opacity `<animate>` in a group: the group's opacity over time, in place of its own.
+    /// Replaces the group's own opacity.
     Opacity(Animate),
-    /// A translate `<animateTransform>` in a group: `x` and `y` over time, after the group's transform when `sum`
-    /// (`additive='sum'`), in place of it otherwise.
+    /// Applied after the group's transform when `sum`, in place of it otherwise.
     Translate { x: Animate, y: Animate, sum: bool },
-    /// `<a:audio>`: a sound the picture plays once its clock passes `begin` seconds (`0x633121`).
+    /// Plays once the picture's clock passes `begin` seconds.
     Audio { href: String, begin: f32 },
-    /// An `<animateTransform type='scale' additive='sum'>` in a group: the group's scale over time, after its own
-    /// transform. It draws nothing.
+    /// Applied after the group's own transform.
     Scale(Animate),
-    /// `ui:button`: the hit box and each state attribute (`off`, `off_focus`, ...) with the `#id` it shows.
     Button {
         rect: [f32; 4],
         states: Vec<(&'static str, String)>,
-        /// `tabstop='true'`: the pad's focus reaches it, in document order.
+        /// The pad's focus reaches it, in document order.
         tabstop: bool,
     },
-    /// `ui:richtext`: a text box the engine fills, in its `color`; `None` when the file writes `color=''`. A
-    /// `ui:textedit` is one too, the player's text in it.
+    /// `ui:richtext` or `ui:textedit`: a text box the engine fills. The colour is `None` when the file writes
+    /// `color=''`.
     Text {
         rect: [f32; 4],
         colour: Option<[u8; 4]>,
-        /// `fontsize`, in the file's own units.
+        /// In the file's own units.
         size: u32,
-        /// A `ui:textedit`, such as the save comment box's `edit`.
         edit: bool,
-        /// `tabstop='true'`: the pad's focus reaches it, as a button's does.
         tabstop: bool,
     },
-    /// `ui:scrollbar`: a slider's track, its range and step, and its knob `bar` units wide, with the knob's state
-    /// attributes (`slider-normal`, `slider-focus`, `slider-over`) and the `#id` each shows.
     Scrollbar {
         rect: [f32; 4],
         min: f32,
@@ -101,35 +81,32 @@ pub enum Kind {
         knobs: Vec<(&'static str, String)>,
         tabstop: bool,
     },
-    /// `ui:custom`: a box the engine fills, such as a message frame's `message` and `name` text boxes.
+    /// A box the engine fills.
     Custom { rect: [f32; 4] },
 }
 
-/// An `<animate attributeName='opacity'>` or a scale `<animateTransform>`: `values` at `key_times` (fractions of `dur`), linear between them.
+/// `key_times` are fractions of `dur`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Animate {
-    /// Seconds.
+    /// In seconds.
     pub dur: f32,
     pub key_times: Vec<f32>,
     pub values: Vec<f32>,
-    /// `repeatDur` or `repeatCount` `indefinite`; otherwise the last value holds (`fill='freeze'`).
+    /// Otherwise the last value holds.
     pub repeat: bool,
-    /// Seconds after the start before it runs; until then the animated attribute keeps its own value.
+    /// In seconds. Until then the attribute keeps its own value.
     pub begin: f32,
     pub calc: Calc,
 }
 
-/// How an [`Animate`] moves between its values.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Calc {
     Linear,
-    /// Each value holds until the next key time.
     Discrete,
-    /// `keySplines`: one cubic Bezier `x1 y1 x2 y2` easing per interval.
+    /// One cubic Bezier `x1 y1 x2 y2` per interval.
     Spline(Vec<[f32; 4]>),
 }
 
-/// The first element of `nodes`, at any depth, with id `id`.
 #[must_use]
 pub fn find<'s>(nodes: &'s [Node], id: &str) -> Option<&'s Node> {
     nodes.iter().find_map(|node| {
@@ -143,19 +120,13 @@ pub fn find<'s>(nodes: &'s [Node], id: &str) -> Option<&'s Node> {
     })
 }
 
-/// Splits a picture name such as `dead1?id=02&color=black` into the file name and its query.
 #[must_use]
 pub fn split_query(name: &str) -> (&str, Option<&str>) {
     name.split_once('?')
         .map_or((name, None), |(file, query)| (file, Some(query)))
 }
 
-/// `text` with each `{$name}` replaced by the value `query` (`name=value` pairs joined by `&`) gives `name`.
-///
-/// The PC reads a picture path through its template layer: `0x669bd0` splits at `?`, `0x669dd0` sets each pair's
-/// variable to the value as written, and the reader at `0x6694ac` writes `{$name}` as that variable. A name the query
-/// lacks logs an undefined-variable line and writes nothing (`0x6676f0`); ours leaves it as written. No `?` picture in
-/// the script lacks a name its template uses (leftovers-37).
+/// The PC writes nothing for a name the query lacks. Here it stays as written.
 #[must_use]
 pub fn bind(text: &str, query: &str) -> String {
     query
@@ -182,10 +153,6 @@ const STATES: [&str; 10] = [
     "off_focusout",
 ];
 
-/// Reads a screen.
-///
-/// # Errors
-/// What is malformed: a tag never closed, a number or transform that does not parse.
 pub fn parse(text: &str) -> Result<Screen, String> {
     let mut size = None;
     let mut open: Group<'_> = vec![(None, Vec::new())];
@@ -230,7 +197,7 @@ pub fn parse(text: &str) -> Result<Screen, String> {
             }
             continue;
         }
-        // Only a `<defs>`'s own children are marked; what they hold draws whenever they do.
+        // Only a `<defs>`'s own children are marked: what they hold draws whenever they do.
         let inside_defined = open
             .last()
             .is_some_and(|(group, _)| group.is_some_and(|(_, defined)| defined));
@@ -291,7 +258,6 @@ pub fn parse(text: &str) -> Result<Screen, String> {
     Ok(Screen { size, nodes })
 }
 
-/// A `<use>` and the text after it: its own `</use>` and animations when it is not empty.
 fn use_element<'t>(body: &str, rest: &'t str, empty: bool) -> Result<(Kind, &'t str), String> {
     let (animations, after) = if empty {
         (Vec::new(), rest)
@@ -324,7 +290,6 @@ fn use_element<'t>(body: &str, rest: &'t str, empty: bool) -> Result<(Kind, &'t 
     Ok((kind, after))
 }
 
-/// One animation tag inside a `<use>`; `None` for any other tag.
 fn use_animation(tag: &str) -> Result<Option<Kind>, String> {
     let name = tag.split_whitespace().next().unwrap_or("");
     let kind = match (name, attribute(tag, "type")) {
@@ -369,7 +334,6 @@ fn audio(body: &str) -> Result<Kind, String> {
     })
 }
 
-/// An image or rect whose transform and opacity its wrapping group carries.
 fn bare(kind: Kind) -> Node {
     let kind = match kind {
         Kind::Image {
@@ -394,10 +358,7 @@ fn bare(kind: Kind) -> Node {
     }
 }
 
-/// A `<g>`. Its `m:plugin`, `m:fps` and `m:frame` are not read: neither the PC exe nor `exec.dat` holds the strings
-/// `plugin`, `cellanimation` or `fps` (leftovers-28), so the PC plays a cell group's `<animate>`s on its own clock.
-/// The game's two cell files carry the same timing in them: `dur` is the cells over `m:fps`, and the
-/// `keyTimes` step one cell a `1/m:fps`, in the `m:frame` order.
+/// `m:plugin`, `m:fps` and `m:frame` are not read: the PC engine ignores them and plays a cell group's `<animate>`s.
 fn group(body: &str, children: Vec<Node>) -> Result<Kind, String> {
     Ok(Kind::Group {
         transform: transform(body)?,
@@ -406,11 +367,9 @@ fn group(body: &str, children: Vec<Node>) -> Result<Kind, String> {
     })
 }
 
-/// An `<image>`, `<rect>` or `ui:button`.
 fn leaf(name: &str, body: &str) -> Result<Kind, String> {
     if name == "rect" {
-        // An empty fill is black: the PC draws `dead3`'s full-page `fill=''` rect as an opaque black quad (moving-2,
-        // l-061's PC run, page `r_3_3_x_x` 4893.0). An absent or unread fill draws nothing (unmeasured).
+        // The PC draws an empty fill as opaque black. An absent or unread fill draws nothing.
         let fill = match attribute(body, "fill").map(str::trim) {
             Some("") => [0, 0, 0, 255],
             fill => fill.and_then(colour).unwrap_or([0; 4]),
@@ -453,7 +412,7 @@ fn animate(body: &str) -> Result<Animate, String> {
     with_values(body, values)
 }
 
-/// A translate `<animateTransform>`: each value `x,y` or `x y`, a lone `x` moving along x only.
+/// Each value is `x,y` or `x y`. A lone `x` moves along x only.
 fn translate(body: &str) -> Result<Kind, String> {
     let mut xs = Vec::new();
     let mut ys = Vec::new();
@@ -478,7 +437,7 @@ fn translate(body: &str) -> Result<Kind, String> {
     })
 }
 
-/// `body`'s timing around `values`; key times default to even steps, as SVG's do.
+/// Key times default to even steps, as in SVG.
 fn with_values(body: &str, values: Vec<f32>) -> Result<Animate, String> {
     if values.is_empty() {
         return Err("an <animate> without values".to_owned());
@@ -550,7 +509,6 @@ fn splines(body: &str) -> Result<Vec<[f32; 4]>, String> {
         .collect()
 }
 
-/// A clock value such as `0.4`, `0.266667s` or `500ms`; absent is 0.
 fn seconds(body: &str, name: &str) -> Result<f32, String> {
     let Some(value) = attribute(body, name) else {
         return Ok(0.0);
@@ -629,7 +587,7 @@ fn rect(body: &str) -> Result<[f32; 4], String> {
     ])
 }
 
-/// Seconds from the picture's start until its last animation that does not repeat ends; 0 when none.
+/// In seconds. Animations that repeat do not count.
 #[must_use]
 pub fn animations_end(nodes: &[Node]) -> f32 {
     let end = |animate: &Animate| {

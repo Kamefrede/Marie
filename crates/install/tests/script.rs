@@ -1,5 +1,4 @@
-//! The spliced script from the game's own archives, which stay out of git. Run with
-//! `MARIE_DATA_DIR=<dir with data1.dat..data4.dat> cargo test -p install --release --test script -- --ignored --nocapture`.
+//! Needs `MARIE_DATA_DIR=<dir with data1.dat..data4.dat>`.
 
 use std::path::PathBuf;
 use std::time::Instant;

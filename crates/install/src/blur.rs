@@ -1,6 +1,3 @@
-//! The blurred pictures the script shows: a pack job per (DZI, blur amount) pair, each packed blurred as the PC blurs
-//! its DIB at load (`MALIE_CGFILTER`'s `blur <n>`).
-
 use std::collections::BTreeSet;
 
 use format::exec::Exec;
@@ -11,13 +8,6 @@ use res::{Source as _, Storage, Vfs};
 
 use crate::Job;
 
-/// A pack job per (DZI, blur amount) pair [`blur_pairs`] finds.
-///
-/// Only the listed DZIs' or pictures' when `pictures` is not empty. A pair whose picture has no DZI (`black`, a PNG)
-/// is left out: the engine draws it sharp.
-///
-/// # Errors
-/// When the script cannot be read, or a blurred picture cannot be read or is not one picture.
 pub fn blurred_jobs(vfs: &Vfs<impl Storage>, pictures: &[String]) -> Result<Vec<Job>, String> {
     let mut jobs = Vec::new();
     for (name, amount) in blur_pairs(&crate::script(vfs)?) {
@@ -43,8 +33,7 @@ pub fn blurred_jobs(vfs: &Vfs<impl Storage>, pictures: &[String]) -> Result<Vec<
     Ok(jobs)
 }
 
-/// The DZI picture `name` blurs: itself, or a picture SVG's one image, which the PC blurs (`<image>.dzi@filter`)
-/// before the SVG places it, after the picture's own archive path. `None` for a fill or a PNG, which the engine draws
+/// The PC blurs a picture SVG's image before the SVG places it. `None` for a fill or a PNG, which the engine draws
 /// sharp.
 fn blurred_dzi(vfs: &Vfs<impl Storage>, name: &str) -> Result<Option<(String, String)>, String> {
     let Some((path, kind)) = picture::find(name, |path| vfs.lookup(path).is_some()) else {
@@ -73,10 +62,8 @@ fn blurred_dzi(vfs: &Vfs<impl Storage>, name: &str) -> Result<Option<(String, St
     }
 }
 
-/// Each (picture, blur amount) pair the script can show, read in code order: a `MALIE_CGFILTER` call whose literal is
-/// `blur <n>` blurs the last `<cg>` named before it and every `<cg>` named after it until the next call. **Assumed**:
-/// code order is play order (picture-filters-7 counted 28 pairs this way; unverified where a label starts under a
-/// blur).
+/// A `MALIE_CGFILTER` call blurs the last `<cg>` named before it and every one named after it until the next call.
+/// Assumes that code order is play order.
 fn blur_pairs(exec: &Exec) -> BTreeSet<(String, String)> {
     let Some(filter) = exec.function("MALIE_CGFILTER") else {
         return BTreeSet::new();
@@ -139,7 +126,6 @@ fn blur_pairs(exec: &Exec) -> BTreeSet<(String, String)> {
     pairs
 }
 
-/// The `src` of every `<cg` tag in `text`.
 fn cg_names(text: &str) -> Vec<String> {
     let mut names = Vec::new();
     let mut rest = text;
@@ -166,7 +152,6 @@ mod tests {
 
     const CG_FILTER: u32 = 61;
 
-    /// Code that pushes each string in turn, and calls `MALIE_CGFILTER` after each one marked `true`.
     fn exec(steps: &[(&str, bool)]) -> Exec {
         let mut data = Vec::new();
         let mut code = Vec::new();

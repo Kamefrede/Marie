@@ -1,5 +1,4 @@
-//! The pauses auto mode leaves a split page's first screens in ([`engine::voice_pauses`]), found in the voices of the
-//! pages our own split cuts.
+//! The pauses in a voice at which auto mode leaves a split page's first screens.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
@@ -10,18 +9,17 @@ use format::exec::Exec;
 use res::{Storage, Vfs};
 use scene::story::{Fonts, SHORT, Style, TALL};
 
-/// The rate the voices are decoded at to look for their pauses.
 const RATE: u32 = 48_000;
 const WINDOW_MS: usize = 10;
 const WINDOW: usize = RATE as usize / 1000 * WINDOW_MS;
 /// A window is silent under this share of the voice's loud level, which a tenth of its windows pass.
 const QUIET: f64 = 0.06;
-/// The shortest silence that is a pause between two sentences, in windows.
+/// The shortest silence between two sentences, in windows.
 const PAUSE: usize = 300 / WINDOW_MS;
-/// How far a pause's middle may lie from the letters' share, in the voice's length.
+/// How far a pause's middle may be from the letters' share, as a share of the voice's length.
 const NEAR: f64 = 0.15;
 
-/// A cut whose voice was looked at: where its screen leaves by the letters' share, and by the voice's pause.
+/// Where the screen leaves by the letters' share, and by the voice's pause.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Found {
     pub message: u32,
@@ -30,11 +28,6 @@ pub struct Found {
     pub pause_ms: Option<u32>,
 }
 
-/// The cuts our split makes in the pages of `exec` that one voice reads, each with its pause: a page whose frame the
-/// script walks do not tell is split in both boxes.
-///
-/// # Errors
-/// When the script, its font or a voice's file cannot be read or decoded.
 pub fn find(vfs: &Vfs<impl Storage>, exec: &Exec, threads: usize) -> Result<Vec<Found>, String> {
     let read = |path: &str| {
         let entry = vfs.lookup(path).ok_or_else(|| format!("{path}: missing"))?;
@@ -55,7 +48,6 @@ pub fn find(vfs: &Vfs<impl Storage>, exec: &Exec, threads: usize) -> Result<Vec<
     in_voices(vfs, &cuts, threads)
 }
 
-/// Each page's voice and its cuts, by message.
 fn page_cuts(exec: &Exec, fonts: &mut Fonts) -> Result<BTreeMap<u32, (String, Vec<Cut>)>, String> {
     let shown: BTreeSet<_> = crate::walk::pages(exec)?.into_iter().flatten().collect();
     let mut frames: BTreeMap<u32, BTreeSet<String>> = BTreeMap::new();
@@ -99,9 +91,7 @@ fn page_cuts(exec: &Exec, fonts: &mut Fonts) -> Result<BTreeMap<u32, (String, Ve
     Ok(pages)
 }
 
-/// Looks for the pauses at the cuts of `pages`, each a message with its one voice's name, over `threads` threads.
-///
-/// Ordered by message and cut. A voice whose file is missing is left out, as the game plays none.
+/// A voice whose file is missing is left out, as the game plays none.
 fn in_voices(
     vfs: &Vfs<impl Storage>,
     pages: &BTreeMap<u32, (String, Vec<Cut>)>,
@@ -136,7 +126,6 @@ fn in_voices(
     Ok(found)
 }
 
-/// The table of those `found` that have a pause.
 #[must_use]
 pub fn table(found: &[Found]) -> VoicePauses {
     let mut table = VoicePauses::default();
@@ -179,7 +168,6 @@ fn look(
         .collect())
 }
 
-/// Each whole window's level, its root mean square with the `channels` mixed to one.
 #[expect(
     clippy::cast_precision_loss,
     reason = "a window holds a few hundred frames"
@@ -200,8 +188,7 @@ fn levels(samples: &[i16], channels: usize) -> Vec<f64> {
         .collect()
 }
 
-/// For each of the cuts at `shares` of a voice, in order: the ms of its share, and of the middle of the longest pause
-/// near it. A pause lies between the cut before's place and the next cut's share, so no screen leaves as it comes.
+/// A pause lies between the cut before's place and the next cut's share, so no screen leaves as it comes.
 #[expect(
     clippy::cast_precision_loss,
     clippy::cast_possible_truncation,
@@ -230,7 +217,6 @@ fn leaves(levels: &[f64], shares: &[f64]) -> Vec<(u32, Option<u32>)> {
         .collect()
 }
 
-/// The windows and the middle's ms of each silence long enough to be a pause and touching neither end of the voice.
 #[expect(
     clippy::cast_precision_loss,
     reason = "a voice has a few thousand windows"
@@ -256,7 +242,6 @@ fn pauses(levels: &[f64]) -> Vec<(usize, f64)> {
 mod tests {
     use super::{WINDOW, leaves, levels};
 
-    /// A made-up stereo voice: `(ms, speaks)` stretches of a square wave or of faint noise.
     fn voice(stretches: &[(usize, bool)]) -> Vec<f64> {
         let mut samples = Vec::new();
         for &(ms, speaks) in stretches {

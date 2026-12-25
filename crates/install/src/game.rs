@@ -1,8 +1,4 @@
-//! `game.dat`, the archive of the game's own files: every file of the merged index the Vita opens, once, in the copy the
-//! PC's mount order makes win.
-//!
-//! It is a LIBP archive like the PC's, under [`KEY`], so `res::Vfs` mounts it unchanged. A rerun keeps a whole
-//! `game.dat` written from the same archives: it carries [`SOURCE`], the SHA-256 of what it came from.
+//! `game.dat`, a LIBP archive of every game file the Vita opens, in the copy the PC's mount order makes win.
 
 use std::fs::{self, File};
 use std::io::{BufWriter, Write as _};
@@ -18,16 +14,13 @@ use crate::libp::{ALIGN, Records};
 
 pub use res::{GAME, GAME_KEY as KEY};
 
-/// The file inside `game.dat` holding the SHA-256 of what it was written from: the merged index and the install step's own files.
+/// Holds the SHA-256 of what `game.dat` was written from.
 pub(crate) const SOURCE: &str = "marie-source";
 
-/// What `game.dat` holds of an archive file: all of it, its name alone, or nothing.
+/// A `WebM` keeps a zero-byte entry, since `res::picture::find` tells a movie by its name in the index.
 ///
-/// The converted files replace two kinds: each DZI's tiles (under a `tex/` folder, read through its pack) and each `WebM` (its
-/// MP4 or frames file). A `WebM` keeps a zero-byte entry: `res::picture::find` tells a movie by its name in the index.
-///
-/// A DZI's full-size tiles stay whole (`tex/<picture>/0/<NN>`): the Vita decodes the exact texels from them in the
-/// background to replace a BC pack. Screens pack exact already, so their tiles go.
+/// A DZI's full-size tiles stay whole: the Vita decodes exact texels from them to replace a BC pack. Screens pack
+/// exact already, so their tiles go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kept {
     Whole,
@@ -35,7 +28,7 @@ pub enum Kept {
     Dropped,
 }
 
-/// `path` is a folded index path (lower case, `/` separators), as `MergedIndex::iter` gives.
+/// `path` is lower case with `/` separators.
 #[must_use]
 pub fn kept(path: &str) -> Kept {
     let mut folders = path.split('/').rev().skip(1);
@@ -54,13 +47,11 @@ pub fn kept(path: &str) -> Kept {
     }
 }
 
-/// Where a file's bytes come from: the archives, or the install step itself.
 enum From {
     Archives(Entry),
     Install(Vec<u8>),
 }
 
-/// One file of `game.dat`: its path, where its bytes come from, its size and its offset.
 struct Placed {
     path: String,
     from: From,
@@ -68,7 +59,6 @@ struct Placed {
     offset: u64,
 }
 
-/// `game.dat` as it will be written: the encrypted index, every file placed after it, and the whole length.
 pub struct Layout {
     index: Vec<u8>,
     files: Vec<Placed>,
@@ -77,11 +67,7 @@ pub struct Layout {
 }
 
 impl Layout {
-    /// `game.dat` for `index`, the merged index's files in path order, and `own`, the path and bytes of each file the
-    /// install step made itself: one of an archive's path stands in for the archive's.
-    ///
-    /// # Errors
-    /// When a path's folder or name does not fit an index record, or the archive passes what LIBP addresses.
+    /// A file of `own` replaces the archive's file at the same path.
     pub fn of<'a>(
         index: impl IntoIterator<Item = (&'a str, Entry)>,
         own: Vec<(&str, Vec<u8>)>,
@@ -147,13 +133,11 @@ impl Layout {
         })
     }
 
-    /// `game.dat`'s length in bytes.
     #[must_use]
     pub const fn bytes(&self) -> u64 {
         self.len
     }
 
-    /// Whether `folder`'s `game.dat` is whole and written from the archives this layout was made from.
     #[must_use]
     pub fn is_written(&self, folder: &Path) -> bool {
         let Ok(file) = File::open(folder.join(GAME)) else {
@@ -176,11 +160,7 @@ impl Layout {
             }
     }
 
-    /// Writes `game.dat` into `folder` unless a whole one from the same archives is there: to a temporary name,
-    /// renamed when whole. `progress` counts files. Returns whether it wrote.
-    ///
-    /// # Errors
-    /// When a file cannot be read from the archives or `game.dat` cannot be written.
+    /// Writes to a temporary name, renamed when whole. Returns whether it wrote.
     pub fn write(
         &self,
         archives: &impl Source,
@@ -232,10 +212,6 @@ impl Layout {
     }
 }
 
-/// Mounts `game.dat` from `folder` as the Vita does.
-///
-/// # Errors
-/// When it cannot be read or its index is malformed.
 pub fn mount(folder: &Path) -> Result<Vfs<impl Storage + use<>>, String> {
     let path = folder.join(GAME);
     let file = File::open(&path).map_err(|error| format!("{}: {error}", path.display()))?;
@@ -259,7 +235,6 @@ mod tests {
         assert_eq!(kept("data/picture/bg/a.dzi"), Kept::Whole);
     }
 
-    /// The made-up archives' files, each its own `Entry::offset`.
     struct Made(Vec<Vec<u8>>);
 
     impl res::Source for Made {
@@ -290,8 +265,6 @@ mod tests {
         )
     }
 
-    /// Written from made-up archives and mounted back: every kept file reads as in the archives, a movie's name is
-    /// there with no bytes, a tile is gone; a rerun keeps it, and one from other archives is rewritten.
     #[test]
     fn game_dat_holds_what_the_vita_reads_and_a_rerun_keeps_it_only_from_the_same_archives() {
         use res::Source as _;
@@ -339,8 +312,6 @@ mod tests {
         assert!(!dir.join("game.dat.part").exists());
     }
 
-    /// Two editions' archives mounted as the converter does: the later title folder and CG list win, the ones they
-    /// hide stay as `title.aa/` and `cg.aa.csv`, nothing else is kept twice, and `game.dat` written from that index still reads both.
     #[test]
     fn the_title_folder_and_cg_list_data4_hides_reach_game_dat_under_their_own_names() {
         use res::Source as _;

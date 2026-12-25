@@ -1,9 +1,8 @@
-//! Walks over the whole script, headless: the pages a player can meet, and whatever else a caller watches them for.
+//! Walks the whole script headless.
 //!
-//! The label walk starts at every named label with every global at 0, then again with the 18+ scenes off, and runs until
-//! the code crosses into another named label. The play walk starts where the title's Prologue and New Game start (`f` 0 and 1) and follows the script across
-//! labels with its variables as they evolve, up to [`PLAY_PASSES`] scenario ends. Both take every enabled option at each
-//! choice; waits end at once.
+//! The label walk starts at every named label with every global at 0, then again with the 18+ scenes off, and ends at
+//! the next named label. The play walk starts where the title does and follows the script across labels. Both take
+//! every enabled option at each choice.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash as _, Hasher as _};
@@ -13,31 +12,27 @@ use natives::{Command, Natives, Wait};
 use trace::{Event, Sink};
 use vm::{Stop, Vm};
 
-/// Instructions one branch may run before it is cut and counted as cut.
+/// Instructions one branch may run before it is cut.
 const BRANCH_STEPS: u64 = 20_000_000;
-/// Branches one start may fork into before further forks are dropped and counted.
+/// Forks past this many are dropped and counted.
 const START_BRANCHES: usize = 100_000;
-/// Distinct variable states the play walk enters one label with; a label entered with more is cut there.
+/// Distinct variable states the play walk enters one label with.
 const LABEL_STATES: usize = 64;
 /// Scenario ends the play walk goes back to the title from.
 pub const PLAY_PASSES: u32 = 8;
 
-/// A page of the message window as the script shows it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Shown {
     pub messages: Vec<u32>,
-    /// The window's frame, `None` in the label walk until the label sets one.
+    /// `None` in the label walk until the label sets one.
     pub frame: Option<String>,
-    /// Message 105's font size and message 173's flags, as the script last set them.
     pub font_size: Option<u32>,
     pub flags: u8,
     pub speaker: Option<String>,
-    /// The voices the script plays on it.
     pub voices: Vec<String>,
 }
 
 impl Shown {
-    /// Takes `command` in, and returns the page that a `_ms_clear` ends.
     fn take(&mut self, command: &Command) -> Option<Self> {
         match command {
             Command::Message(index) => self.messages.push(*index),
@@ -61,21 +56,17 @@ impl Shown {
     }
 }
 
-/// What a caller watches the walks for, beside the pages.
 pub trait Watch: Sink + Default {
-    /// What it keeps of each branch; a fork copies it.
     type Branch: Clone + Default;
 
-    /// A branch runs on from `label`: its start, a fork's, or a play's after a scenario end.
     fn starts(&mut self, label: &str);
 
-    /// The script sends `command`, which `natives.standing` does not hold yet.
+    /// `natives.standing` does not hold `command` yet.
     fn command(&mut self, branch: &mut Self::Branch, natives: &Natives<'_>, command: &Command);
 
     fn wait(&mut self, branch: &mut Self::Branch, wait: &Wait);
 }
 
-/// Watches for nothing: the pages and the choices alone.
 #[derive(Default)]
 pub struct Pages;
 
@@ -93,7 +84,6 @@ impl Watch for Pages {
     fn wait(&mut self, (): &mut (), _: &Wait) {}
 }
 
-/// Passes events on to `watch` and keeps the label one of them entered.
 struct Listener<'a, W> {
     watch: &'a mut W,
     entered: Option<String>,
@@ -108,27 +98,22 @@ impl<W: Sink> Sink for Listener<'_, W> {
     }
 }
 
-/// What one of the two walks saw.
 #[derive(Default)]
 pub struct Walk<W> {
     pub watch: W,
     pub pages: BTreeSet<Shown>,
-    /// The enabled options' texts of each choice met.
     pub choices: BTreeSet<Vec<String>>,
     pub cuts: Cuts,
 }
 
-/// The branches a walk ended, and why.
 #[derive(Default)]
 pub struct Cuts {
     pub steps: u32,
     pub forks: u32,
     pub errors: BTreeMap<String, u32>,
-    /// Why branches ended, by reason.
     pub ends: BTreeMap<String, u32>,
 }
 
-/// What one instruction left the branch with.
 enum Next {
     Go,
     Fork(Vec<u32>),
@@ -136,7 +121,6 @@ enum Next {
     Done(String),
 }
 
-/// Runs one instruction of `branch`; also returns the label it entered.
 fn step<W: Watch>(branch: &mut Branch<'_, W>, seen: &mut Walk<W>) -> (Next, Option<String>) {
     let Branch {
         vm,
@@ -227,7 +211,6 @@ fn forks<'a, W: Watch>(branch: &Branch<'a, W>, picks: &[u32], watch: &mut W) -> 
         .collect()
 }
 
-/// Runs `first` and its forks; `cross` says whether entering a label ends the branch.
 fn walk<'a, W: Watch>(
     first: Branch<'a, W>,
     exec: &'a Exec,
@@ -290,8 +273,7 @@ fn walk<'a, W: Watch>(
     }
 }
 
-/// After a scenario end in the play walk (pass 1 and up), starts New Game again on the variables the run left. The
-/// label walk (pass 0) ends there.
+/// New Game starts again on the variables the run left.
 fn replay<W: Watch>(branch: &mut Branch<'_, W>, exec: &Exec) -> Option<()> {
     if branch.pass == 0 || branch.pass >= PLAY_PASSES {
         return None;
@@ -303,7 +285,6 @@ fn replay<W: Watch>(branch: &mut Branch<'_, W>, exec: &Exec) -> Option<()> {
     Some(())
 }
 
-/// The window as the title leaves it: the engine's `clear` ends on the default frame.
 fn played() -> Shown {
     Shown {
         frame: Some(engine::message_window::DEFAULT_FRAME.to_owned()),
@@ -311,14 +292,13 @@ fn played() -> Shown {
     }
 }
 
-/// Variable memory as a key: a label entered again with the same variables runs the same way.
+/// A label entered again with the same variables runs the same way.
 fn memory_hash(vm: &Vm<'_>) -> u64 {
     let mut hasher = std::hash::DefaultHasher::new();
     vm.state().memory.hash(&mut hasher);
     hasher.finish()
 }
 
-/// The labels a story part starts at: neither the compiler's own nor a function's.
 #[must_use]
 pub fn named_labels(exec: &Exec) -> Vec<&str> {
     exec.labels
@@ -328,7 +308,6 @@ pub fn named_labels(exec: &Exec) -> Vec<&str> {
         .collect()
 }
 
-/// What the label walk and the play walk saw.
 pub struct Walks<W> {
     pub labels: Walk<W>,
     pub play: Walk<W>,
@@ -336,10 +315,6 @@ pub struct Walks<W> {
     pub reached: BTreeMap<String, BTreeSet<u64>>,
 }
 
-/// Runs both walks, each watched by a `W` of its own.
-///
-/// # Errors
-/// When a label or the scenario cannot start.
 pub fn walks<W: Watch>(exec: &Exec) -> Result<Walks<W>, String> {
     let mut labels = Walk::<W>::default();
     let all_ages = exec
@@ -408,10 +383,6 @@ pub fn walks<W: Watch>(exec: &Exec) -> Result<Walks<W>, String> {
     })
 }
 
-/// Every page the walks saw, the label walk's first, then the play walk's.
-///
-/// # Errors
-/// As [`walks`].
 pub fn pages(exec: &Exec) -> Result<[BTreeSet<Shown>; 2], String> {
     let walks = walks::<Pages>(exec)?;
     Ok([walks.labels.pages, walks.play.pages])

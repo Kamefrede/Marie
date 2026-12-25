@@ -1,21 +1,14 @@
-//! The PC's keys (research/controls.md, "The PC bindings"). Ctrl and Shift are the window's own.
-
 use engine::{Input, menu};
 use winit::keyboard::{Key, KeyLocation, NamedKey};
 
-/// Config's "text during auto", which `M` turns.
 pub const AUTO_TEXT: &str = "IsAutoMSG";
 
-/// What a key does.
 #[derive(Debug, PartialEq)]
 pub enum Pressed {
     Input(Input),
-    /// Turns [`AUTO_TEXT`].
     AutoText,
 }
 
-/// What `key` does, over a screen of its own (the title, the menu, a dialog) or at the reader. `F12`'s list of the keys
-/// has no screen of ours.
 pub fn pressed(
     key: &Key,
     location: KeyLocation,
@@ -61,7 +54,6 @@ pub fn pressed(
     Some(Pressed::Input(input))
 }
 
-/// Whether a held key's repeats go on doing `input`: the moves of a cursor or a page, as the Vita's D-pad repeats.
 pub const fn repeats(input: Input) -> bool {
     matches!(
         input,

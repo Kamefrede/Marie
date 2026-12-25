@@ -4,7 +4,6 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
-# The PC-side install step: converts the player's PC game files into the Vita install folder.
 [dependencies]
 codec = { path = "../codec" }
 engine = { path = "../engine" }

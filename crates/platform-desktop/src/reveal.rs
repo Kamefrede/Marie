@@ -1,10 +1,4 @@
-//! The PC recorder's reveal events (`recorder/proxy/src/reveal.rs`) for marie's shown page, so `tools text-timeline`
-//! compares marie's reveal with a reference run: `text_range` when a segment starts, `text_fade` at its first progress,
-//! first step and 1, `text_reveal` on each frame the drawn set grew, and `text_complete` when the page's last segment
-//! shows whole. A record counts as drawn on the first frame its alpha is above 0, as the PC's glyph draw skips the rest.
-//!
-//! The PC knows a page's record count when it starts; marie knows it once the page clears. So the events wait in
-//! [`RevealLog`] until the page's `text_page` line is written.
+//! The PC recorder's reveal events for marie's page. They wait until the page clears, when its record count is known.
 
 use scene::text::Reveal;
 
@@ -16,12 +10,10 @@ pub struct RevealLog {
     drawn_count: usize,
     highest: usize,
     fade: Option<f32>,
-    /// The frame and engine ms the current segment first showed whole.
     shown: Option<(u64, u64)>,
 }
 
 impl RevealLog {
-    /// Logs frame `frame` of page `page`, which holds `records` records so far and showed `reveal`.
     pub fn frame(&mut self, page: u32, frame: u64, records: usize, reveal: Reveal) {
         if records == 0 {
             return;
@@ -67,8 +59,6 @@ impl RevealLog {
         ));
     }
 
-    /// Ends page `page` of `records` records: its events, with `text_complete` when its last segment reached the
-    /// page's end and showed whole.
     pub fn finish(&mut self, page: u32, records: usize) -> Vec<String> {
         let finished = std::mem::take(self);
         let mut lines = finished.lines;
@@ -83,7 +73,6 @@ impl RevealLog {
     }
 }
 
-/// Which `text_fade` values the recorder logs: the start, the first step after it and the end.
 fn worth_logging(last: Option<f32>, progress: f32) -> bool {
     match last {
         None => true,

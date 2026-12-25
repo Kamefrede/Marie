@@ -1,8 +1,3 @@
-//! `marie --window <game dir>`: the game in a window, played with the PC's keys, mouse and wheel (research/controls.md).
-//! A frame goes as the Vita's does: the engine's clock paces it on real time, what the player did since the last goes to
-//! [`Engine::input`], and a late frame steps without being drawn. The mix sounds
-//! through [`Output`].
-
 mod keys;
 mod output;
 mod saves_dir;
@@ -30,10 +25,9 @@ use crate::{
 };
 
 const TITLE: &str = "marie";
-/// What a touchpad's scroll travels, in pixels, for one wheel notch.
+/// The pixels a touchpad scrolls for one wheel notch.
 const NOTCH_PIXELS: f64 = 40.0;
 
-/// The window and what the system told it since the last frame.
 #[derive(Default)]
 struct Host {
     window: Option<Result<Arc<Window>, String>>,
@@ -60,7 +54,6 @@ impl ApplicationHandler for Host {
     }
 }
 
-/// The trace a window keeps: none.
 struct Silent;
 
 impl trace::Sink for Silent {
@@ -78,7 +71,6 @@ fn open_window() -> Result<(EventLoop<()>, Host, Arc<Window>), String> {
     }
 }
 
-/// Plays the game in `game`, the folder with its `data1.dat` to `data4.dat`, until it ends or the window closes.
 pub fn run(
     game: &Path,
     packs: Option<&Arc<res::Vfs<archives::Archives>>>,
@@ -189,19 +181,17 @@ pub fn run(
     Ok(())
 }
 
-/// The comment box's text as the player types it.
 struct Typing {
     text: String,
     limit: usize,
 }
 
-/// What the player holds: the keys, the pointer and a text being typed.
 #[derive(Default)]
 struct Player {
     modifiers: ModifiersState,
     pointer: (f32, f32),
     pressed: bool,
-    /// The wheel's travel short of a whole notch, away from the player above 0.
+    /// The wheel's travel short of a whole notch, positive away from the player.
     notches: f64,
     ctrl_held: bool,
     unread_held: bool,
@@ -209,7 +199,6 @@ struct Player {
 }
 
 impl Player {
-    /// Hands `event` to `engine` as the inputs it stands for.
     fn take(
         &mut self,
         event: WindowEvent,
@@ -288,7 +277,6 @@ impl Player {
         }
     }
 
-    /// The whole notches `delta` brings the wheel to.
     fn scroll(&mut self, delta: MouseScrollDelta) -> Vec<Input> {
         self.notches += match delta {
             MouseScrollDelta::LineDelta(_, lines) => f64::from(lines),
@@ -308,8 +296,8 @@ impl Player {
         }
     }
 
-    /// Ctrl skips while it is held, and Shift with it passes unread text and ends a movie. The engine leaves a skip on
-    /// after a short press, as the Vita's R does; the PC's Ctrl never does, so its lift ends the skip.
+    /// The engine leaves a skip on after a short press, as the Vita's R does. The PC's Ctrl does not, so its lift ends
+    /// the skip.
     fn hold_skip(&mut self, engine: &mut Engine<'_>) -> Result<(), String> {
         let ctrl = self.modifiers.control_key() && self.typing.is_none();
         let unread = ctrl && self.modifiers.shift_key();
@@ -325,8 +313,7 @@ impl Player {
         Ok(())
     }
 
-    /// Starts typing when the comment box asks for a text: the window's title shows it, as the box itself shows only
-    /// the text it was given.
+    /// The window's title shows the typing: the box shows only the text it was given.
     fn open_typing(&mut self, window: &Window, engine: &Engine<'_>) {
         if self.typing.is_some() {
             return;
@@ -387,7 +374,6 @@ impl Player {
     }
 }
 
-/// Window pixel `at` in the display's pixels, in a window `size` whose display stands between its bars.
 fn on_display(size: [u32; 2], at: (f64, f64)) -> (f32, f32) {
     let [left, top, width, height] = letterbox(Grid::Display, size).map(f64::from);
     #[allow(

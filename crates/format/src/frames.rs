@@ -1,27 +1,24 @@
-//! A short movie as picture frames, which the Vita shows as a picture with no player.
+//! A short movie as picture frames, which the Vita shows with no player.
 //!
-//! `tools vita-install` writes a movie of [`SHORT_US`] or less this way. One file: a header, then every frame's swizzled BC1 blocks at the
-//! frame's stored power-of-two size, back to back from a 16-byte-aligned offset, so one read lands them in one
-//! texture memory and each frame is a texture at `data_offset + k * frame_bytes`. Little-endian throughout.
+//! A little-endian header, then every frame's swizzled BC1 blocks from a 16-byte-aligned offset, so one read lands
+//! them in one texture memory.
 
 use std::fmt;
 
 pub const MAGIC: [u8; 4] = *b"MFRM";
 pub const VERSION: u16 = 1;
-/// The longest movie written as frames.
 pub const SHORT_US: u64 = 2_000_000;
 const FIXED_LEN: usize = 28;
 
-/// A frames file's header.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Frames {
     pub width: u16,
     pub height: u16,
-    /// The loop period in microseconds, as the desktop's player takes it from the `WebM`.
+    /// The loop period in us.
     pub length: u64,
-    /// Each frame's presentation time in microseconds, in file order.
+    /// In us, in file order.
     pub times: Vec<u64>,
-    /// The bytes of one frame's blocks, padding included.
+    /// Padding included.
     pub frame_bytes: u32,
 }
 
@@ -30,7 +27,6 @@ pub enum Error {
     Truncated,
     NotFrames,
     Version(u16),
-    /// The frames run past the end of the file.
     Short,
 }
 
@@ -51,13 +47,11 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {}
 
 impl Frames {
-    /// Where the first frame's blocks start.
     #[must_use]
     pub const fn data_offset(&self) -> usize {
         (FIXED_LEN + self.times.len() * 8).next_multiple_of(16)
     }
 
-    /// The header, padded to [`Frames::data_offset`].
     #[must_use]
     pub fn header(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(self.data_offset());
@@ -80,11 +74,6 @@ impl Frames {
         out
     }
 
-    /// Parses the header at the start of `file`; `file_len` is the whole file's length, so every frame is checked to
-    /// lie inside it.
-    ///
-    /// # Errors
-    /// When the bytes are not a version-[`VERSION`] frames file or its frames run past `file_len`.
     pub fn parse(file: &[u8], file_len: usize) -> Result<Self, Error> {
         let fixed = file.get(..FIXED_LEN).ok_or(Error::Truncated)?;
         if fixed[..4] != MAGIC {

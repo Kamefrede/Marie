@@ -1,5 +1,4 @@
-//! The window's sound: the mix goes to the system's sound device through a short ring. A frame mixes what the device
-//! took since the last, so the sound follows the device's clock and neither runs dry nor piles up beside the picture's.
+//! The window's sound. A frame mixes what the device took since the last, so the sound follows the device's clock.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -8,26 +7,20 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use cpal::traits::{DeviceTrait as _, HostTrait as _, StreamTrait as _};
 use cpal::{BufferSize, Device, ErrorKind, Stream, StreamConfig, SupportedBufferSize};
 
-/// The rate sound devices run at.
 pub const RATE: u32 = 48_000;
 const CHANNELS: u16 = 2;
-/// One engine frame's sound, in sample frames.
+/// In sample frames, as are `RING` and `PERIOD`.
 const FRAME: usize = RATE as usize / 30;
-/// The most the ring holds, in sample frames.
 const RING: usize = 2 * FRAME;
-/// What the device is asked to take at a time, in sample frames.
 const PERIOD: u32 = RATE / 60;
 
-/// The mix the device has not taken yet, interleaved.
 #[derive(Default)]
 struct Ring {
     samples: VecDeque<i16>,
-    /// Whether the device found too little since the last push.
     short: bool,
 }
 
 impl Ring {
-    /// A ring full of silence: what sounds while the first frame is made.
     fn new() -> Self {
         Self {
             samples: vec![0; RING * usize::from(CHANNELS)].into(),
@@ -39,7 +32,6 @@ impl Ring {
         RING - self.samples.len() / usize::from(CHANNELS)
     }
 
-    /// Fills `out`, silence where the ring holds too little.
     fn pull(&mut self, out: &mut [f32]) {
         for slot in out {
             let sample = self.samples.pop_front();
@@ -49,19 +41,15 @@ impl Ring {
     }
 }
 
-/// The sound device, or silence without one.
 pub struct Output {
     ring: Arc<Mutex<Ring>>,
-    /// The device stopped for good.
     lost: Arc<AtomicBool>,
-    /// The device's stream, which sounds until it drops.
     stream: Option<Stream>,
-    /// Whether the last push found the ring short: a run of short frames is one underrun.
+    /// A run of short frames is one underrun.
     was_short: bool,
 }
 
 impl Output {
-    /// The system's own sound device. Without one the game plays on in silence.
     pub fn open() -> Self {
         Self::on(cpal::default_host().default_output_device())
     }
@@ -82,7 +70,7 @@ impl Output {
         }
     }
 
-    /// The sample frames to mix this engine frame. In silence the mix still runs, for the script waits on its voices.
+    /// The mix still runs in silence, for the script waits on its voices.
     pub fn wants(&self) -> usize {
         if self.stream.is_none() {
             return FRAME;
@@ -90,7 +78,6 @@ impl Output {
         lock(&self.ring).room()
     }
 
-    /// Hands the device `mix`, the [`Self::wants`] sample frames asked for.
     pub fn push(&mut self, mix: &[i16]) {
         if self.lost.load(Ordering::Relaxed) {
             // cpal goes on polling a dead device, which ALSA may abort on.
@@ -115,7 +102,6 @@ fn lock(ring: &Mutex<Ring>) -> MutexGuard<'_, Ring> {
     ring.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Starts `device` on `ring`.
 fn stream(
     device: &Device,
     ring: &Arc<Mutex<Ring>>,
@@ -132,7 +118,7 @@ fn stream(
             config,
             move |out: &mut [f32], _| lock(&ring).pull(out),
             move |error| match error.kind() {
-                // The first runs dry in the device's own buffer; none of the three stops the stream.
+                // The first is an underrun in the device's own buffer. None of the three stops the stream.
                 ErrorKind::Xrun | ErrorKind::DeviceChanged | ErrorKind::RealtimeDenied => {}
                 _ => {
                     if !lost.swap(true, Ordering::Relaxed) {
@@ -147,7 +133,6 @@ fn stream(
     Ok(stream)
 }
 
-/// [`PERIOD`], or the nearest the device takes.
 fn period(device: &Device) -> Result<BufferSize, String> {
     let config = device
         .supported_output_configs()

@@ -1,6 +1,3 @@
-//! The whole install as one run: what a player's converter and `tools vita-install` both call, so both write the same
-//! folder.
-
 use std::fs;
 use std::path::Path;
 
@@ -11,18 +8,14 @@ use crate::movie::{self, Encoder};
 use crate::packs::{Alone, Packs, Plan};
 use crate::{Job, Progress, Summary};
 
-/// The parts of a run, in order, for the caller to name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
-    /// `game.dat`.
     Game,
     Pictures,
     Movies,
-    /// The manifest, which reads every file written.
     Manifest,
 }
 
-/// The bytes a run will still write, estimated.
 #[derive(Debug, Clone, Copy)]
 pub struct Left {
     pub game: u64,
@@ -37,20 +30,14 @@ impl Left {
     }
 }
 
-/// What [`Install::write`] did.
 pub struct Written {
-    /// Whether anything was missing; when not, every file was already whole.
     pub is_new: bool,
-    /// Whether `game.dat` was written, not kept as whole.
     pub game: bool,
     pub pictures: Summary,
-    /// The movies' summary lines.
     pub movies: String,
-    /// The bytes the folder holds, which the memory card needs free.
     pub card_bytes: u64,
 }
 
-/// The player's archives opened, and everything to make of them.
 pub struct Install<S> {
     pub vfs: Vfs<S>,
     pub game: Layout,
@@ -59,13 +46,8 @@ pub struct Install<S> {
     packs: Plan,
 }
 
-/// Opens the archives as [`crate::mount`] does and makes the list of what to convert, over `threads` threads.
-///
-/// `pictures` lists the only DZIs and movies to take, by archive path; empty takes every `stride`-th DZI and every movie
-/// the game plays. `game.dat` always holds the spliced script and the voices' pauses.
-///
-/// # Errors
-/// When an archive is missing or not the one its place needs, or a file in one cannot be read.
+/// `pictures` lists the only DZIs and movies to take. When it is empty, every `stride`-th DZI and every movie the game
+/// plays is taken.
 pub fn open(
     steam_dir: &Path,
     data4: &Path,
@@ -99,10 +81,6 @@ pub fn open(
 }
 
 impl<S: Storage + Sync> Install<S> {
-    /// The bytes [`Self::write`] will still write into `folder`.
-    ///
-    /// # Errors
-    /// When a DZI cannot be read or parsed.
     pub fn left(&self, folder: &Path) -> Result<Left, String> {
         let game = if self.game.is_written(folder) {
             0
@@ -118,11 +96,6 @@ impl<S: Storage + Sync> Install<S> {
         })
     }
 
-    /// Writes into `folder` what the Vita reads: `game.dat`, `packs.dat` and, last, the manifest. The disk is checked for
-    /// room first. What a stopped run finished is kept, and what a build before converted.
-    ///
-    /// # Errors
-    /// When another run is writing into `folder`, the disk has too little room, or a file cannot be read, converted or written; no manifest is there then.
     pub fn write(
         &self,
         folder: &Path,

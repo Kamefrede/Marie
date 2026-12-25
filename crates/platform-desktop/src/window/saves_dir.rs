@@ -1,10 +1,8 @@
-//! Where a window's saves go: `--saves`' folder, or `marie` in the system's place for a user's data. Never the game's
-//! own folder, where the PC keeps its saves.
+//! Never the game's own folder, where the PC keeps its saves.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-/// `asked`, or the user's own folder, refused inside `game`.
 pub fn pick(asked: Option<PathBuf>, game: &Path) -> Result<PathBuf, String> {
     let saves = asked
         .or_else(|| user_data(|name| std::env::var_os(name)))
@@ -14,7 +12,7 @@ pub fn pick(asked: Option<PathBuf>, game: &Path) -> Result<PathBuf, String> {
     let game = game
         .canonicalize()
         .map_err(|error| format!("{}: {error}", game.display()))?;
-    // The folder may not stand yet: its nearest standing parent says where it will.
+    // The folder may not exist yet: its nearest existing parent says where it will be.
     let inside = saves
         .ancestors()
         .find_map(|parent| parent.canonicalize().ok())

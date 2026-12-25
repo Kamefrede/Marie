@@ -1,9 +1,5 @@
-//! The visible size and length of an MP4's video track. `SceAvPlayer` reports the decoder's padded size (600 lines as
-//! 608), so a movie is placed by its track header instead.
+//! `SceAvPlayer` reports the decoder's padded size (600 lines as 608), so a movie is placed by its track header.
 
-/// The size in the first track header (`moov/trak/tkhd`) that has one, from the file's leading bytes.
-///
-/// `tools vita-install` writes `moov` before `mdat` (faststart). None when `head` holds no such header.
 #[must_use]
 pub fn video_size(head: &[u8]) -> Option<(u32, u32)> {
     let moov = boxes(head).find(|(kind, _)| kind == b"moov")?.1;
@@ -13,11 +9,8 @@ pub fn video_size(head: &[u8]) -> Option<(u32, u32)> {
         .find_map(|(_, tkhd)| track_size(tkhd))
 }
 
-/// The length in microseconds of the first track with a size: what its edit list presents, else its media header
-/// (`moov/trak/mdia/mdhd`).
-///
-/// `tools vita-install`'s encoder writes a media header two frames longer than the edit list presents (`mv_55`:
-/// 6,400 ms against 6,366, the webm's and the PC's), so a `<layerwait>` on the movie ended a frame late (main-29).
+/// In us. The encoder writes a media header two frames longer than the edit list presents, so the edit list comes
+/// first.
 #[must_use]
 pub fn video_length(head: &[u8]) -> Option<u64> {
     if let Some(elst) = edit_list(video_track(head)?) {
@@ -33,12 +26,8 @@ pub fn video_length(head: &[u8]) -> Option<u64> {
     (timescale > 0).then(|| duration * 1_000_000 / timescale)
 }
 
-/// Each video packet's presentation time in microseconds, ascending, from the first track with a size.
-///
-/// Decode times from its sample table's `stts`, shifted by `ctts` when the track has one and back by the edit list's
-/// media start (`edts/elst`), over the `mdhd` timescale, rounded to nearest. An encoder with B-frames delays every
-/// composition time by its reorder depth and writes an edit list that takes the delay back, so the first packet
-/// shows at 0 as it does for every player that reads the edit list.
+/// In us, ascending. An encoder with B-frames delays every composition time and writes an edit list that takes the
+/// delay back.
 #[must_use]
 pub fn video_packet_times(head: &[u8]) -> Option<Vec<u64>> {
     let trak = video_track(head)?;
@@ -66,7 +55,8 @@ pub fn video_packet_times(head: &[u8]) -> Option<Vec<u64>> {
     if let Some((_, ctts)) = boxes(stbl).find(|(kind, _)| kind == b"ctts") {
         let mut sample = 0;
         for (count, offset) in table(ctts)? {
-            // Version 1 offsets are signed; a negative one only ever undoes a decode delay, so it is read as such.
+            // Version 1 offsets are signed. In version 0 a negative one only undoes a decode delay, so it is read as
+            // signed too.
             let offset = i64::from(i32::from_be_bytes(
                 u32::try_from(offset).ok()?.to_be_bytes(),
             ));
@@ -87,7 +77,6 @@ pub fn video_packet_times(head: &[u8]) -> Option<Vec<u64>> {
     )
 }
 
-/// The `mdia` box of the first track with a size.
 fn video_media(head: &[u8]) -> Option<&[u8]> {
     Some(
         boxes(video_track(head)?)
@@ -96,7 +85,6 @@ fn video_media(head: &[u8]) -> Option<&[u8]> {
     )
 }
 
-/// The first `trak` box with a size.
 fn video_track(head: &[u8]) -> Option<&[u8]> {
     let moov = boxes(head).find(|(kind, _)| kind == b"moov")?.1;
     Some(
@@ -111,13 +99,12 @@ fn video_track(head: &[u8]) -> Option<&[u8]> {
     )
 }
 
-/// The track's edit list (`edts/elst`) body, if it has one.
 fn edit_list(trak: &[u8]) -> Option<&[u8]> {
     let edts = boxes(trak).find(|(kind, _)| kind == b"edts")?.1;
     Some(boxes(edts).find(|(kind, _)| kind == b"elst")?.1)
 }
 
-/// The edit list's edits summed, in microseconds: their durations are in the movie header's (`moov/mvhd`) timescale.
+/// In us. Edit durations are in the movie header's timescale, not the track's.
 fn presented_length(head: &[u8], elst: &[u8]) -> Option<u64> {
     let moov = boxes(head).find(|(kind, _)| kind == b"moov")?.1;
     let mvhd = boxes(moov).find(|(kind, _)| kind == b"mvhd")?.1;
@@ -139,8 +126,7 @@ fn presented_length(head: &[u8], elst: &[u8]) -> Option<u64> {
     (timescale > 0).then(|| ticks * 1_000_000 / timescale)
 }
 
-/// The media time, in `mdhd` ticks, the track's edit list starts presenting from: its first edit that is not empty
-/// (an empty edit's media time is -1). 0 without an edit list; None when one is cut short.
+/// In `mdhd` ticks. An empty edit's media time is -1.
 fn media_start(trak: &[u8]) -> Option<u64> {
     let Some((_, edts)) = boxes(trak).find(|(kind, _)| kind == b"edts") else {
         return Some(0);
@@ -166,7 +152,6 @@ fn media_start(trak: &[u8]) -> Option<u64> {
     Some(0)
 }
 
-/// The (count, value) entries of an `stts` or `ctts` body: version and flags, an entry count, then the pairs.
 fn table(body: &[u8]) -> Option<Vec<(u64, u64)>> {
     let entries = usize::try_from(number(body, 4, 4)?).ok()?;
     (0..entries)
@@ -177,7 +162,6 @@ fn table(body: &[u8]) -> Option<Vec<(u64, u64)>> {
         .collect()
 }
 
-/// The big-endian unsigned number `len` bytes long at `at` in `bytes`.
 fn number(bytes: &[u8], at: usize, len: usize) -> Option<u64> {
     let bytes = bytes.get(at..at + len)?;
     Some(
@@ -187,10 +171,7 @@ fn number(bytes: &[u8], at: usize, len: usize) -> Option<u64> {
     )
 }
 
-/// How many of the file's leading bytes hold its whole `moov` box.
-///
-/// Read from the top-level box headers in `head` alone, so a reader can fetch what [`video_size`] and [`video_length`]
-/// need. None when `head` reaches no `moov` header.
+/// None when `head` reaches no `moov` header.
 #[must_use]
 pub fn moov_end(head: &[u8]) -> Option<usize> {
     let mut at = 0_usize;
@@ -207,7 +188,7 @@ pub fn moov_end(head: &[u8]) -> Option<usize> {
     }
 }
 
-/// A `tkhd` body's width and height, 16.16 fixed point after the version-sized times and the matrix.
+/// 16.16 fixed point, after the version-sized times and the matrix.
 fn track_size(tkhd: &[u8]) -> Option<(u32, u32)> {
     let size_at = match tkhd.first()? {
         0 => 76,
@@ -219,7 +200,6 @@ fn track_size(tkhd: &[u8]) -> Option<(u32, u32)> {
     (size.0 > 0 && size.1 > 0).then_some(size)
 }
 
-/// The boxes laid end to end in `bytes` as (type, body), stopping at the first one cut short.
 fn boxes(mut bytes: &[u8]) -> impl Iterator<Item = ([u8; 4], &[u8])> {
     std::iter::from_fn(move || {
         let len = usize::try_from(u32::from_be_bytes(bytes.get(..4)?.try_into().ok()?)).ok()?;
@@ -285,8 +265,6 @@ mod tests {
         assert_eq!(video_length(&head), Some(276_500_000));
     }
 
-    /// Row 8: `mv_55`'s media header holds 6,400 ms, its edit list 6,366 (the webm's and the PC's), and the
-    /// `<layerwait>` on it ends on the frame the presented length does.
     #[test]
     fn the_edit_list_gives_the_presented_length() {
         let mut movie = vec![0; 12];
@@ -309,8 +287,6 @@ mod tests {
         assert_eq!(video_length(&head), Some(6_366_000));
     }
 
-    /// The Vita's packet table (row 66): `mv_11`'s 67 ms step survives the trip through `stts`, and a `ctts` reorder
-    /// comes back in presentation order.
     #[test]
     fn the_sample_tables_give_each_packets_time() {
         let mut mdhd = vec![0; 12];
@@ -350,8 +326,6 @@ mod tests {
         );
     }
 
-    /// Row 98: `tools vita-install`'s encoder delays every composition time by two frames (`ctts` 1,024 ticks) and writes
-    /// an edit list starting at 1,024, so `mv_03`'s first packet shows at 0, not at 67 ms.
     #[test]
     fn the_edit_list_takes_back_the_reorder_delay() {
         let mut mdhd = vec![0; 12];

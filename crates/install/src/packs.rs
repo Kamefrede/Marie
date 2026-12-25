@@ -1,12 +1,7 @@
-//! `packs.dat`, the archive of everything the converter made of the pictures and movies.
+//! `packs.dat`, a LIBP archive with no cipher of the converted pictures and movies.
 //!
-//! It holds the picture packs, the movies' MP4s and frames, and the preview's sound. The Vita opens one file where a file
-//! for each took it 12 ms each to look up.
-//!
-//! It is a LIBP archive with no cipher. While a run converts, it is [`PART`]: the files one after another in the order of
-//! the run's list, behind room for the index, and [`LIST`] gets a line for each once its bytes are written. A killed run
-//! goes on from the lines whose files read back whole. [`Packs::finish`] writes the index and renames the file, so two
-//! runs over the same archives write the same bytes, stopped or not.
+//! One file spares the Vita a slow lookup per picture. During a run, `LIST` gets a line for each file once its bytes
+//! are written, and a stopped run goes on from there.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -25,30 +20,26 @@ use crate::libp::{ALIGN as KIB, Records};
 
 const PART: &str = "packs.dat.part";
 const LIST: &str = "packs.list.part";
-/// Held while a run writes into the folder.
 const LOCK: &str = "converter.lock";
 
-/// Changed when a build writes other packs or movies from the same archives, so a rerun replaces them.
+/// Raise it when a build writes other packs or movies from the same archives, so a rerun replaces them.
 const VERSION: u32 = 1;
 
-/// Where each file starts: a flash page, so a read of 256 KiB takes no page more than from a file of its own.
+/// A flash page, so a read crosses no more pages than from a file of its own.
 const ALIGN: u64 = 16 * 1024;
 
 /// The longest file FAT32 holds.
 const LONGEST: u64 = u32::MAX as u64;
 
-/// How many packs past the next one to write are converted ahead of it, and so held in memory or lost to a kill.
+/// How many packs are converted ahead of the next one to write, held in memory until then.
 const AHEAD: usize = 64;
 
-/// What a run writes: the names it may give its files, and what it makes them from.
 pub struct Plan {
-    /// Every name a file may get, as long a name as any for a movie whose kind only its conversion tells.
     names: Vec<String>,
     source: [u8; 32],
 }
 
 impl Plan {
-    /// The plan for the files `names`, made from the archives in `vfs`.
     pub fn new(vfs: &Vfs<impl Storage>, names: Vec<String>) -> Self {
         let mut source = Sha256::new();
         source.update(VERSION.to_le_bytes());
@@ -77,7 +68,7 @@ impl Plan {
         hex(&self.source)
     }
 
-    /// Whether `folder`'s `packs.dat` is whole and written by this plan. Its source comes last in it.
+    /// The source comes last, so the file is whole when it ends where the source does.
     fn finished(&self, folder: &Path) -> Option<Vfs<impl Storage + use<>>> {
         let packs = mount(folder).ok()?;
         let entry = packs.lookup(SOURCE)?;
@@ -87,7 +78,6 @@ impl Plan {
         (is_whole && source == self.source).then_some(packs)
     }
 
-    /// The names already in `folder`, by the finished file or by the stopped run's list, unread.
     #[must_use]
     pub fn held(&self, folder: &Path) -> BTreeSet<String> {
         if let Some(packs) = self.finished(folder) {
@@ -109,7 +99,7 @@ impl Plan {
     }
 }
 
-/// A line of [`LIST`]. The file starts at the first [`ALIGN`] boundary after the one before.
+/// The file starts at the first `ALIGN` boundary after the one before.
 struct Placed {
     sha256: String,
     size: u32,
@@ -128,11 +118,9 @@ impl Placed {
     }
 }
 
-/// The files being written.
 struct Open {
     part: File,
     list: File,
-    /// Where the part's last file ends.
     end: u64,
     /// Offset and size.
     files: BTreeMap<String, (u64, u32)>,
@@ -143,7 +131,6 @@ enum State {
     Open(Open),
 }
 
-/// A run's `packs.dat`, being written or finished before.
 pub struct Packs<'a> {
     plan: &'a Plan,
     folder: PathBuf,
@@ -152,11 +139,6 @@ pub struct Packs<'a> {
 }
 
 impl<'a> Packs<'a> {
-    /// Opens `folder`'s `packs.dat` where a run before left it: finished, or up to the last file that reads back whole.
-    /// One of another plan is written anew.
-    ///
-    /// # Errors
-    /// When a file cannot be read, written or removed.
     pub fn open(folder: &Path, plan: &'a Plan) -> Result<Self, String> {
         let base = plan.base()?;
         let at = |state| Self {
@@ -201,10 +183,6 @@ impl<'a> Packs<'a> {
         }
     }
 
-    /// Writes `bytes` as the next file, `path`.
-    ///
-    /// # Errors
-    /// When the disk refuses, or the file would pass what a FAT32 card holds.
     pub fn append(&self, path: &str, bytes: &[u8]) -> Result<(), String> {
         let mut state = self.lock();
         let State::Open(open) = &mut *state else {
@@ -224,10 +202,6 @@ impl<'a> Packs<'a> {
         written.map_err(|error| crate::io_error(&self.folder.join(PART), &error))
     }
 
-    /// Writes the index and gives the file its name.
-    ///
-    /// # Errors
-    /// When the disk refuses, or a file was given a name the plan has no room for.
     pub fn finish(self) -> Result<(), String> {
         let state = self
             .state
@@ -278,7 +252,6 @@ impl<'a> Packs<'a> {
 }
 
 impl Open {
-    /// Takes up the list's files while their bytes match, and cuts both files after the last that does.
     fn resume(&mut self, head: &str) -> std::io::Result<()> {
         let mut lines = BufReader::new(self.list.try_clone()?);
         let mut line = String::new();
@@ -288,7 +261,7 @@ impl Open {
             listed = line.len() as u64;
             loop {
                 line.clear();
-                // A line cut in a letter's middle is no text: the list ends there.
+                // A line cut inside a letter is not UTF-8: the list ends there.
                 if lines.read_line(&mut line).is_err() {
                     break;
                 }
@@ -322,8 +295,7 @@ impl Open {
         Ok(hex(&hash.finalize()) == placed.sha256)
     }
 
-    /// Zeros from the last file's end to `start`, and the place to write there. A FAT disk leaves what it held before in a
-    /// gap.
+    /// A FAT disk leaves what it held before in a gap.
     fn pad(&mut self, start: u64) -> std::io::Result<()> {
         let from = if self.files.is_empty() { 0 } else { self.end };
         self.part.seek(SeekFrom::Start(from))?;
@@ -342,8 +314,8 @@ impl Open {
     }
 }
 
-/// Hands out the results of jobs worked on side by side in the jobs' order, up to the first failure: a result past it
-/// would stand in another place than in a run without one.
+/// Hands out the results of parallel jobs in the jobs' order, up to the first failure. A result past it would stand in
+/// another place than in a run without one.
 pub struct InOrder<T> {
     state: Mutex<Turns<T>>,
     moved: Condvar,
@@ -351,7 +323,6 @@ pub struct InOrder<T> {
 
 struct Turns<T> {
     next: usize,
-    /// The finished ones after `next`.
     waiting: BTreeMap<usize, T>,
     is_stopped: bool,
 }
@@ -375,7 +346,6 @@ impl<T> InOrder<T> {
         }
     }
 
-    /// Waits until job `n` is at most [`AHEAD`] past the next one out. False once the run has stopped.
     pub fn wait(&self, n: usize) -> bool {
         let turns = self
             .moved
@@ -386,16 +356,11 @@ impl<T> InOrder<T> {
         !turns.is_stopped
     }
 
-    /// Hands out nothing more.
     pub fn stop(&self) {
         self.lock().is_stopped = true;
         self.moved.notify_all();
     }
 
-    /// Takes job `n`'s result, and hands every one whose turn it now is to `out`. An error of `out` stops the run.
-    ///
-    /// # Errors
-    /// `out`'s first error.
     pub fn put(
         &self,
         n: usize,
@@ -427,18 +392,13 @@ impl<T> InOrder<T> {
     }
 }
 
-/// The one run at work in a folder. Two would write the same parts, and the one still running when the other ends would
-/// write on into the finished file. The system frees the lock of a killed run.
+/// Two runs would write the same parts. The system frees the lock of a killed run.
 pub struct Alone {
     path: PathBuf,
     _lock: File,
 }
 
 impl Alone {
-    /// Takes `folder` for this run.
-    ///
-    /// # Errors
-    /// When another run is at work in `folder`, or the lock's file cannot be made.
     pub fn in_folder(folder: &Path) -> Result<Self, String> {
         let path = folder.join(LOCK);
         let lock = File::create(&path).map_err(|error| crate::io_error(&path, &error))?;
@@ -467,10 +427,6 @@ pub fn hex(bytes: &[u8]) -> String {
     })
 }
 
-/// Removes the file at `path` if it is there.
-///
-/// # Errors
-/// When the system refuses.
 pub fn remove(path: &Path) -> Result<(), String> {
     match fs::remove_file(path) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
@@ -480,10 +436,6 @@ pub fn remove(path: &Path) -> Result<(), String> {
     }
 }
 
-/// Mounts `folder`'s `packs.dat` as the Vita does.
-///
-/// # Errors
-/// When it cannot be read or its index is malformed.
 pub fn mount(folder: &Path) -> Result<Vfs<impl Storage + use<>>, String> {
     let path = folder.join(PACKS);
     let file = File::open(&path).map_err(|error| format!("{}: {error}", path.display()))?;
@@ -510,7 +462,6 @@ mod tests {
         }
     }
 
-    /// The files of a run, the movie's kind not the one its plan named.
     fn files() -> [(&'static str, Vec<u8>); 4] {
         [
             ("data/a/0.mpk", vec![1; 40_000]),
@@ -529,7 +480,6 @@ mod tests {
         dir
     }
 
-    /// Appends what `folder` lacks and finishes. Returns how many files it lacked, and the bytes of `packs.dat`.
     fn run(folder: &std::path::Path, plan: &Plan) -> (usize, Vec<u8>) {
         let packs = Packs::open(folder, plan).unwrap();
         let mut written = 0;
@@ -560,7 +510,6 @@ mod tests {
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
     }
 
-    /// A kill leaves any beginning of the two files: every cut of each resumes to the same bytes.
     #[test]
     fn a_run_stopped_anywhere_ends_in_the_same_bytes() {
         let (_, whole) = run(&scratch("reference"), &plan(1));
@@ -608,7 +557,7 @@ mod tests {
         assert_eq!(out, [0, 1, 2, 3]);
     }
 
-    /// A later file written after a full disk refused one would lie in its place in the next run's `packs.dat`.
+    /// A later file written after a full disk refused one would take its place in the next run's `packs.dat`.
     #[test]
     fn nothing_goes_out_past_a_failure() {
         let order = InOrder::new();

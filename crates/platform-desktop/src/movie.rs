@@ -1,6 +1,3 @@
-//! A `WebM` movie decoded on its own thread one VP8 frame at a time, looping as the PC loops a picture that is a
-//! movie (research/movie-backend.md, loop flag per caller).
-
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
@@ -12,12 +9,11 @@ use scene::MOVIE_FPS;
 
 use crate::archives::Archives;
 
-/// How much of the file one archive read fetches; a multiple of the cipher's 16-byte block.
+/// A multiple of the cipher's 16-byte block.
 const CHUNK: u64 = 256 * 1024;
-/// How far before the file's stated duration [`Movie::open`] looks for the last packet.
+/// How far before the stated duration to look for the last packet.
 const TAIL_US: u64 = 2_000_000;
 
-/// An archive entry read on demand, one decrypted [`CHUNK`] at a time, so a movie streams instead of being read whole.
 #[derive(Clone)]
 pub struct EntryReader {
     vfs: Arc<Vfs<Archives>>,
@@ -86,21 +82,17 @@ impl Seek for EntryReader {
     }
 }
 
-/// A movie's video packet times, demuxed on demand by a reader of its own. The decode thread and the draw list ask
-/// the same table, and each demuxes as far as its question needs before the answer, so a count never depends on how
-/// far the other got.
 pub struct Packets<R: Read + Seek = EntryReader> {
     file: MatroskaFile<R>,
     video: u64,
     scale: u64,
-    /// The loop period in microseconds: the file's stated duration, as the PC adds per loop.
+    /// The file's stated duration in us, which the PC adds per loop.
     pub length: u64,
     times: Vec<u64>,
     complete: bool,
 }
 
 impl<R: Read + Seek> Packets<R> {
-    /// How many packets a movie shows at `clock` ([`scene::movie_packet`]), and which packet that is.
     pub fn count(&mut self, clock: u64, once: bool) -> Result<(u64, usize), String> {
         let since = clock % self.length;
         while !self.complete
@@ -125,7 +117,6 @@ impl<R: Read + Seek> Packets<R> {
     }
 }
 
-/// The next packet of track `video` in file order with its time in microseconds, none at the end.
 fn next_video<R: Read + Seek>(
     file: &mut MatroskaFile<R>,
     video: u64,
@@ -149,21 +140,15 @@ pub struct Movie<R: Read + Seek = EntryReader> {
     scale: u64,
     pub packets: Arc<Mutex<Packets<R>>>,
     decoder: vp8_decoder::Decoder,
-    /// The next video packet's index in the file and its data, demuxed but not decoded yet.
     pending: Option<(usize, Vec<u8>)>,
-    /// The index of the packet decoded last.
     decoded: Option<usize>,
-    /// The box every frame is [`codec::yuv::point_sample`]d into, as the PC draws Config's preview; `None` keeps the
-    /// frame's own size.
+    /// Frames are point-sampled into this box, as the PC draws Config's preview.
     fit: Option<(u16, u16)>,
     pub width: u32,
     pub height: u32,
 }
 
 impl<R: Read + Seek + Clone> Movie<R> {
-    /// Opens the video track of a `WebM` and decodes its first packet into `rgba`. Reads the headers, the cues, the
-    /// last clusters (for the length) and the first packet: never the whole file. With `fit`, every frame is drawn
-    /// into that box.
     pub fn open(reader: R, fit: Option<(u16, u16)>, rgba: &mut Vec<u8>) -> Result<Self, String> {
         let mut file = MatroskaFile::open(reader.clone()).map_err(|error| error.to_string())?;
         let track = file
@@ -219,7 +204,6 @@ impl<R: Read + Seek + Clone> Movie<R> {
 }
 
 impl<R: Read + Seek> Movie<R> {
-    /// Starts again from the first packet with a fresh decoder.
     fn rewind(&mut self) -> Result<(), String> {
         self.file.seek(0).map_err(|error| error.to_string())?;
         self.decoder = vp8_decoder::Decoder::new();
@@ -229,8 +213,6 @@ impl<R: Read + Seek> Movie<R> {
         Ok(())
     }
 
-    /// Decodes the packet the movie shows at `clock` into `rgba` and returns its count ([`Packets::count`]), and
-    /// whether `rgba` holds a new picture: false when that packet was the one decoded last.
     pub fn show(
         &mut self,
         clock: u64,
@@ -245,8 +227,6 @@ impl<R: Read + Seek> Movie<R> {
         Ok((count, self.decode(packet, rgba)?))
     }
 
-    /// Decodes packet `index` into `rgba`, stepping forward from the packet decoded last, or from the first when
-    /// `index` lies behind it. False when `index` was the packet decoded last.
     fn decode(&mut self, index: usize, rgba: &mut Vec<u8>) -> Result<bool, String> {
         if self.decoded == Some(index) {
             return Ok(false);
@@ -298,21 +278,18 @@ fn to_rgba(picture: &vp8_decoder::Picture<'_>, fit: Option<(u16, u16)>, rgba: &m
     }
 }
 
-/// A [`Movie`] decoded on its own thread, one draw ahead of the frame thread, which only uploads.
 pub struct Player<R: Read + Seek = EntryReader> {
     requests: mpsc::Sender<Request>,
     frames: mpsc::Receiver<Decoded>,
     packets: Arc<Mutex<Packets<R>>>,
-    /// The clock the thread is decoding ahead.
     ahead: Option<(u64, bool)>,
-    /// The clock shown last.
     shown: Option<u64>,
     spare: Vec<u8>,
 }
 
-/// A clock to decode, whether the movie plays once, and the buffer to decode into.
+/// The clock, whether the movie plays once, and the buffer to decode into.
 type Request = (u64, bool, Vec<u8>);
-/// A clock's packet count, whether the buffer holds a new picture, and the buffer.
+/// The clock, its packet count and whether the buffer holds a new picture, and the buffer.
 type Decoded = (u64, Result<(u64, bool), String>, Vec<u8>);
 
 impl<R: Read + Seek + Send + 'static> Player<R> {
@@ -338,9 +315,7 @@ impl<R: Read + Seek + Send + 'static> Player<R> {
         }
     }
 
-    /// Hands `upload` the packet shown at `clock` when it differs from the packet shown last, then starts decoding
-    /// the clock one draw later. Waits for the thread when `clock` was not the one decoded ahead, so the shown
-    /// packet never depends on timing. Returns the packet count ([`Packets::count`]).
+    /// Waits when `clock` was not the one decoded ahead, so the shown packet never depends on timing.
     pub fn show(
         &mut self,
         clock: u64,
@@ -382,7 +357,6 @@ impl<R: Read + Seek + Send + 'static> Player<R> {
         Ok(count)
     }
 
-    /// The packet count at `clock` ([`Packets::count`]), demuxing here what the thread has not demuxed yet.
     pub fn count(&self, clock: u64, once: bool) -> Result<u64, String> {
         let mut packets = self
             .packets
@@ -413,7 +387,6 @@ mod tests {
 
     use super::{EntryReader, Movie, TAIL_US, to_rgba};
 
-    /// Counts the bytes the demuxer reads.
     #[derive(Clone)]
     struct Counted(Cursor<Vec<u8>>, Arc<AtomicU64>);
 
@@ -431,8 +404,6 @@ mod tests {
         }
     }
 
-    /// The movie as the whole-file demux plays it: every video packet demuxed, then the count at `clock`
-    /// ([`scene::movie_packet`] over the file's stated duration) and the packet it names, decoded from the first.
     fn whole_file(webm: &[u8], clock: u64, once: bool) -> (u64, Vec<u8>) {
         let mut file = MatroskaFile::open(Cursor::new(webm)).unwrap();
         let track = file
@@ -465,8 +436,6 @@ mod tests {
         (count, rgba)
     }
 
-    /// The bytes of every packet [`Movie::open`] demuxes for the length: those in the last [`TAIL_US`] of the
-    /// file's stated duration.
     fn tail_window(webm: &[u8]) -> u64 {
         let mut file = MatroskaFile::open(Cursor::new(webm)).unwrap();
         let scale = file.info().timestamp_scale().get() / 1000;
@@ -482,10 +451,6 @@ mod tests {
         bytes
     }
 
-    /// Movie start (row 60) and movie packets (row 66): opening a movie reads a sliver of the file, not all of it;
-    /// each clock then shows the count and packet the whole-file table gives, across a restart and a loop, and the
-    /// draw list's count, demuxed on its own ahead of the decoder, agrees. Needs the PC game folder:
-    /// `MARIE_PC=<folder with data1-4.dat> cargo test -p platform-desktop --release -- --ignored movie_streams`.
     #[test]
     #[ignore = "needs the game files"]
     fn movie_streams_and_plays_the_whole_file_frames() {
@@ -524,7 +489,7 @@ mod tests {
             )
             .unwrap();
             let read = read.load(Ordering::Relaxed);
-            // The length comes from the packets of the last TAIL_US, which a short movie spends much of its bytes on.
+            // A short movie spends much of its bytes on the last `TAIL_US`.
             let tail = tail_window(&webm);
             assert!(
                 read.saturating_sub(tail) * 4 < size,
@@ -555,8 +520,6 @@ mod tests {
         }
     }
 
-    /// Config's preview as the desktop draws it equals `tools vita-install`'s frames before BC1, pixel for pixel: each
-    /// of ffmpeg's `yuv420p` frames point-sampled into the same box.
     #[test]
     #[ignore = "needs the game files and ffmpeg"]
     fn the_preview_draws_the_installers_frames() {
@@ -621,9 +584,7 @@ mod tests {
         assert!(movie.decode(raw.len() / frame_len, &mut drawn).is_err());
     }
 
-    /// Row 8: the picture the player uploads is the packet its count names on every frame, also when the clock it
-    /// decoded ahead was not the next frame's. The frame clocks step 33,333 then 33,334 us, so a guess of one step
-    /// ahead misses every third frame.
+    /// The frame clocks step 33,333 then 33,334 us, so a guess of one step ahead misses every third frame.
     #[test]
     fn the_player_uploads_the_packet_its_count_names() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

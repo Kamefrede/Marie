@@ -1,6 +1,6 @@
-//! The CFI block cipher of the LIBP archives since 2017: 16-byte blocks keyed by their offset in the archive file.
+//! The block cipher of the LIBP archives: 16-byte blocks keyed by their offset in the archive file.
 
-/// Shared by every English Dies irae archive. Editions differ only in the [`RotateKey`].
+/// The same in every English archive. Editions differ only in the `RotateKey`.
 const BYTE_KEY: [u8; 32] = [
     0xa4, 0xa7, 0xa6, 0xa1, 0xa0, 0xa3, 0xa2, 0xac, 0xaf, 0xae, 0xa9, 0xa8, 0xab, 0xaa, 0xb4, 0xb7,
     0xb6, 0xb1, 0xb0, 0xb3, 0xb2, 0xbc, 0xbf, 0xbe, 0xb9, 0xb8, 0xbb, 0xba, 0xa1, 0xa9, 0xb1, 0xb9,
@@ -8,7 +8,6 @@ const BYTE_KEY: [u8; 32] = [
 
 pub const BLOCK: usize = 16;
 
-/// The per-edition half of the key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RotateKey(pub [u32; 4]);
 
@@ -18,11 +17,7 @@ impl RotateKey {
     /// Opens the 18+ patch's `data4`.
     pub const ACTA_EST_FABULA: Self = Self([0x3643_3567, 0x6835_7567, 0x6e41_6278, 0x4465_7969]);
 
-    /// Decrypts `blocks` in place. `offset` is the archive file offset of `blocks[0]` and must be a multiple of
-    /// [`BLOCK`]. A trailing partial block is left as is: archive data is 1 KiB aligned, so read whole blocks.
-    ///
-    /// # Panics
-    /// When `offset` is not a multiple of [`BLOCK`].
+    /// `offset` is the archive file offset of `blocks[0]`. A trailing partial block is left as it is.
     pub fn decrypt(&self, offset: u64, blocks: &mut [u8]) {
         assert!(
             offset.is_multiple_of(BLOCK as u64),
@@ -34,10 +29,6 @@ impl RotateKey {
         }
     }
 
-    /// Encrypts `blocks` in place, the inverse of [`Self::decrypt`]: how made-up archives in tests are written.
-    ///
-    /// # Panics
-    /// When `offset` is not a multiple of [`BLOCK`].
     pub fn encrypt(&self, offset: u64, blocks: &mut [u8]) {
         assert!(
             offset.is_multiple_of(BLOCK as u64),
@@ -68,7 +59,7 @@ impl RotateKey {
     }
 
     fn decrypt_block(&self, block_index: u64, block: &mut [u8; BLOCK]) {
-        // Only the low bits of the block index select bytes; truncation is the cipher's own arithmetic.
+        // The cipher itself truncates: only the low bits of the block index select bytes.
         #[allow(clippy::cast_possible_truncation)]
         let index = block_index as usize;
         let [pivot, rest @ ..] = block;

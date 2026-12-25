@@ -1,28 +1,20 @@
-//! The Vita picture pack: one DZI picture level in one file.
-//!
-//! Its tiles are `codec::tiles`' bordered tiles, each two levels of swizzled BC1/BC3 blocks or RGBA8 texels, level 1 right after level
-//! 0, the pair LZ4-compressed as one block, which the engine reads in one pass. Little-endian
-//! throughout; the layout is in `research/picture-pack.md`.
+//! The Vita picture pack: one DZI picture level in one file, little-endian. Each tile is one LZ4 block of its two
+//! levels, level 0 first.
 
 use std::fmt;
 
 pub const MAGIC: [u8; 4] = *b"MPAK";
-/// Version 3 adds RGBA8 tiles for the screens' pictures; version 2 held bordered tiles with a box level (row 74),
-/// version 1 the DZI's own tiles.
 pub const VERSION: u16 = 3;
-/// A grid slot whose DZI cell names no file: a fully transparent tile.
+/// A fully transparent tile, which has no file.
 pub const EMPTY: u16 = u16::MAX;
 const HEADER_LEN: usize = 12;
 const RECORD_LEN: usize = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlockFormat {
-    /// Opaque tiles: 8 bytes per 4x4 block.
     Bc1,
-    /// Tiles with any translucent texel: 16 bytes per 4x4 block.
     Bc3,
-    /// The source's own texels, 4 bytes each: every picture under `data/screen/`, whose translucent UI art BC3
-    /// visibly damages (`research/screens.md`).
+    /// For the screens' pictures: BC3 visibly damages their translucent art.
     Rgba8,
 }
 
@@ -36,7 +28,7 @@ impl BlockFormat {
         }
     }
 
-    /// Texels per block side: GXM swizzles BC formats by 4x4 block and RGBA8 by texel.
+    /// GXM swizzles BC formats by 4x4 block and RGBA8 by texel.
     #[must_use]
     pub const fn block_side(self) -> usize {
         match self {
@@ -54,7 +46,6 @@ impl BlockFormat {
     }
 }
 
-/// One stored tile: its size in pixels, its block format and where its LZ4 block sits in the pack.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Tile {
     pub width: u16,
@@ -66,10 +57,9 @@ pub struct Tile {
 }
 
 impl Tile {
-    /// Mip levels per tile: the picture and its box level.
     pub const LEVELS: u32 = 2;
 
-    /// The swizzled `level`'s size in blocks: its block grid rounded up to powers of two, as GXM samples it.
+    /// In blocks, rounded up to powers of two as GXM samples it.
     #[must_use]
     pub const fn stored_blocks(&self, level: usize) -> (usize, usize) {
         let side = self.format.block_side();
@@ -83,14 +73,13 @@ impl Tile {
         )
     }
 
-    /// The swizzled `level`'s bytes, padding included.
+    /// Padding included.
     #[must_use]
     pub const fn level_len(&self, level: usize) -> usize {
         let (columns, rows) = self.stored_blocks(level);
         columns * rows * self.format.block_bytes()
     }
 
-    /// The tile's bytes after LZ4: every level, one after another.
     #[must_use]
     pub const fn texture_len(&self) -> usize {
         let mut len = 0;
@@ -103,13 +92,11 @@ impl Tile {
     }
 }
 
-/// A pack's header: the level's tile grid and the stored tiles, in the order their LZ4 blocks follow.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pack {
     pub cols: u16,
     pub rows: u16,
-    /// Row-major, `cols * rows` slots, each a [`Pack::tiles`] index or [`EMPTY`]. A DZI that names one file in two
-    /// cells stores it once.
+    /// Row-major, each a `tiles` index or `EMPTY`.
     pub grid: Vec<u16>,
     pub tiles: Vec<Tile>,
 }
@@ -120,9 +107,7 @@ pub enum Error {
     NotAPack,
     Version(u16),
     BadFormat(u8),
-    /// A grid slot names a tile past the tile table.
     BadSlot(u16),
-    /// A tile's LZ4 block runs past the end of the file.
     BadRange(usize),
 }
 
@@ -145,17 +130,11 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {}
 
 impl Pack {
-    /// The header's length in bytes: where the first LZ4 block may start.
     #[must_use]
     pub const fn header_len(cols: u16, rows: u16, tiles: usize) -> usize {
         HEADER_LEN + cols as usize * rows as usize * 2 + tiles * RECORD_LEN
     }
 
-    /// Parses the header of `file`, which holds at least the header; `file_len` is the whole pack's length, so every
-    /// tile's block is checked to lie inside it.
-    ///
-    /// # Errors
-    /// When the bytes are not a version-[`VERSION`] pack, or a slot or block range points outside it.
     pub fn parse(file: &[u8], file_len: usize) -> Result<Self, Error> {
         let mut at = 0;
         let mut take = |len: usize| {
@@ -217,10 +196,6 @@ impl Pack {
         })
     }
 
-    /// The header bytes; the caller appends each tile's LZ4 block at its `offset`.
-    ///
-    /// # Panics
-    /// When the tile table does not fit a `u16` count, which a DZI level never reaches.
     #[must_use]
     pub fn header(&self) -> Vec<u8> {
         let count = u16::try_from(self.tiles.len()).expect("over 65,535 tiles in one level");

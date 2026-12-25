@@ -1,5 +1,3 @@
-//! One picture level to a pack and back: `codec::tiles`' cut, BC1/BC3 encode or RGBA8 as it is, GXM swizzle, LZ4.
-
 use std::sync::LazyLock;
 
 pub use codec::tiles::is_empty;
@@ -7,11 +5,7 @@ use codec::tiles::{self, CONTENT, Level, swizzle_blocks, unswizzle_blocks};
 use format::pack::{BlockFormat, EMPTY, Pack, Tile};
 use texpresso::{COLOUR_WEIGHTS_UNIFORM, Params};
 
-/// `ClusterFit` with uniform channel weights.
-///
-/// On 210 sampled tiles it beat the default perceptual weights by 0.2 dB
-/// mean PSNR and cut BC1's worst channel error from 97 to 77 at the same speed; `IterativeClusterFit` gained nothing
-/// for 22 % more time, and `RangeFit` lost 2.3 dB (`research/picture-pack.md`).
+/// `ClusterFit` with uniform weights gives a lower error than the perceptual weights at the same speed.
 pub const PARAMS: Params = Params {
     algorithm: texpresso::Algorithm::ClusterFit,
     weights: COLOUR_WEIGHTS_UNIFORM,
@@ -26,13 +20,6 @@ const fn codec(format: BlockFormat) -> Option<texpresso::Format> {
     }
 }
 
-/// The picture's pack and how many tiles it stores.
-///
-/// Its grid is the picture's `codec::tiles` cut, row-major. A tile whose level 0 is all alpha 0 is [`EMPTY`]; every other tile's two levels are swizzled one after the other into one LZ4 block, in
-/// [`tile_format`].
-///
-/// # Errors
-/// When the pack would pass 4 GiB or 65,535 columns, rows or tiles.
 pub fn encode(picture: &Level, exact: bool) -> Result<(Vec<u8>, usize), String> {
     let cols = u16::try_from(picture.width.div_ceil(CONTENT)).map_err(|_| "over 65,535 columns")?;
     let rows = u16::try_from(picture.height.div_ceil(CONTENT)).map_err(|_| "over 65,535 rows")?;
@@ -91,7 +78,6 @@ pub fn encode(picture: &Level, exact: bool) -> Result<(Vec<u8>, usize), String> 
     Ok((file, stored))
 }
 
-/// RGBA8 for an `exact` picture ([`crate::is_exact`]), else [`format_of`].
 #[must_use]
 pub fn tile_format(level: &Level, exact: bool) -> BlockFormat {
     if exact {
@@ -101,8 +87,7 @@ pub fn tile_format(level: &Level, exact: bool) -> BlockFormat {
     }
 }
 
-/// BC3 when any texel of `level` is translucent, BC1 otherwise. A tile's level 1 is a box of its level 0's texels, so
-/// level 0 decides for both.
+/// Level 1 is a box of level 0's texels, so level 0 decides for both.
 #[must_use]
 pub fn format_of(level: &Level) -> BlockFormat {
     if level
@@ -118,8 +103,6 @@ pub fn format_of(level: &Level) -> BlockFormat {
     }
 }
 
-/// `level`'s blocks in `format`, rows packed. Texpresso encodes them, then each block of one colour gets
-/// [`flat_colour`]'s encoding.
 #[must_use]
 pub fn level_blocks(level: &Level, format: BlockFormat) -> Vec<u8> {
     let (width, height) = (level.width as usize, level.height as usize);
@@ -147,13 +130,8 @@ pub fn level_blocks(level: &Level, format: BlockFormat) -> Vec<u8> {
     linear
 }
 
-/// The BC1 colour block (also BC3's colour half) that every known decoder turns into a colour closest to `rgb`.
-///
-/// Decoders round the two interpolated colours differently: texpresso truncates (2a+b)/3, an exact decoder rounds it,
-/// and NVIDIA and AMD GPUs use their own approximations (bc7enc's rgbcx, `interp_5_nv`, `interp_6_nv`,
-/// `interp_5_6_amd`). texpresso's choice for one colour can be far-apart endpoints, which NVIDIA decodes up to 4 off.
-/// So per channel this picks the endpoint pair whose worst decode is closest to the source; a tie keeps the pair the
-/// decoders agree on most, then the repeated endpoint, then the nearer pair.
+/// GPUs and decoders round BC1's interpolated colours differently. This picks, per channel, the endpoints whose worst
+/// decode is closest to `rgb`.
 #[must_use]
 pub fn flat_colour(rgb: [u8; 3]) -> [u8; 8] {
     let [five, six] = &*FLAT_CHANNELS;
@@ -176,7 +154,7 @@ pub fn flat_colour(rgb: [u8; 3]) -> [u8; 8] {
     block
 }
 
-/// [`flat_channel`] for every value, 5-bit then 6-bit: a search per flat block made a pack's install 30x slower.
+/// A search per flat block would make an install 30 times slower.
 static FLAT_CHANNELS: LazyLock<[[(u16, u16); 256]; 2]> = LazyLock::new(|| {
     [5, 6].map(|bits| {
         let mut table = [(0, 0); 256];
@@ -187,8 +165,7 @@ static FLAT_CHANNELS: LazyLock<[[(u16, u16); 256]; 2]> = LazyLock::new(|| {
     })
 });
 
-/// The `bits`-wide codes (near, far) whose colour a third of the way from near to far is closest to `value` in every
-/// decoder; near equals far when the endpoint alone is closest.
+/// Near equals far when the endpoint alone is closest.
 fn flat_channel(value: u8, bits: u32) -> (u16, u16) {
     let codes = 0..1_u16 << bits;
     codes
@@ -209,8 +186,7 @@ fn flat_channel(value: u8, bits: u32) -> (u16, u16) {
         .map_or((0, 0), |(_, pair)| pair)
 }
 
-/// The colour a third of the way from code `near` to code `far` as texpresso truncates it, as an exact decoder rounds
-/// it, then NVIDIA's and AMD's. Equal codes give the endpoint itself, as index 0 decodes it.
+/// As texpresso truncates it, as an exact decoder rounds it, then as NVIDIA and AMD approximate it.
 fn third(near: u16, far: u16, bits: u32) -> [i32; 4] {
     let expand = |code: u16| {
         let code = i32::from(code);
@@ -234,10 +210,6 @@ fn third(near: u16, far: u16, bits: u32) -> [i32; 4] {
     [(2 * a + b) / 3, (2 * a + b + 1) / 3, nvidia, amd]
 }
 
-/// What the GPU will sample from a pack: each grid slot's two levels as RGBA8, or `None` for an empty slot.
-///
-/// # Errors
-/// When the pack is malformed or a tile's LZ4 block does not inflate to its texture size.
 pub fn decode(file: &[u8]) -> Result<Vec<Option<[Level; 2]>>, String> {
     let pack = Pack::parse(file, file.len()).map_err(|error| error.to_string())?;
     let tiles = pack
@@ -274,8 +246,6 @@ pub fn decode(file: &[u8]) -> Result<Vec<Option<[Level; 2]>>, String> {
         .collect())
 }
 
-/// A tile's levels as [`encode`] encodes them and texpresso decodes them, no pack in between. A pack round trip must
-/// give these texels exactly.
 #[must_use]
 pub fn reference(levels: &[Level; 2], exact: bool) -> [Level; 2] {
     let format = tile_format(&levels[0], exact);
@@ -312,8 +282,6 @@ mod tests {
         u8::try_from(value % 256).unwrap()
     }
 
-    /// A 600x300 picture: a gradient, translucent inside its middle column of tiles, alpha 0 over its top-right tile
-    /// and that tile's border.
     fn picture() -> Level {
         let (width, height) = (600, 300);
         let rgba = (0..width * height)
@@ -334,8 +302,6 @@ mod tests {
         }
     }
 
-    /// The Vita cuts a picture's exact tiles itself, from the DZI's full-size tiles, to stand in for its BC pack: each
-    /// equals, byte for byte, the tile the installer would write to an exact pack, slot for slot.
     #[test]
     fn exact_tiles_equal_the_exact_pack_slot_for_slot() {
         let picture = picture();
@@ -427,7 +393,6 @@ mod tests {
         }
     }
 
-    /// The first texel of a BC1 colour block in 4-colour mode, interpolating as an exact decoder: rounded thirds.
     fn rounded_first_texel(block: &[u8]) -> [u8; 3] {
         let first = u16::from_le_bytes([block[0], block[1]]);
         let second = u16::from_le_bytes([block[2], block[3]]);
@@ -452,8 +417,7 @@ mod tests {
         })
     }
 
-    /// Every one-colour block is within 1 of its source in every decoder; 251 in 5 bits, which no pair gets closer to,
-    /// is 2 off in one.
+    /// 251 in 5 bits is 2 off in one decoder: no pair gets closer.
     #[test]
     fn flat_block_decodes_close_to_its_source_in_every_decoder() {
         for value in 0..=255 {

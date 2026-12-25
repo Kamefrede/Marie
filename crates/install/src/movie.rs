@@ -1,5 +1,3 @@
-//! The movies: each `WebM` the script or Extra can play, converted by an `FFmpeg` program the caller names.
-
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -15,16 +13,11 @@ use res::{Source as _, Storage, Vfs};
 use crate::ogg_granules::count_granules;
 use crate::packs::Packs;
 
-/// The sound page's movie preview: the exe fills `sound.svg`'s `moviepreview` box with
-/// `<m:movie id='preview' ... xlink:href='preview.webm' loop='false'>`, a path beside the page.
+/// The PC's program names this movie. No script or list does.
 const CONFIG_PREVIEW: &str = "data/screen/config/preview.webm";
 
-/// H.264 High 3.1 at the source's size, 30 fps CFR, AAC-LC stereo: the encode `research/vita-port-lessons.md`
-/// "Movies" records.
-///
-/// 800x600 needs level 3.1. The filter maps each level into 16-235 and chroma 16-240 about 127.5:
-/// the PC's `data/shader/yuv.fx` reads the `WebM`'s levels as full range with chroma centred at 127.5, and the Vita's
-/// `YVU420P2_CSC1` expands BT.709 video range, so CSC1 of the mapped levels is the PC's picture.
+/// 800x600 needs level 3.1. The PC reads the `WebM`'s levels as full range with chroma centred at 127.5, and the Vita
+/// expands BT.709 video range, so the filter maps the levels between them.
 pub const H264_ARGS: [&str; 24] = [
     "-vf",
     "lutyuv=y=round(16+val*219/255):u=round(128+(val-127.5)*224/255):v=round(128+(val-127.5)*224/255)",
@@ -53,15 +46,12 @@ pub const H264_ARGS: [&str; 24] = [
 ];
 pub const AAC_ARGS: [&str; 6] = ["-c:a", "aac", "-b:a", "128k", "-ac", "2"];
 
-/// The `FFmpeg` programs that decode the `WebM`s and encode the MP4s: H.264 through libx264, AAC. Which build ships is
-/// the caller's choice; the install bundles none.
 pub struct Encoder {
     pub ffmpeg: PathBuf,
     pub ffprobe: PathBuf,
 }
 
 impl Encoder {
-    /// Whether both programs start and this `FFmpeg` can encode the Vita's H.264.
     #[must_use]
     pub fn works(&self) -> bool {
         let encoders = self.ffmpeg(&["-encoders"]);
@@ -69,20 +59,12 @@ impl Encoder {
             && run_quietly(&self.ffprobe, &["-version"]).is_ok()
     }
 
-    /// Runs ffmpeg quietly, overwriting outputs, and returns its standard output.
-    ///
-    /// # Errors
-    /// When ffmpeg cannot start or fails; the error holds its standard error.
     pub fn ffmpeg(&self, args: &[&str]) -> Result<Vec<u8>, String> {
         let mut quiet = vec!["-v", "error", "-nostdin", "-y"];
         quiet.extend_from_slice(args);
         run_quietly(&self.ffmpeg, &quiet)
     }
 
-    /// Runs ffprobe with one bare value per line and returns its output.
-    ///
-    /// # Errors
-    /// When ffprobe cannot start or fails.
     pub fn ffprobe(&self, args: &[&str]) -> Result<String, String> {
         let mut quiet = vec!["-v", "error", "-of", "default=noprint_wrappers=1:nokey=1"];
         quiet.extend_from_slice(args);
@@ -90,7 +72,6 @@ impl Encoder {
     }
 }
 
-/// Runs `program` and returns its standard output, or its standard error when it fails.
 fn run_quietly(program: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     let output = Command::new(program)
         .args(args)
@@ -107,14 +88,7 @@ fn run_quietly(program: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     Ok(output.stdout)
 }
 
-/// The listed `.webm` paths, sorted and without repeats.
-///
-/// With no list: every full-screen movie the script can play (`natives::movie_sources`), every movie of Extra's movie tab
-/// (`movie.csv`), which holds every movie a story `<cg>` or `<layer>` names (movies-4: 900 sources), and the sound
-/// page's preview.
-///
-/// # Errors
-/// When the script, Extra's movie list or a movie it names is not in the archives.
+/// With no list: every movie the script or Extra can play, and the sound page's preview.
 pub fn movie_paths(vfs: &Vfs<impl Storage>, pictures: &[String]) -> Result<Vec<String>, String> {
     if !pictures.is_empty() {
         let listed: BTreeSet<String> = pictures
@@ -156,32 +130,23 @@ pub fn movie_paths(vfs: &Vfs<impl Storage>, pictures: &[String]) -> Result<Vec<S
     Ok(paths.into_iter().collect())
 }
 
-/// Movie `path`'s name in [`crate::packs::PACKS`] as a file of `extension`.
 #[must_use]
 pub fn name(path: &str, extension: &str) -> String {
     let stem = path.rsplit_once('.').map_or(path, |(stem, _)| stem);
     format!("{}.{extension}", stem.to_lowercase())
 }
 
-/// The names [`movies`] may give what it makes of `path`: an MP4's stands for a frames file's too, which only a probe
-/// tells apart.
+/// Only a probe tells whether a movie becomes an MP4 or a frames file, so the MP4's name covers both.
 #[must_use]
 pub fn names(path: &str) -> Vec<String> {
     let sound = (path == CONFIG_PREVIEW).then(|| name(path, "ogg"));
     std::iter::once(name(path, "mp4")).chain(sound).collect()
 }
 
-/// Converts each listed `.webm` for the Vita into `packs`, under its archive path ([`name`]).
+/// A short silent movie becomes frames, which the Vita shows as a picture.
 ///
-/// A silent movie of [`frames::SHORT_US`] or less becomes its frames, a `.frames` ([`short_movie`]), which the Vita shows
-/// as a picture; every other one becomes an H.264 `.mp4`, which `SceAvPlayer` plays: the encode `tools bench-prep` measured
-/// on hardware (`research/vita-port-lessons.md`, "Movies"). Audio becomes AAC; a silent movie stays video only. Config's
-/// preview becomes its frames at [`engine::config_screen::PREVIEW_BOX`] and an `.ogg`, the `WebM`'s own Vorbis track, which
-/// the Vita mixes with no player. A file of its own in `folder`, as builds before wrote them, is moved instead. Returns
-/// the summary lines.
-///
-/// # Errors
-/// When a movie cannot be read, probed or converted, or a file cannot be written.
+/// Every other one becomes an H.264 `.mp4` for `SceAvPlayer`. Config's preview becomes frames and an `.ogg`, which the
+/// Vita mixes with no player.
 pub fn movies(
     encoder: &Encoder,
     vfs: &Vfs<impl Storage>,
@@ -256,10 +221,6 @@ pub fn movies(
     Ok(short.join("\n"))
 }
 
-/// Prints a line per movie: its archive path, bytes, length in microseconds, frames and sound.
-///
-/// # Errors
-/// When a movie cannot be read or probed.
 pub fn list_movies(
     encoder: &Encoder,
     vfs: &Vfs<impl Storage>,
@@ -290,20 +251,18 @@ pub fn list_movies(
     fs::remove_file(&webm).map_err(|error| crate::io_error(&webm, &error))
 }
 
-/// What [`movies`] needs of a `WebM` before it picks frames or an encode.
 struct Probe {
     width: u16,
     height: u16,
-    /// The loop period in microseconds by the desktop player's rule: the stated duration, or the last packet's time
-    /// plus a frame when the stated one is not past it.
+    /// The loop period in us: the stated duration, or the last packet's time plus a frame when that is later.
     length: u64,
-    /// The video packets' times in microseconds, in file order.
+    /// In us, in file order.
     times: Vec<u64>,
     audio: bool,
 }
 
 impl Probe {
-    /// Whether the movie becomes frames. One with sound keeps the player: the frames carry none.
+    /// Frames carry no sound.
     const fn is_short(&self) -> bool {
         self.length <= frames::SHORT_US && !self.audio
     }
@@ -374,7 +333,6 @@ fn parse_lines<T: std::str::FromStr>(text: &str) -> Result<Vec<T>, String> {
         .collect()
 }
 
-/// Seconds as ffprobe prints them, to whole microseconds.
 fn micros(seconds: &str) -> Result<u64, String> {
     let (whole, fraction) = seconds
         .trim()
@@ -389,9 +347,7 @@ fn micros(seconds: &str) -> Result<u64, String> {
     Ok(parse(whole)? * 1_000_000 + parse(&fraction[..6])?)
 }
 
-/// The rows of a movie `width` x `height` that [`frames::Frames`] keeps: the centred band [`engine::place_movie`]
-/// shows in the 540-row picture area, and 2 rows or more beyond each edge for bilinear sampling, in whole BC1 blocks.
-/// The rest lies off the screen.
+/// The rows the screen shows and at least 2 beyond each edge for bilinear sampling, in whole BC1 blocks.
 fn kept_rows(width: usize, height: usize) -> usize {
     // The area's 540 rows, a whole number.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -400,7 +356,6 @@ fn kept_rows(width: usize, height: usize) -> usize {
     (shown + 4).next_multiple_of(4).min(height)
 }
 
-/// Decodes `webm`'s video to `yuv420p` frames at its own size.
 fn decode_planes(encoder: &Encoder, webm: &Path) -> Result<Vec<u8>, String> {
     encoder.ffmpeg(&[
         "-i",
@@ -421,7 +376,6 @@ const fn planes_len(width: usize, height: usize) -> usize {
     width * height + 2 * width.div_ceil(2) * height.div_ceil(2)
 }
 
-/// One frame's `planes` (`width` x `height`) to RGBA, or with `scaled` [`codec::yuv::point_sample`]d to that box.
 fn planes_rgba(
     planes: &[u8],
     width: usize,
@@ -448,7 +402,6 @@ fn planes_rgba(
     }
 }
 
-/// Mean and worst channel error, red to blue.
 #[derive(Default)]
 struct Error {
     sum: u64,
@@ -480,12 +433,6 @@ impl Error {
     }
 }
 
-/// Writes the movie `webm` as [`frames::Frames`]: each frame ffmpeg decodes, through `yuv.fx`'s matrix
-/// ([`codec::yuv`], as the desktop draws it), in swizzled BC1 blocks. A full-screen short movie keeps its
-/// [`kept_rows`]: an 800x600 one keeps 456 rows, 1024x512 stored, 256 KiB a frame, where the whole frame pads to
-/// 1024x1024. With `scaled`, every frame is [`codec::yuv::point_sample`]d to that size, all its rows kept: Config's preview at
-/// [`engine::config_screen::PREVIEW_BOX`]. Returns the line [`movies`] reports for it: the frame count, the file's bytes, BC1's mean and worst
-/// channel error over all frames.
 fn short_movie(
     encoder: &Encoder,
     webm: &Path,
@@ -557,8 +504,7 @@ fn short_movie(
     Ok((line, file))
 }
 
-/// `webm`'s sound track, Vorbis, as an Ogg file, not encoded again, with each page's granule position counted from its
-/// packets so no decoder trims samples mid-stream.
+/// Not encoded again. Page positions are counted from the packets, so no decoder trims samples mid-stream.
 fn copy_sound(encoder: &Encoder, webm: &Path) -> Result<Vec<u8>, String> {
     let ogg = webm.with_extension("ogg.part");
     encoder.ffmpeg(&[
@@ -568,7 +514,7 @@ fn copy_sound(encoder: &Encoder, webm: &Path) -> Result<Vec<u8>, String> {
         "0:a:0",
         "-c:a",
         "copy",
-        // Without it the stream's serial number is drawn at random, and no two runs write the same bytes.
+        // Without it the stream's serial number is random, and no two runs write the same bytes.
         "-fflags",
         "+bitexact",
         "-f",
@@ -592,7 +538,6 @@ fn encode(encoder: &Encoder, webm: &Path, has_audio: bool) -> Result<Vec<u8>, St
     take(&mp4)
 }
 
-/// Reads the file at `path` and removes it.
 fn take(path: &Path) -> Result<Vec<u8>, String> {
     let file = fs::read(path).map_err(|error| crate::io_error(path, &error))?;
     crate::packs::remove(path)?;
@@ -608,7 +553,6 @@ fn utf8(path: &Path) -> Result<&str, String> {
 mod tests {
     use super::{Encoder, copy_sound, kept_rows, micros, probe, short_movie};
 
-    /// The `FFmpeg` on `PATH`.
     fn encoder() -> Encoder {
         Encoder {
             ffmpeg: "ffmpeg".into(),
@@ -624,7 +568,6 @@ mod tests {
         assert_eq!(micros("0.033"), Ok(33_000));
     }
 
-    /// A short `WebM` made by ffmpeg becomes one frame per video packet, at the packets' times, with the stated length.
     #[test]
     fn a_short_movie_becomes_its_frames_at_the_webms_times() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -672,8 +615,6 @@ mod tests {
         assert_ne!(frame(0), frame(6));
     }
 
-    /// Config's preview becomes frames at its box on the display, all rows kept, and its sound the `WebM`'s own Vorbis
-    /// track in an Ogg file.
     #[test]
     fn the_preview_becomes_frames_at_its_box_and_its_sound_an_ogg() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -748,8 +689,8 @@ mod tests {
         samples
     }
 
-    /// The Vita's decoder, fed the installed Ogg, gives the `WebM`'s own track sample for sample. Noise bursts over
-    /// silence make libvorbis switch between short and long blocks, whose packets ffmpeg's millisecond times miscount.
+    /// Noise bursts over silence make libvorbis switch between short and long blocks, whose packets ffmpeg's
+    /// millisecond times miscount.
     #[test]
     fn the_previews_ogg_holds_every_sample_of_its_webm() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

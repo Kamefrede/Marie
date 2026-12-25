@@ -1,7 +1,5 @@
-//! The format flows against the game archives, which stay out of git. Run with
-//! `MARIE_DATA_DIR=<dir with data1.dat..data4.dat> MARIE_REFERENCE_DIR=<malie-extract output>
-//! cargo test -p format --release --test real_data -- --ignored --nocapture`.
-//! `MARIE_DUMP_DIR`, when set, receives every decrypted file checked, for an outside SHA-256 comparison.
+//! Needs `MARIE_DATA_DIR=<dir with data1.dat..data4.dat>` and `MARIE_REFERENCE_DIR=<malie-extract output>`.
+//! `MARIE_DUMP_DIR`, when set, receives every decrypted file checked.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
@@ -39,7 +37,6 @@ struct Archives {
 }
 
 impl Archives {
-    /// Reads `entry` in chunks of at most [`CHUNK`], decrypting each in place as the engine's reader will.
     fn read(&self, entry: Entry) -> Vec<u8> {
         let file = &self.files[usize::from(entry.archive)];
         let key = KEYS[usize::from(entry.archive)];
@@ -106,7 +103,6 @@ fn open() -> Archives {
     Archives { files, index }
 }
 
-/// Compares `bytes` with malie-extract's output for `path`, and dumps them when asked.
 fn check(path: &str, bytes: &[u8]) {
     let reference = std::fs::read(env_dir("MARIE_REFERENCE_DIR").join(path)).unwrap();
     assert!(
@@ -175,7 +171,6 @@ fn pictures_and_music_decrypt_to_the_reference_bytes() {
     println!("files byte-identical to malie-extract: {checked}");
 }
 
-/// Every DZI and `.tf` that `data3` and `data4` win parses, and every tile a DZI names resolves.
 #[test]
 #[ignore = "needs the game archives; see the file comment"]
 fn every_screen_and_patch_descriptor_parses() {
@@ -198,7 +193,6 @@ fn every_screen_and_patch_descriptor_parses() {
         .iter()
         .filter(|(_, entry)| entry.archive >= 2);
     for (path, entry) in ours {
-        // Merged paths are folded to lower case.
         let extension = path.rsplit_once('.').map_or("", |(_, extension)| extension);
         if extension == "tf" {
             let framing =
@@ -238,7 +232,6 @@ fn every_screen_and_patch_descriptor_parses() {
     assert_eq!(missing, 0);
 }
 
-/// Groups frames by kind and scale, leaving out per-picture offsets.
 fn frame_shape(transform: Transform) -> String {
     if transform == Transform::IDENTITY {
         return "identity".to_owned();

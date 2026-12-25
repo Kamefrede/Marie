@@ -1,13 +1,7 @@
-//! The Amantes amentes scenes the 18+ script lacks, spliced into it (`research/splice.md`).
-//!
-//! They are the five extra stories, the `re_13_2` branch behind the flag `g_hint`, the tail of `re_13_13_e2`, and the
-//! stores of the flags that unlock them. Six branches of the 18+ script also test the route picked at New Game
-//! (`research/route-select.md`). It lives here because it turns one [`Exec`] into another and reads no file;
-//! `install` calls it for the Vita's `game.dat` and for the desktop.
+//! Splices the Amantes amentes scenes the 18+ script lacks into it.
 //!
 //! Everything new follows the end of its section, so no offset, index or address of the 18+ script moves. The only
-//! edits in place are jumps out to a stub. With no flag set and no route picked, an 18+ label therefore plays as before, the closing
-//! seconds of `re_13_13_e2` apart.
+//! edits in place are jumps out to a stub.
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -32,17 +26,16 @@ const CALL: u8 = 0x2D;
 
 const JMP_LEN: usize = 5;
 
-/// Blocks copied whole, each from its first label up to the label after it. The first is the five extras, back to back.
+/// Each block is copied from its first label up to the label after it.
 const EXTRAS: [&str; 2] = ["r_we", "r_1"];
 const BRANCH: [&str; 2] = ["re_13_2", "system_onInit"];
 
-/// While this flag is set, the wait that closes `re_13_13_q`, just before this label, goes on to [`BRANCH`].
+/// While this flag is set, the wait just before `BRANCH_ELSE` goes on to `BRANCH`.
 const BRANCH_FLAG: &str = "g_hint";
 const BRANCH_ELSE: &str = "re_13_13_d";
 const BRANCH_WAIT_MS: u32 = 4000;
 
-/// The tail of `re_13_13_e2`: the bytes before `re_13_13_f` in the Amantes amentes script, and the 18+ script's own
-/// closing sound stop, whose first instruction, `push 3000`, becomes the jump to it.
+/// The tail is the bytes before `TAIL_BEFORE`. The 18+ script's closing sound stop becomes the jump to it.
 const TAIL_OF: &str = "re_13_13_e2";
 const TAIL_BEFORE: &str = "re_13_13_f";
 const TAIL_LEN: u32 = 0x1417;
@@ -52,7 +45,6 @@ const TAIL_HOOK_PUSH: u32 = 3000;
 /// A flag to store 1 in, and the flag that must be set for it, if any.
 type FlagStore = (&'static str, Option<&'static str>);
 
-/// The flags the Amantes amentes script stores at the head of a label.
 const FLAG_STORES: [(&str, &[FlagStore]); 6] = [
     ("r_1_1_j", &[("g_wolf", None)]),
     ("r_6_6_r", &[("g_morgen", None)]),
@@ -65,23 +57,21 @@ const FLAG_STORES: [(&str, &[FlagStore]); 6] = [
     ),
 ];
 
-/// The scenario variable the route dialog writes, 0 for New Game's own button, and each route's value in it.
+/// The scenario variable the route dialog writes. 0 is New Game's own button.
 pub const ROUTE: &str = "route";
 const MARIE: u32 = 1;
 const KASUMI: u32 = 2;
 const KEI: u32 = 3;
 const REA: u32 = 4;
 
-/// A branch the picked route decides once the 18+ script's own locks (`g_ex`, `g_ma`, `kasumi`) have let the reader by.
 struct RouteSite {
     label: &'static str,
-    /// Where the label's last lock test leads when it holds nothing back: the branch's own compare or choice.
+    /// Where the label's last lock test leads when it holds nothing back.
     at: u32,
-    /// The label each route goes to; any other value takes the branch as it was.
+    /// The label each route goes to. Any other value takes the branch as it was.
     picks: &'static [(u32, &'static str)],
 }
 
-/// The old port's six (`git show a9707ce`). `ka_7_kk_7n` needs none: `kasumi` is 0 whenever a pick got to `ka_7_kk_7m`.
 const ROUTE_SITES: [RouteSite; 6] = [
     RouteSite {
         label: "r_6_test",
@@ -120,20 +110,16 @@ const ROUTE_SITES: [RouteSite; 6] = [
     },
 ];
 
-/// While this global is set, each [`Cut`] plays the Amantes amentes script's version. It is this splice's own: neither
-/// script has it.
+/// While this global is set, each `Cut` plays the Amantes amentes script's version. Neither script has it.
 pub const ALL_AGES: &str = "g_all_ages";
 /// A global's class in the variable table.
 const GLOBAL: u32 = 3;
 
-/// A run of 18+ code that [`ALL_AGES`] passes (`research/all-ages-scenes.md`).
 struct Cut {
-    /// The 18+ label the run starts in, which the pages of the version played instead count as.
+    /// The label that the pages of the version played instead count as.
     label: &'static str,
     at: u32,
-    /// Where the 18+ script goes on, in both editions' ways.
     resume: u32,
-    /// The Amantes amentes code that stands there, if any.
     instead: Option<Range<u32>>,
 }
 
@@ -242,18 +228,14 @@ const CUTS: [Cut; 17] = [
     },
 ];
 
-/// Whose text a message is, once the splice stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Edition {
-    /// The 18+ script's outside its cuts, which both editions' ways show, and the other splices'.
     Shared,
-    /// A cut's, shown with [`ALL_AGES`] unset.
     Adult,
-    /// The version played instead, shown with [`ALL_AGES`] set.
     AllAges,
 }
 
-/// The 18+ script's messages inside each cut that has any, as the script numbers them.
+/// The 18+ script's messages inside its cuts.
 const ADULT_MESSAGES: [Range<u32>; 15] = [
     4895..5178,
     9042..9063,
@@ -271,10 +253,10 @@ const ADULT_MESSAGES: [Range<u32>; 15] = [
     26316..26620,
     27366..27510,
 ];
-/// How many messages the versions played instead have: the script's last ones.
+/// The spliced script's last messages are those of the versions played instead.
 const ALL_AGES_MESSAGES: usize = 410;
 
-/// The labels whose pages are part 18+ and part shared, so that one read mark cannot count both.
+/// The labels whose pages are part 18+ and part shared: one read mark cannot count both.
 const SPLIT_LABELS: [&str; 14] = [
     "$L00000168",
     "ka_7_kk_7m",
@@ -292,7 +274,7 @@ const SPLIT_LABELS: [&str; 14] = [
     "re_11_re_h203_2",
 ];
 
-/// Every label that holds 18+ pages or pictures: a save made there may show one.
+/// A save made in one of these may show an 18+ page or picture.
 const ADULT_LABELS: [&str; 31] = [
     "$L00000168",
     "ka_11_h05",
@@ -327,20 +309,17 @@ const ADULT_LABELS: [&str; 31] = [
     "r_3v2",
 ];
 
-/// The Amantes amentes script's own pictures whose names the 18+ archive gives to others, and the names they are kept
+/// The Amantes amentes script's pictures whose names the 18+ archive gives to others, and the names they are kept
 /// under.
-///
-/// The mount adds the files (`res::Vfs::mount_editions`) and the copied code draws them.
 pub const RENAMED_PICTURES: [(&str, &str); 3] = [
     ("h18_a", "h18aa_a"),
     ("h21_a", "h21aa_a"),
     ("h21_b", "h21aa_b"),
 ];
 
-/// Tells whose text each message of one script is.
 #[derive(Clone, Copy, Debug)]
 pub struct Editions {
-    /// The first message of the versions played instead; none in a script this splice did not make.
+    /// None in a script this splice did not make.
     copied: Option<u32>,
 }
 
@@ -365,8 +344,7 @@ impl Editions {
         }
     }
 
-    /// Whether the row `at` of `exec`'s labels is one that holds 18+ pages. The row a copied version's pages count under
-    /// has the same name but follows it.
+    /// The row a copied version's pages count under has the same name but follows this one.
     #[must_use]
     pub fn adult_label(self, exec: &Exec, at: u32) -> bool {
         let Some(label) = exec.labels.get(at as usize) else {
@@ -378,14 +356,12 @@ impl Editions {
             && first() == Some(at as usize)
     }
 
-    /// Whether the pages of `label` are part 18+ and part shared.
     #[must_use]
     pub fn splits(self, label: &str) -> bool {
         self.copied.is_some() && SPLIT_LABELS.contains(&label)
     }
 }
 
-/// One instruction: its offset, its opcode, its first operand and its length.
 #[derive(Clone, Copy)]
 struct Op {
     at: u32,
@@ -464,7 +440,6 @@ fn function(exec: &Exec, name: &str) -> Result<u32, String> {
         .ok_or_else(|| format!("no function {name}"))
 }
 
-/// A copied constant, its pictures by the names of [`RENAMED_PICTURES`].
 fn with_renamed_pictures(units: &[u16]) -> Vec<u16> {
     let Ok(mut text) = String::from_utf16(units) else {
         return units.to_vec();
@@ -475,16 +450,11 @@ fn with_renamed_pictures(units: &[u16]) -> Vec<u16> {
     text.encode_utf16().collect()
 }
 
-/// Whether a symbol names variable memory: a function's or native's row holds its id in the address.
+/// A function's or native's row holds its id in the address.
 fn in_memory(exec: &Exec, variable: &Variable) -> bool {
     variable.convention == 1 && variable.class != 4 && exec.function(&variable.name).is_none()
 }
 
-/// `fabula`, the 18+ script, with the Amantes amentes scenes of `amantes` spliced in.
-///
-/// # Errors
-/// When either script is not the one this splice was made for: a label, function or variable is absent, a seam holds
-/// other code, or a copied block reaches outside itself.
 pub fn splice(fabula: Exec, amantes: &Exec) -> Result<Exec, String> {
     let mut splicer = Splicer::new(fabula, amantes)?;
     for (_, stores) in FLAG_STORES {
@@ -513,15 +483,12 @@ pub fn splice(fabula: Exec, amantes: &Exec) -> Result<Exec, String> {
 struct Splicer<'a> {
     amantes: &'a Exec,
     amantes_ops: Vec<Op>,
-    /// Variable names of the Amantes amentes script by address.
     amantes_variables: HashMap<u32, &'a str>,
     amantes_functions: HashMap<u32, &'a str>,
     amantes_message: u32,
     out: Exec,
-    /// Where the 18+ script's own instructions start, and where its jumps and labels lead.
     starts: HashSet<u32>,
     entered: HashSet<u32>,
-    /// The new index of each copied message, and the new offset of each copied constant.
     messages: HashMap<u32, u32>,
     data: HashMap<u32, u32>,
 }
@@ -554,7 +521,6 @@ impl<'a> Splicer<'a> {
         })
     }
 
-    /// Declares an Amantes amentes variable after the 18+ script's variables, unless it has one of that name.
     fn declare(&mut self, name: &str) -> Result<(), String> {
         if self.out.variable(name).is_some() {
             return Ok(());
@@ -619,7 +585,6 @@ impl<'a> Splicer<'a> {
         Ok(moved)
     }
 
-    /// The pushed operand of `op` as the 18+ script needs it, when `next` takes it as an address or a message index.
     fn pushed(&mut self, op: Op, next: Option<&Op>) -> Result<Option<u32>, String> {
         let Some(next) = next.filter(|_| op.is_push()) else {
             return Ok(None);
@@ -645,7 +610,6 @@ impl<'a> Splicer<'a> {
         function(&self.out, name)
     }
 
-    /// [`Splicer::copy_code`], with the block's named labels.
     fn copy(&mut self, range: Range<u32>) -> Result<u32, String> {
         let start = len_u32(&self.out.code)?;
         let placed = self.copy_code(range)?;
@@ -668,8 +632,7 @@ impl<'a> Splicer<'a> {
         Ok(start)
     }
 
-    /// Copies the Amantes amentes code in `range` to the end of the 18+ code, relocated, and returns where each
-    /// instruction went. Relocated operands take the widest encoding, so none can overflow.
+    /// Returns where each instruction went. Relocated operands take the widest encoding, so none can overflow.
     fn copy_code(&mut self, range: Range<u32>) -> Result<HashMap<u32, u32>, String> {
         let index = |at: u32| {
             self.amantes_ops
@@ -725,8 +688,7 @@ impl<'a> Splicer<'a> {
         Ok(placed)
     }
 
-    /// Puts `stub` at the end of the code and a jump to it over `slot`, whole instructions of the 18+ script that
-    /// nothing enters past the first.
+    /// `slot` must be whole instructions that nothing enters past the first.
     fn detour(&mut self, slot: Range<u32>, stub: &[u8]) -> Result<(), String> {
         let bad = |why: &str| Err(format!("{:#x}..{:#x} {why}", slot.start, slot.end));
         let bytes = slot.start as usize..slot.end as usize;
@@ -747,9 +709,9 @@ impl<'a> Splicer<'a> {
         Ok(())
     }
 
-    /// Makes the pages of the code appended next count as `name`'s. The engine names a page's label, for its read mark
-    /// and a save's title, by the last label before it, which would be the block copied before. The row stands on a byte
-    /// no run reaches, as the VM reports a label each time a run steps on one.
+    /// The engine names a page's label by the last label before it, which would be the block copied before.
+    ///
+    /// The row stands on a byte no run reaches, as the VM reports a label each time a run steps on one.
     fn name_pages(&mut self, name: &str) -> Result<(), String> {
         self.out.labels.push(Label {
             name: name.to_owned(),
@@ -770,8 +732,6 @@ impl<'a> Splicer<'a> {
         self.out.memory_size += 4;
     }
 
-    /// Detours the start of `cut` through the test of [`ALL_AGES`]: set, the version it names plays, then the 18+ script
-    /// goes on where the cut ends.
     fn cut(&mut self, cut: &Cut) -> Result<(), String> {
         for at in [cut.at, cut.resume] {
             if !self.starts.contains(&at) {
@@ -847,7 +807,6 @@ impl<'a> Splicer<'a> {
         self.detour(start..resume, &stub)
     }
 
-    /// Detours the `out_debug` print at the head of label `name` through the stores of `stores`, then the print.
     fn store_flags(&mut self, name: &str, stores: &[FlagStore]) -> Result<(), String> {
         let mut head = Vec::new();
         let mut at = label(&self.out, name)? as usize;
@@ -888,7 +847,6 @@ impl<'a> Splicer<'a> {
         self.detour(slot, &stub)
     }
 
-    /// Puts the route tests of `site` behind its locks, before the branch's own instructions.
     fn test_route(&mut self, site: &RouteSite) -> Result<(), String> {
         let mut at = label(&self.out, site.label)?;
         let mut behind_lock = false;
@@ -942,7 +900,7 @@ mod tests {
         "out_debug",
     ];
 
-    /// A made-up script, assembled label by label; its function ids start at `ids`, so the two scripts' differ.
+    /// Function ids start at `ids`, so the two scripts' differ.
     struct Script {
         exec: Exec,
         ids: u32,
@@ -1000,7 +958,6 @@ mod tests {
             self.exec.code.push(POP);
         }
 
-        /// A label as the compiler opens one: its name, then its name's print.
         fn label(&mut self, name: &str) {
             let offset = self.at();
             self.exec.labels.push(Label {
@@ -1034,7 +991,6 @@ mod tests {
             self.call(call);
         }
 
-        /// Assembles `write` over the padding at `at`.
         fn place(&mut self, at: u32, write: impl Fn(&mut Self)) {
             let end = self.exec.code.len();
             write(self);
@@ -1073,7 +1029,7 @@ mod tests {
                 script.call("MALIE_END");
             }
         }
-        // Each branch: `malie` set is its lock.
+        // Each branch has `malie` as its lock.
         for site in &ROUTE_SITES {
             script.exec.code.resize(site.at as usize - 64, POP);
             script.label(site.label);
@@ -1157,14 +1113,11 @@ mod tests {
         script
     }
 
-    /// What a run from `label` shows, with the flags `set`: each call by name with what it was given, up to the script's
-    /// end; then the flags it left set.
     fn play(exec: &Exec, name: &str, set: &[&str]) -> (Vec<String>, Vec<String>) {
         let set: Vec<(&str, u32)> = set.iter().map(|flag| (*flag, 1)).collect();
         play_with(exec, name, &set)
     }
 
-    /// [`play`] with a value for each variable in `set`.
     fn play_with(exec: &Exec, name: &str, set: &[(&str, u32)]) -> (Vec<String>, Vec<String>) {
         let mut memory: HashMap<u32, u32> = set
             .iter()
