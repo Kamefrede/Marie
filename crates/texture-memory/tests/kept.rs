@@ -3,7 +3,7 @@
 use std::cell::{Cell, RefCell};
 
 use texture_memory::{
-    CDRAM_FLOOR, KEPT, Kernel, MAIN_FLOOR, Pool, RETURNED_A_FRAME, TextureMemory,
+    CDRAM_FLOOR, KEPT, KEPT_FLOOR, Kernel, MAIN_FLOOR, Pool, RETURNED_A_FRAME, TextureMemory,
 };
 
 const MIB: usize = 1 << 20;
@@ -190,4 +190,14 @@ fn kept_blocks_leave_the_floor_free() {
     memory.tidy(&kernel);
     assert_eq!(kernel.free(Pool::Main), MAIN_FLOOR);
     assert_eq!(kernel.released.get(), 6);
+}
+
+#[test]
+fn kept_blocks_leave_more_of_cdram_free_than_textures_must() {
+    let memory = TextureMemory::new(0);
+    let kernel = Fake::new(250 * MIB, KEPT_FLOOR + 10 * MIB);
+    keep(&memory, &kernel, 20, MIB);
+    memory.tidy(&kernel);
+    assert_eq!(kernel.free(Pool::Cdram), KEPT_FLOOR);
+    assert_eq!(memory.stats().cdram_kept, 10 * MIB);
 }

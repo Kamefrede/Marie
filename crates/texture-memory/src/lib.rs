@@ -28,6 +28,8 @@ pub const CDRAM_FLOOR: usize = 12 << 20;
 /// The kept blocks' bytes that stay kept: three pages' filtered copies (3 to 15 MB a page, session 4). More goes back to
 /// the kernel, [`RETURNED_A_FRAME`] a frame.
 pub const KEPT: usize = 32 << 20;
+/// What kept blocks leave free of either pool: more than a texture must of CDRAM.
+pub const KEPT_FLOOR: usize = 32 << 20;
 /// Some 2 to 3 ms of the frame that returns them.
 pub const RETURNED_A_FRAME: usize = 4 << 20;
 
@@ -263,12 +265,12 @@ impl<B> TextureMemory<B> {
         self.freed.notify_all();
     }
 
-    /// Returns to the kernel what is kept past [`KEPT`], [`RETURNED_A_FRAME`] of it, and at once what a pool lacks to its
-    /// floor. For the frame thread, once a frame.
+    /// Returns to the kernel what is kept past [`KEPT`], [`RETURNED_A_FRAME`] of it, and at once what a pool lacks to
+    /// [`KEPT_FLOOR`]. For the frame thread, once a frame.
     pub fn tidy<K: Kernel<Block = B>>(&self, kernel: &K) {
         for pool in [Pool::Main, Pool::Cdram] {
             if *self.lock().kept_bytes(pool) > 0 {
-                let short = pool.floor().saturating_sub(kernel.free(pool));
+                let short = KEPT_FLOOR.saturating_sub(kernel.free(pool));
                 self.give_back(kernel, pool, short);
             }
         }
