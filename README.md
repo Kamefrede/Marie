@@ -3,6 +3,9 @@
 Marie plays Dies irae ~Amantes amentes~ on a PS Vita, from your own copy of the game. It ships no game files: you convert yours
 on a PC and copy them to the Vita.
 
+This is a beta: the whole story plays, and a few rough edges may be left. [Tell us](https://github.com/Kamefrede/Marie/issues) about
+any you find. Your saves keep working in later versions.
+
 ## What you need
 
 - **The game on Steam:** [Dies irae ~Amantes amentes~](https://store.steampowered.com/app/644540/), installed on a PC. Its common
@@ -44,7 +47,7 @@ that does not help, run the converter again first: it writes only what is missin
 | Square | hide the text, and show it again | |
 | Triangle | menu: save, load, settings, title | |
 | L | the pages you have read | page back |
-| R | tap: skip on or off. Hold: skip while held. Skips a movie too | page forward |
+| R | tap: skip on or off. Hold: skip while held. Also ends a movie you have seen before | page forward |
 | Start | auto mode: pages turn by themselves | |
 | Select | hear the voice line again | |
 | Up / Down | read pages / next page. At a choice: move the mark | move |

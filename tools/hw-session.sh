@@ -241,7 +241,7 @@ job_push() {
         upload "$src" "$dest" yes
     done
     if ! vita_exists "$bench/bench"; then
-        : >"$state/bench"
+        printf 1 >"$state/bench"  # vita-agent drops an empty file.
         upload "$state/bench" "$bench/bench" no
     fi
     note "push complete: ${#files[@]} files in $bench"
