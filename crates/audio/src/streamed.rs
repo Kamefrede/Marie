@@ -19,6 +19,46 @@ pub struct Streamed {
     read: u64,
 }
 
+/// The most frames one turn of [`next_feed`] queues, a tenth of a second: a started file plays once it has them.
+#[must_use]
+pub const fn feed_step(rate: u32) -> usize {
+    rate as usize / 10
+}
+
+/// Which of `streams`, each a channel and whether it plays yet, [`Streamed::feed`] is to feed next, and up to how many
+/// queued frames.
+///
+/// It is at most [`feed_step`] more, so no file's fill to a second keeps another waiting. A playing channel about to run
+/// dry comes first, then a file still to start, then the emptiest channel. None when each has a second queued or no
+/// room for a packet before the next mix.
+#[must_use]
+pub fn next_feed(
+    feeder: &Feeder,
+    streams: impl IntoIterator<Item = (Channel, bool)>,
+) -> Option<(usize, usize)> {
+    let step = feed_step(feeder.rate());
+    let ahead = feeder.rate() as usize;
+    streams
+        .into_iter()
+        .enumerate()
+        .map(|(index, (channel, plays))| (index, channel, plays, feeder.queued(channel)))
+        .filter(|&(_, channel, _, queued)| {
+            queued < ahead && feeder.free(channel) >= codec::MAX_PACKET_FRAMES
+        })
+        .min_by_key(|&(_, _, plays, queued)| {
+            let urgency = match (plays, queued < step) {
+                (true, true) => 0,
+                (false, _) => 1,
+                (true, false) => 2,
+            };
+            (urgency, queued)
+        })
+        .map(|(index, _, plays, queued)| {
+            let target = if plays { queued + step } else { step };
+            (index, target.min(ahead))
+        })
+}
+
 /// Why [`Streamed::feed`] stopped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fed {

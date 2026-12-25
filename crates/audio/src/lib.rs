@@ -13,7 +13,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering, fence};
 
-pub use streamed::{Fed, Streamed};
+pub use streamed::{Fed, Streamed, feed_step, next_feed};
 
 /// The sound kinds the script addresses, one mixer channel each.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

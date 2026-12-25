@@ -32,11 +32,6 @@ const MIXER_PRIORITY: i32 = 64;
 const DECODE_PRIORITY: i32 = 120;
 /// Every file is read in chunks of this size, a new one whenever its decoder runs out of whole pages.
 const CHUNK: u64 = 16 * 1024;
-/// A started file plays once this much is queued, a tenth of a second, and fills on to [`AHEAD`] from there. Holding it
-/// until the whole second was decoded started every track late by that decode.
-const OPEN_AT: usize = RATE as usize / 10;
-/// The frames a playing channel is kept ahead by.
-const AHEAD: usize = RATE as usize;
 
 pub struct Sound {
     commands: mpsc::Sender<Audio>,
@@ -286,7 +281,7 @@ impl Source {
 enum Fill {
     /// No packet queued yet.
     Empty,
-    /// Started on its channel, held until [`OPEN_AT`] frames are queued.
+    /// Started on its channel, held until [`audio::feed_step`] frames are queued.
     Held,
     /// The mixer plays it, or the file ended.
     Open,
@@ -317,59 +312,89 @@ const fn is_track(command: &Audio) -> bool {
 }
 
 impl Decoder {
+    /// Takes every command that has come before it decodes a step of one file ([`audio::next_feed`]), so a stop or a new
+    /// file waits for no other file's fill.
     fn run(&mut self, commands: &mpsc::Receiver<Audio>) {
+        // Taken and not yet started on their channels.
+        let mut voices = 0;
+        let mut tracks = 0;
+        let mut idle = false;
         loop {
-            let mut voice = false;
-            let mut track = false;
-            match commands.recv_timeout(Duration::from_millis(10)) {
-                Ok(command) => {
-                    voice = matches!(command, Audio::Voice { .. });
-                    track = is_track(&command);
-                    if let Err(error) = self.apply(command) {
-                        drop(self.tell.send(Problem {
-                            line: format!("sound: {error}"),
-                            about: error,
-                        }));
-                    }
+            let first = if idle {
+                match commands.recv_timeout(Duration::from_millis(10)) {
+                    Ok(command) => Some(command),
+                    Err(mpsc::RecvTimeoutError::Timeout) => None,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => return,
-            }
-            let vfs = &self.vfs;
-            let feeder = &mut self.feeder;
-            // New files first open, each in turn, so one file's fill to a second delays no other file's start.
-            for target in [OPEN_AT, AHEAD] {
-                for stream in self.streams.iter_mut().filter(|stream| stream.playing) {
-                    let opened = stream.fill == Fill::Open;
-                    stream.playing = feed(vfs, feeder, stream, target).unwrap_or_else(|error| {
-                        drop(self.tell.send(Problem {
-                            line: format!("sound {}: {error}", stream.path),
-                            about: stream.path.clone(),
-                        }));
-                        feeder.stop(stream.track.channel);
-                        false
-                    });
-                    if stream.fill == Fill::Open && !opened {
-                        log(&format!(
-                            "marie: sound {:?} opens at grain {}",
-                            stream.track.channel,
-                            self.grains_out.load(Ordering::Relaxed)
-                        ));
-                    }
+            } else {
+                None
+            };
+            for command in first.into_iter().chain(commands.try_iter()) {
+                voices += u32::from(matches!(command, Audio::Voice { .. }));
+                tracks += u32::from(is_track(&command));
+                if let Err(error) = self.apply(command) {
+                    drop(self.tell.send(Problem {
+                        line: format!("sound: {error}"),
+                        about: error,
+                    }));
                 }
             }
-            if voice {
+            idle = !self.feed_next();
+            if voices > 0 && !self.opening(Channel::Voice) {
                 let ms = self.measure_voice().unwrap_or_else(|error| {
                     log(&format!("marie: voice length: {error}"));
                     0
                 });
                 self.voice_ms.store(ms, Ordering::Release);
-                self.voices_to_open.fetch_sub(1, Ordering::Release);
+                self.voices_to_open.fetch_sub(voices, Ordering::Release);
+                voices = 0;
             }
-            if track {
-                self.tracks_to_open.fetch_sub(1, Ordering::Release);
+            if tracks > 0 && !self.opening(Channel::Bgm) {
+                self.tracks_to_open.fetch_sub(tracks, Ordering::Release);
+                tracks = 0;
             }
         }
+    }
+
+    /// Whether `channel`'s file has not begun to play yet.
+    fn opening(&self, channel: Channel) -> bool {
+        self.streams.iter().any(|stream| {
+            stream.track.channel == channel && stream.playing && stream.fill != Fill::Open
+        })
+    }
+
+    /// Decodes a step of the file that needs it most. False when none does.
+    fn feed_next(&mut self) -> bool {
+        let mut playing: Vec<&mut Stream> = self
+            .streams
+            .iter_mut()
+            .filter(|stream| stream.playing)
+            .collect();
+        let needs = playing
+            .iter()
+            .map(|stream| (stream.track.channel, stream.fill == Fill::Open));
+        let Some((index, target)) = audio::next_feed(&self.feeder, needs) else {
+            return false;
+        };
+        let stream = &mut *playing[index];
+        let opened = stream.fill == Fill::Open;
+        stream.playing =
+            feed(&self.vfs, &mut self.feeder, stream, target).unwrap_or_else(|error| {
+                drop(self.tell.send(Problem {
+                    line: format!("sound {}: {error}", stream.path),
+                    about: stream.path.clone(),
+                }));
+                self.feeder.stop(stream.track.channel);
+                false
+            });
+        if stream.fill == Fill::Open && !opened {
+            log(&format!(
+                "marie: sound {:?} opens at grain {}",
+                stream.track.channel,
+                self.grains_out.load(Ordering::Relaxed)
+            ));
+        }
+        true
     }
 
     fn apply(&mut self, command: Audio) -> Result<(), String> {
@@ -633,7 +658,7 @@ impl Decoder {
 }
 
 /// Feeds `stream` until `target` frames are queued, the ring has no room for a packet, or the file ends; false once
-/// it ended. The channel starts with its first fill and plays once [`OPEN_AT`] frames are queued, so a file's start is
+/// it ended. The channel starts with its first fill and plays once `target` frames are queued, so a file's start is
 /// no underrun.
 fn feed(
     vfs: &Vfs<Archives>,

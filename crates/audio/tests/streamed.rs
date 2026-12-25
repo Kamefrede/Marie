@@ -111,6 +111,97 @@ fn an_effect_started_after_many_in_one_grain_waits_for_room_and_never_runs_dry()
     assert_eq!(feeder.underruns(), 0);
 }
 
+/// Mixes a grain for every `cost` frames `streams` decode: a decoder `cost / GRAIN` times as fast as the sound plays.
+/// Feeds as the Vita's audio thread does until each stream has a second queued.
+fn fill_all(
+    feeder: &mut audio::Feeder,
+    mixer: &mut audio::Mixer,
+    streams: &mut [(Streamed, bool)],
+    cost: usize,
+) {
+    let tone = include_bytes!("../../codec/tests/fixtures/tone.ogg");
+    let mut grain = vec![0; GRAIN * 2];
+    let mut spent = 0;
+    for (stream, _) in streams.iter() {
+        feeder.start(stream.channel);
+    }
+    loop {
+        let needs: Vec<_> = streams
+            .iter()
+            .map(|(stream, plays)| (stream.channel, *plays))
+            .collect();
+        let Some((index, target)) = audio::next_feed(feeder, needs) else {
+            return;
+        };
+        let (stream, plays) = &mut streams[index];
+        let before = feeder.queued(stream.channel);
+        let fed = stream
+            .feed(feeder, target, |offset| {
+                Ok(Cow::Borrowed(&tone[usize::try_from(offset).unwrap()..]))
+            })
+            .unwrap();
+        assert_eq!(fed, Fed::Queued);
+        spent += feeder.queued(stream.channel) - before;
+        feeder.play(stream.channel);
+        *plays = true;
+        while spent >= cost {
+            spent -= cost;
+            mixer.mix(&mut grain);
+        }
+    }
+}
+
+/// The Vita's run 06-skip-high: an effect opened with a tenth of a second queued beside a track and the track fading
+/// under it, and ran dry while both were filled to their second.
+#[test]
+fn an_effect_never_runs_dry_while_two_tracks_fill() {
+    let tone = include_bytes!("../../codec/tests/fixtures/tone.ogg");
+    let (mut feeder, mut mixer) = audio::mixer(RATE, Vec::new(), Volumes::FULL);
+    let mut streams = [Channel::Bgm, Channel::FadingBgm, Channel::Se]
+        .map(|channel| (Streamed::new(channel, tone.len() as u64, true, RATE), false));
+    fill_all(&mut feeder, &mut mixer, &mut streams, GRAIN * 5);
+    assert_eq!(feeder.underruns(), 0);
+    for (stream, _) in &streams {
+        assert!(feeder.queued(stream.channel) >= RATE as usize, "a second");
+    }
+}
+
+/// A file that starts is fed before the playing ones are filled up, and after one about to run dry.
+#[test]
+fn the_next_feed_goes_to_the_channel_that_needs_it_most() {
+    let format = codec::Pcm {
+        rate: RATE,
+        channels: 1,
+    };
+    let (mut feeder, _mixer) = audio::mixer(RATE, Vec::new(), Volumes::FULL);
+    let step = audio::feed_step(RATE);
+    for (channel, frames) in [
+        (Channel::Bgm, step * 5),
+        (Channel::Voice, step / 2),
+        (Channel::Se, 0),
+    ] {
+        feeder.start(channel);
+        feeder.push(channel, format, &vec![0; frames]).unwrap();
+    }
+    let (music, voice, effect) = (
+        (Channel::Bgm, true),
+        (Channel::Voice, true),
+        (Channel::Se, false),
+    );
+    let next = |streams: &[(Channel, bool)]| audio::next_feed(&feeder, streams.iter().copied());
+    assert_eq!(next(&[music, effect, voice]), Some((2, step / 2 + step)));
+    assert_eq!(next(&[music, effect]), Some((1, step)));
+    assert_eq!(next(&[music]), Some((0, step * 6)));
+    feeder
+        .push(Channel::Bgm, format, &vec![0; step * 5])
+        .unwrap();
+    assert_eq!(
+        audio::next_feed(&feeder, [music]),
+        None,
+        "it has its second"
+    );
+}
+
 #[test]
 #[ignore = "needs an extracted data/bgm/14.ogg in CODEC_SAMPLES"]
 fn track_14_plays_its_start_right_after_its_end() {
