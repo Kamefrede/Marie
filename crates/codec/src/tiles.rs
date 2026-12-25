@@ -40,22 +40,32 @@ pub struct Tile {
 #[must_use]
 pub fn box_level(level: &Level) -> Level {
     let (width, height) = ((level.width / 2).max(1), (level.height / 2).max(1));
-    let source = |x: u32, y: u32, channel: usize| {
-        let (x, y) = (x.min(level.width - 1), y.min(level.height - 1));
-        u32::from(level.rgba[(y * level.width + x) as usize * 4 + channel])
+    let row_bytes = level.width as usize * 4;
+    let row = |y: u32| {
+        let at = y.min(level.height - 1) as usize * row_bytes;
+        &level.rgba[at..at + row_bytes]
     };
-    let rgba = (0..height)
-        .flat_map(|y| (0..width).map(move |x| (x, y)))
-        .flat_map(|(x, y)| {
-            std::array::from_fn::<u8, 4, _>(|channel| {
-                let sum = source(2 * x, 2 * y, channel)
-                    + source(2 * x + 1, 2 * y, channel)
-                    + source(2 * x, 2 * y + 1, channel)
-                    + source(2 * x + 1, 2 * y + 1, channel);
-                u8::try_from((sum + 2) / 4).unwrap_or(u8::MAX)
-            })
-        })
-        .collect();
+    let mut rgba = Vec::with_capacity(width as usize * height as usize * 4);
+    for y in 0..height {
+        let (upper, lower) = (row(2 * y), row(2 * y + 1));
+        // A picture one texel wide has no pairs: its texel counts twice.
+        let pairs = upper.chunks(8).zip(lower.chunks(8)).take(width as usize);
+        for (upper, lower) in pairs {
+            let right = upper.len() - 4;
+            for channel in 0..4 {
+                let sum = [
+                    upper[channel],
+                    upper[right + channel],
+                    lower[channel],
+                    lower[right + channel],
+                ]
+                .map(u32::from)
+                .iter()
+                .sum::<u32>();
+                rgba.push(u8::try_from((sum + 2) / 4).unwrap_or(u8::MAX));
+            }
+        }
+    }
     Level {
         width,
         height,
@@ -434,10 +444,16 @@ fn sample_swizzled(
 pub fn swizzle_blocks(linear: &[u8], block_bytes: usize, columns: usize, rows: usize) -> Vec<u8> {
     let (stored_columns, stored_rows) = (columns.next_power_of_two(), rows.next_power_of_two());
     let mut swizzled = vec![0; stored_columns * stored_rows * block_bytes];
-    for (n, block) in linear.chunks_exact(block_bytes).enumerate() {
-        let at =
-            swizzled_index(n % columns, n / columns, stored_columns, stored_rows) * block_bytes;
-        swizzled[at..at + block_bytes].copy_from_slice(block);
+    // x and y fill separate bits of the index, so each column's and each row's part is worked out once.
+    let across: Vec<usize> = (0..columns)
+        .map(|x| swizzled_index(x, 0, stored_columns, stored_rows) * block_bytes)
+        .collect();
+    for (y, row) in linear.chunks(columns * block_bytes).enumerate() {
+        let down = swizzled_index(0, y, stored_columns, stored_rows) * block_bytes;
+        for (block, x) in row.chunks_exact(block_bytes).zip(&across) {
+            let at = x + down;
+            swizzled[at..at + block_bytes].copy_from_slice(block);
+        }
     }
     swizzled
 }
