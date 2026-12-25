@@ -10,7 +10,7 @@ use crate::{Error, check};
 /// The version `sceImeDialogParamInit` writes.
 const SDK_VERSION: u32 = 0x0315_0021;
 
-/// While it runs, [`crate::Renderer::set_dialog`] must be on.
+/// [`crate::Renderer::set_dialog`] must be on while the dialog runs.
 pub struct Keyboard {
     /// Boxed, because the common dialog's magic number is its own address.
     _param: Box<SceImeDialogParam>,

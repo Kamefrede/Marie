@@ -20,7 +20,7 @@ use res::{Source as _, Vfs};
 use crate::outage::Outage;
 
 const RATE: u32 = 44_100;
-/// Smaller grains run dry under load.
+/// Smaller grains run dry when the CPU is busy.
 const GRAIN: usize = 512;
 const GRAIN_TIME: Duration = Duration::from_micros(GRAIN as u64 * 1_000_000 / RATE as u64);
 const CORE_1: i32 = 0x20000;
@@ -129,13 +129,14 @@ impl Sound {
                     }));
                 }
                 if outage.failed() {
-                    // The old port goes first: the system has one of this type.
+                    // The old port is closed first, because the system has one of this type.
                     drop(output.take());
                     output = AudioOut::open(GRAIN, RATE)
                         .inspect_err(|error| log(&format!("marie: audio port: {error}")))
                         .ok();
                 }
-                // The time the port would have taken: without it the mixer would run the voices out at once.
+                // Sleeps for the time the port would have taken. Without it the mixer would run through the voices at
+                // once.
                 std::thread::sleep(GRAIN_TIME);
             }
         });
@@ -223,8 +224,8 @@ fn log_grain(out: &mut impl Write, frame: u32, grain: &[i16]) -> io::Result<()> 
         .flat_map(|sample| sample.to_le_bytes())
         .collect();
     out.write_all(&bytes)?;
-    // The mixer thread never ends, so its log is never dropped: a grain left in the buffer would miss the spool's
-    // finish.
+    // The mixer thread never ends, so its log is never dropped, and a grain left in the buffer would not reach the
+    // file.
     out.flush()
 }
 
@@ -274,8 +275,8 @@ const fn is_track(command: &Audio) -> bool {
 }
 
 impl Decoder {
-    /// Takes every command that has come before it decodes a step of one file, so a stop or a new file waits for no
-    /// other file's fill.
+    /// Takes every waiting command before it decodes a step of one file, so a stop or a new file never waits for
+    /// another file to fill.
     fn run(&mut self, commands: &mpsc::Receiver<Audio>) {
         let mut voices = 0;
         let mut tracks = 0;
@@ -400,7 +401,7 @@ impl Decoder {
                 Some(volume),
                 audio::millis_frames(rise_ms, RATE),
             ),
-            // A voice plays at full volume after a key wait's cut faded the channel to 0.
+            // A key wait may have faded the channel to 0, and a new voice plays at full volume.
             Audio::Voice { name, volumes } => {
                 voice_volumes = volumes;
                 (
@@ -427,7 +428,7 @@ impl Decoder {
                     audio::fade_frames(fade, RATE)
                 },
             ),
-            // The test's clip comes after the screen sounds'.
+            // The clip of the sound effect test comes after the screen sounds.
             Audio::SeTest => {
                 return self.one_shot(SystemSe::ALL.len());
             }
@@ -483,7 +484,8 @@ impl Decoder {
         Ok(())
     }
 
-    /// In ms, 0 when the file does not tell. Read once the voice is queued, so it delays no voice.
+    /// The voice's length in ms, 0 when the file does not tell. Call it once the voice is queued, so that it delays no
+    /// voice.
     fn measure_voice(&self) -> Result<u32, String> {
         let playing = self
             .streams
@@ -493,7 +495,7 @@ impl Decoder {
             return Ok(0);
         };
         let size = u64::from(entry.size);
-        // The last whole chunk and what follows it: a voice's last page starts inside them.
+        // The last whole chunk and what follows it, because a voice's last page starts inside them.
         let tail = (size / CHUNK).saturating_sub(1) * CHUNK;
         let read = |from: u64, to: u64| {
             let len = usize::try_from(to - from).map_err(|error| error.to_string())?;
@@ -524,7 +526,7 @@ impl Decoder {
         Ok(bytes)
     }
 
-    /// The script names an effect no archive holds: the PC plays nothing for it either.
+    /// An effect no archive holds plays nothing, as in the PC game: the script names one such.
     fn open(&mut self, channel: Channel, path: &str, looping: bool) {
         match self.vfs.lookup(path) {
             Some(entry) => self.start_stream(channel, path, Source::Archive(entry), looping),
@@ -604,8 +606,8 @@ impl Decoder {
     }
 }
 
-/// False once the file ended. The channel plays only once `target` frames are queued, so a file's start is no
-/// underrun.
+/// False once the file ended. The channel plays only once `target` frames are queued, so the start of a file does not
+/// count as an underrun.
 fn feed(
     vfs: &Vfs<Archives>,
     feeder: &mut Feeder,

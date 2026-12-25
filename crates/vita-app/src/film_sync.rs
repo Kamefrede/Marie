@@ -1,12 +1,12 @@
-//! Keeps `SceAvPlayer`'s clock with the story's. A film ahead of the story waits paused.
-//! A film behind is left behind: a jump lands on a key frame, up to 250 frames from the time asked for.
+//! Keeps `SceAvPlayer`'s clock with the story's. A film ahead of the story is paused until the story catches up. A
+//! film behind is left as it is, because a jump lands on a key frame, up to 250 frames from the time asked for.
 
 use scene::Micros;
 
 const NEAR_US: i64 = 100_000;
 const GOES_ON_US: i64 = 70_000;
-/// How long past its picture's time a player must be before it waits paused on it. A resume takes time, which would
-/// leave each later picture just short of its frame.
+/// How far past its picture's time a player must be before it is paused on that picture. A resume takes time, and
+/// without the margin each later picture would come just after its frame.
 const MARGIN_US: Micros = 10_000;
 const HELD_FRAMES: u32 = 30;
 const GAP_US: u64 = 1_000_000;
@@ -66,8 +66,8 @@ pub const fn lead(player: Micros, story: Micros, length: Micros, once: bool) -> 
     }
 }
 
-/// The packet a film waits paused on for its layer's clock to start: the second. The PC draws each packet at the time
-/// of the one before, and the player hands a packet out only once its own clock is there.
+/// The packet a film is paused on until its layer's clock starts. It is the second, because the PC game draws each
+/// packet at the time of the one before, and the player hands a packet out only once its own clock is there.
 pub fn opens_on(packets: &[Micros], since: Micros) -> Option<u64> {
     let shown = scene::movie_shown(packets, 0, since);
     (shown > 0 || packets.len() < 2).then_some(shown)

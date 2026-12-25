@@ -23,7 +23,7 @@ const START_STEPS: usize = 2;
 
 /// Which of `streams`, each a channel and whether it plays yet, to feed next, and up to how many queued frames.
 ///
-/// A playing channel that could run dry while a file starts comes first ([`START_STEPS`]), then a file still to start,
+/// A playing channel that could run dry while a file starts comes first (`START_STEPS`), then a file still to start,
 /// then the emptiest channel. None when each has a second queued or no room for a packet.
 #[must_use]
 pub fn next_feed(

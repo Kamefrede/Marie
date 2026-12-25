@@ -1,7 +1,7 @@
 //! [`gfx::Renderer`] on wgpu, drawing to a texture.
 //!
 //! Under WSL the GPU is reached through Dozen (Vulkan over D3D12), which wgpu hides unless told to allow a
-//! non-conformant adapter. A CPU adapter is refused: llvmpipe misses the float reference.
+//! non-conformant adapter. A CPU adapter is refused, because llvmpipe's colours are not exact enough for the tests.
 
 mod surface;
 
@@ -17,7 +17,7 @@ pub use surface::{Surface, letterbox};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Grid {
     Display,
-    /// The PC's 1280x720: display corner `(x, y)` lands on `(x, y - 2) * 4/3`. Display rows 0-1 and 542-543 fall
+    /// The PC game's 1280x720: display corner `(x, y)` lands on `(x, y - 2) * 4/3`. Display rows 0-1 and 542-543 fall
     /// outside.
     Pc,
 }
@@ -54,7 +54,8 @@ impl Grid {
         }
     }
 
-    /// The PC's capture holds display rows 2-542 only, so the scene's display-row `v` shifts and stretches onto it.
+    /// The capture on [`Grid::Pc`] holds display rows 2-541 only, so the scene's display-row `v` shifts and stretches
+    /// onto it.
     fn capture_v(self, v: f32) -> f32 {
         match self {
             Self::Display => v,
@@ -174,7 +175,7 @@ pub struct Renderer {
     captures: HashMap<CaptureSlot, wgpu::Texture>,
     /// Indexed by [`TextureId`]; a freed texture's place stays empty, so ids are never reused.
     textures: Vec<Option<wgpu::Texture>>,
-    /// Each filtered picture's copy. As on the PC, the filter maps texels before they are sampled and blended.
+    /// Each filtered picture's copy. As in the PC game, the filter maps texels before they are sampled and blended.
     baked: HashMap<(TextureId, Filter), TextureId>,
     pub drawn_bakes: Vec<(TextureId, Filter)>,
     sampler: wgpu::Sampler,
@@ -248,7 +249,7 @@ impl Renderer {
     }
 
     /// Hands the texture writes made so far to the GPU without a frame. wgpu keeps every write's copy until the next
-    /// submit, so a run that draws nothing fills the memory.
+    /// submit, so a run that draws nothing would fill the memory.
     pub fn flush_writes(&self) {
         self.queue.submit([]);
     }

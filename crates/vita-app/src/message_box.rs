@@ -1,5 +1,5 @@
-//! The system's message boxes. The system holds one dialog, and one told to close is gone only some frames later. A
-//! box asked for before then is refused, so it is asked for again at each frame.
+//! The system's message boxes. The system holds one dialog, and a dialog told to close is gone only some frames later.
+//! A box requested before then is refused, so it is requested again on each frame.
 
 const ASKED_FRAMES: u32 = 600;
 

@@ -116,17 +116,18 @@ pub(super) struct DrawListState {
     table_unit: u32,
     /// 256x1 and point-sampled.
     tables: HashMap<gfx::Filter, (GpuBlock, SceGxmTexture)>,
-    /// The white one is first. Ids are never reused.
+    /// The white one is first, so texture `id` is entry `id + 1`. Ids are never reused.
     textures: IdTable<Entry>,
-    /// The filter runs once per texel into a copy, before blending, as the PC does.
+    /// Filtered copies of pictures. The filter runs once per texel into a copy, before blending, as in the PC game.
     baked: HashMap<(TextureId, gfx::Filter), TextureId>,
-    /// Drawn before the next submit's own.
+    /// Copies to draw at the start of the next submit.
     ahead: Vec<BakeLevel>,
     /// The pictures drawn unfiltered because their copy found no memory.
     unbaked: Vec<(TextureId, gfx::Filter, Error)>,
-    /// By level size.
+    /// By level size, in pixels.
     bake_targets: HashMap<(u32, u32), *mut SceGxmRenderTarget>,
-    /// `submit` waits for the GPU before it draws, so only the latest may still run.
+    /// The number of draw lists submitted. `submit` waits for the GPU before it draws, so only the latest may still
+    /// run.
     submits: u64,
     /// Each block with the number of live textures in it. The block is freed with its last texture.
     shared: Vec<Option<(GpuBlock, usize)>>,
@@ -162,7 +163,7 @@ pub struct CopyTexels {
 }
 
 struct BakeLevel {
-    /// A picture freed before the draw drops its pending levels.
+    /// When this picture is freed before the draw, its pending levels are dropped.
     picture: TextureId,
     source: SceGxmTexture,
     surface: SceGxmColorSurface,
@@ -417,8 +418,8 @@ impl Renderer {
         self.queue(back)
     }
 
-    /// `quads` have their vertices from quad `first_quad + 1` on, after the clear quad's. The clear costs a
-    /// full-screen pass, so it is skipped when the first quad replaces the whole target.
+    /// `quads` have their vertices from quad `first_quad + 1` on, and the clear quad is at `first_quad`. The clear
+    /// costs a full-screen pass, so it is skipped when the first quad replaces the whole target.
     fn draw_quads(&mut self, quads: &[Quad], first_quad: usize) -> Result<(), Error> {
         self.set_viewport();
         let full = full_screen([0; 4]).corners;
@@ -1087,7 +1088,6 @@ impl gfx::Renderer for Renderer {
             .write(0, &state.staging)
             .map_err(|_| Error::Invalid("more quads than the vertex block holds"))?;
         let built = crate::process_time_us();
-        // The display buffer shown before this list's frame.
         let shown = self.front;
         self.draw_bakes(&bakes)?;
         let mut first = bakes.len();
@@ -1267,13 +1267,13 @@ impl Renderer {
         Ok(id)
     }
 
-    /// Call it only after a submit that does not draw `id`: the GPU faults on a block unmapped under it, so the free
-    /// waits for one still drawn and counts it in [`super::Updates::early_frees`].
+    /// Call it only after a submit that does not draw `id`, because the GPU faults on a block unmapped under it. When
+    /// the last submit still draws `id`, the free waits for the GPU and is counted in [`super::Updates::early_frees`].
     pub fn free(&mut self, id: TextureId) -> Result<(), Error> {
         self.free_all(&[id])
     }
 
-    /// Finds the copies of all `ids` in one search, because a skip frees a thousand tiles at once.
+    /// Finds the copies of all `ids` in one search, because skipping text frees a thousand tiles at once.
     pub fn free_all(&mut self, ids: &[TextureId]) -> Result<(), Error> {
         if ids.is_empty() {
             return Ok(());
@@ -1291,7 +1291,7 @@ impl Renderer {
             .try_for_each(|&id| self.free_one(id))
     }
 
-    /// A copy has no copies of its own.
+    /// Does not look for copies of `id`: a copy has none of its own.
     fn free_one(&mut self, id: TextureId) -> Result<(), Error> {
         let state = self.draw_list_state()?;
         let in_flight = usize::try_from(id.0)

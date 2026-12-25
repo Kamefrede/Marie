@@ -41,7 +41,7 @@ fn weight(renderer: &mut render_wgpu::Renderer, mask: u8, sweep: i16) -> u8 {
     frame[0]
 }
 
-/// The PC's two mask draws, each rounded to the 8-bit target. Also whether the second sum's fraction sits within
+/// The PC game's two mask draws, each rounded to the 8-bit target. Also whether the second sum's fraction sits within
 /// [`SOURCE_STEP`] above a half, where a blend unit that keeps 12 fractional bits of its source rounds down.
 fn two_step(new: u8, old: u8, weight: u8) -> (u8, bool) {
     let [new, old, weight] = [new, old, weight].map(u32::from);

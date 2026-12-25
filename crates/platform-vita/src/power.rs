@@ -13,22 +13,22 @@ use vitasdk_sys::{
 use crate::{Error, check, log, process_time_us, vcount};
 
 static RESUMED: AtomicBool = AtomicBool::new(false);
-/// Each resume may have killed the files opened before it.
+/// The number of resumes. Each may have invalidated the file handles opened before it.
 static WAKES: AtomicU32 = AtomicU32::new(0);
 static LEFT: AtomicBool = AtomicBool::new(false);
 
 /// From sleep or from the home screen.
 const RESUMES: c_int = (SCE_POWER_CB_SYSTEM_RESUME | SCE_POWER_CB_APP_RESUME).cast_signed();
-/// From the button's press on: the frames before the suspend are the last sure to run.
+/// The button presses count too, because no frame is sure to run once the suspend starts.
 const LEAVES: c_int = (SCE_POWER_CB_BUTTON_PS_PRESS
     | SCE_POWER_CB_BUTTON_POWER_PRESS
     | SCE_POWER_CB_APP_SUSPEND
     | SCE_POWER_CB_SYSTEM_SUSPEND)
     .cast_signed();
-/// A film's player is paused here, as the frame thread may not run again before the suspend.
+/// A film's player is paused on these, as the frame thread may not run again before the suspend.
 const SUSPENDS: c_int = (SCE_POWER_CB_APP_SUSPEND | SCE_POWER_CB_SYSTEM_SUSPEND).cast_signed();
 const STACK_SIZE: u32 = 32 * 1024;
-/// The highest user priority: the player's clock needs the callback before the next frame.
+/// The highest user priority, so that the player is paused before the next frame.
 const PRIORITY: c_int = 64;
 /// Any core.
 const AFFINITY: c_int = 0;

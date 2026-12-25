@@ -86,8 +86,8 @@ struct CompileOutput {
     diagnostics: *const DiagnosticMessage,
 }
 
-/// The compiler may hand `open_file` its own copy of the options, so the source travels beside them. `COMPILE` keeps
-/// one compile at a time.
+/// The compiler may hand `open_file` its own copy of the options, so the source is passed in this static. `COMPILE`
+/// allows one compile at a time.
 static SOURCE: AtomicPtr<SourceFile> = AtomicPtr::new(core::ptr::null_mut());
 static COMPILE: Mutex<()> = Mutex::new(());
 
@@ -138,7 +138,7 @@ pub enum Stage {
     Fragment,
 }
 
-/// The weak `SceShaccCg` imports resolve only while a value lives.
+/// The weak `SceShaccCg` imports resolve only while a value of this type exists.
 pub struct ShaderCompiler {
     module: c_int,
 }

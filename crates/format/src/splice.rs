@@ -30,7 +30,7 @@ const JMP_LEN: usize = 5;
 const EXTRAS: [&str; 2] = ["r_we", "r_1"];
 const BRANCH: [&str; 2] = ["re_13_2", "system_onInit"];
 
-/// While this flag is set, the wait just before `BRANCH_ELSE` goes on to `BRANCH`.
+/// While this flag is set, the script goes from the wait just before `BRANCH_ELSE` to `BRANCH`.
 const BRANCH_FLAG: &str = "g_hint";
 const BRANCH_ELSE: &str = "re_13_13_d";
 const BRANCH_WAIT_MS: u32 = 4000;
@@ -57,7 +57,7 @@ const FLAG_STORES: [(&str, &[FlagStore]); 6] = [
     ),
 ];
 
-/// The scenario variable the route dialog writes. 0 is New Game's own button.
+/// The scenario variable the route dialog writes. 0 is what New Game's own button leaves.
 pub const ROUTE: &str = "route";
 const MARIE: u32 = 1;
 const KASUMI: u32 = 2;
@@ -66,9 +66,9 @@ const REA: u32 = 4;
 
 struct RouteSite {
     label: &'static str,
-    /// Where the label's last lock test leads when it holds nothing back.
+    /// The address the label's last lock test leads to when no lock holds the route back.
     at: u32,
-    /// The label each route goes to. Any other value takes the branch as it was.
+    /// The label each route goes to. Any other value takes the script's original branch.
     picks: &'static [(u32, &'static str)],
 }
 
@@ -110,13 +110,14 @@ const ROUTE_SITES: [RouteSite; 6] = [
     },
 ];
 
-/// While this global is set, each `Cut` plays the Amantes amentes script's version. Neither script has it.
+/// While this global is set, each `Cut` plays the Amantes amentes script's version. The splice adds the global, as
+/// neither script has it.
 pub const ALL_AGES: &str = "g_all_ages";
 /// A global's class in the variable table.
 const GLOBAL: u32 = 3;
 
 struct Cut {
-    /// The label that the pages of the version played instead count as.
+    /// The label under which the pages of the replacement version are counted as read.
     label: &'static str,
     at: u32,
     resume: u32,
@@ -253,10 +254,10 @@ const ADULT_MESSAGES: [Range<u32>; 15] = [
     26316..26620,
     27366..27510,
 ];
-/// The spliced script's last messages are those of the versions played instead.
+/// The last messages of the spliced script belong to the replacement versions.
 const ALL_AGES_MESSAGES: usize = 410;
 
-/// The labels whose pages are part 18+ and part shared: one read mark cannot count both.
+/// The labels whose pages are part 18+ and part shared, so one read count cannot cover both.
 const SPLIT_LABELS: [&str; 14] = [
     "$L00000168",
     "ka_7_kk_7m",
@@ -319,7 +320,7 @@ pub const RENAMED_PICTURES: [(&str, &str); 3] = [
 
 #[derive(Clone, Copy, Debug)]
 pub struct Editions {
-    /// None in a script this splice did not make.
+    /// `None` in a script this splice did not make.
     copied: Option<u32>,
 }
 
@@ -344,7 +345,8 @@ impl Editions {
         }
     }
 
-    /// The row a copied version's pages count under has the same name but follows this one.
+    /// The label of a copied version has the same name and comes later, so only the first label of that name is the
+    /// 18+ one.
     #[must_use]
     pub fn adult_label(self, exec: &Exec, at: u32) -> bool {
         let Some(label) = exec.labels.get(at as usize) else {
@@ -709,9 +711,9 @@ impl<'a> Splicer<'a> {
         Ok(())
     }
 
-    /// The engine names a page's label by the last label before it, which would be the block copied before.
+    /// The engine names a page's label by the last label before it, which would be that of the block copied before.
     ///
-    /// The row stands on a byte no run reaches, as the VM reports a label each time a run steps on one.
+    /// The new label stands on a byte no run reaches, because the VM reports a label each time a run steps on one.
     fn name_pages(&mut self, name: &str) -> Result<(), String> {
         self.out.labels.push(Label {
             name: name.to_owned(),

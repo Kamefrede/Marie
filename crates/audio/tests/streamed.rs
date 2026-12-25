@@ -100,7 +100,8 @@ fn an_effect_started_after_many_in_one_grain_waits_for_room_and_never_runs_dry()
     assert_eq!(feeder.underruns(), 0);
 }
 
-/// Mixes a grain for every `cost` frames `streams` decode: a decoder `cost / GRAIN` times as fast as the sound plays.
+/// Mixes a grain for every `cost` frames `streams` decode, as a decoder `cost / GRAIN` times as fast as the sound
+/// would.
 fn fill_all(
     feeder: &mut audio::Feeder,
     mixer: &mut audio::Mixer,

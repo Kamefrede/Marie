@@ -1,4 +1,4 @@
-//! The PC-side install step: reads the player's archives and writes the folder the player copies to the Vita. The
+//! The install step on the PC: reads the player's archives and writes the folder the player copies to the Vita. The
 //! converter ships this crate to players, so it stays apart from `tools`.
 
 pub mod blur;
@@ -165,7 +165,7 @@ pub fn mount(steam_dir: &Path, data4: &Path) -> Result<Vfs<impl Storage + use<>>
     )
 }
 
-/// These pictures pack exact: BC3 visibly damages their translucent art.
+/// These pictures are packed uncompressed, because BC3 visibly damages their translucent art.
 pub(crate) const EXACT: &str = "data/screen/";
 
 pub struct Job {
@@ -420,8 +420,8 @@ fn for_each_job(
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// The PC blurs the whole picture at load, so the blur comes after the tiles are joined. A cell with no file stays
-/// alpha 0.
+/// The PC game blurs the whole picture at load, so the blur comes after the tiles are joined. A cell with no file
+/// stays alpha 0.
 pub fn source_picture(vfs: &Vfs<impl Storage>, job: &Job) -> Result<Level, String> {
     let entry = vfs.lookup(&job.dzi).ok_or("DZI vanished from the index")?;
     let text = read(vfs, entry)?;
@@ -514,7 +514,8 @@ pub fn script(vfs: &Vfs<impl Storage>) -> Result<Exec, String> {
     })
 }
 
-/// Bytes an estimated pack takes per texel of its DZI, ordinary then exact. Fitted to a full install and rounded up.
+/// Bytes an estimated pack takes per texel of its DZI, block-compressed then uncompressed. Fitted to a full install
+/// and rounded up.
 const PACK_BYTES_PER_TEXEL: [f64; 2] = [0.45, 1.8];
 
 /// Converted movie bytes per source `WebM` byte, fitted the same way.
@@ -551,7 +552,7 @@ pub fn estimate(
     Ok(bytes as u64)
 }
 
-/// A FAT32 card refuses a file of 4 GiB as if it were full.
+/// The largest scratch file, because a FAT32 card refuses a file of 4 GiB as if it were full.
 #[cfg(not(unix))]
 const SCRATCH_BYTES: u64 = 1 << 31;
 
@@ -580,7 +581,7 @@ fn has_room(out: &Path, bytes: u64) -> std::io::Result<bool> {
     }
 }
 
-/// Asks the file system: a file sized here is sparse and reserves nothing.
+/// Asks the file system, because a file sized with `File::set_len` is sparse here and reserves nothing.
 #[cfg(unix)]
 fn has_room(out: &Path, bytes: u64) -> std::io::Result<bool> {
     let disk = rustix::fs::statvfs(out)?;

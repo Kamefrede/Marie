@@ -25,14 +25,13 @@ pub enum Source {
     Capture(CaptureSlot),
 }
 
-/// Every program samples one texture: the Vita's shader compiler, open-shacccg, refuses a fragment program with two
-/// samplers.
+/// Every program samples one picture. [`Program::Filtered`] also reads a colour table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Program {
     Texture,
     /// The transition weight `w` in every channel: the factor's alpha times `clamp(255 - m + sweep, 0, 255) / 255`,
     /// where `m` is the texel's alpha. `sweep` runs from 255 at the start to -255 at the end. A mask is drawn in two
-    /// steps, as on the PC: this program with [`Blend::Fade`], then [`Program::Mask`] with [`Blend::Sum`].
+    /// steps, as in the PC game: this program with [`Blend::Fade`], then [`Program::Mask`] with [`Blend::Sum`].
     MaskWeight {
         sweep: i16,
     },
@@ -50,15 +49,15 @@ pub enum Program {
         premultiply: bool,
     },
     /// One blur step of a shade: four taps [`SHADE_TAP`] PC pixels off along both axes, `3/8` each on one diagonal and
-    /// `1/8` each on the other. The PC's capture is black below its row 719, so taps there fade to black. The vertex
-    /// colour is [`shade_vertex`]'s.
+    /// `1/8` each on the other. The PC game's 720-row capture is black outside, so taps below row 719 fade to black.
+    /// The vertex colour is [`shade_vertex`]'s.
     Shade,
 }
 
 pub const SHADE_TAP: f32 = 1.5;
 
-/// The PC row of a display-sized capture's `v`, as `v * rows[0] + rows[1]`: display row `y` lands on PC row `(y - 2) *
-/// 4/3`.
+/// The PC game's row for a display-sized capture's `v`, as `v * rows[0] + rows[1]`: display row `y` lands on PC row
+/// `(y - 2) * 4/3`.
 #[allow(
     clippy::cast_precision_loss,
     reason = "the display's height is exact as an f32"
@@ -194,15 +193,15 @@ pub struct Quad {
     pub colour: [f32; 4],
     pub program: Program,
     pub blend: Blend,
-    /// Set when the quad samples where the PC samples a picture ([`Quad::sampled_uv`]). `None` samples at the target's
-    /// pixel centres, level 0 alone.
+    /// Set when the quad samples where the PC game samples a picture ([`Quad::sampled_uv`]). `None` samples at the
+    /// target's pixel centres, from level 0 only.
     pub pc_texels: Option<PcTexels>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PcTexels {
     pub size: [u32; 2],
-    /// Added to the level of detail, in eighths of a level, the step the Vita's sampler takes.
+    /// Added to the level of detail, in eighths of a level, which is the step the Vita's sampler takes.
     pub bias_eighths: i8,
 }
 
@@ -302,8 +301,8 @@ mod tests {
 
     use super::Filter;
 
-    /// The bake shaders take the luminance sum in exact integer parts, because an f32 sum rounds some colours to the
-    /// wrong step. `parts` is their rule.
+    /// The luminance sum in exact integer parts, as the shaders for filtered copies take it, because an f32 sum rounds
+    /// some colours to the wrong step.
     #[test]
     #[allow(
         clippy::cast_possible_truncation,

@@ -1,11 +1,11 @@
-//! The screen sounds' clips, named by `malie.ini`'s `[SYSTEMSE]` and decoded whole at boot.
+//! The clips of the screens' sounds, named by `malie.ini`'s `[SYSTEMSE]` and decoded whole at boot.
 
 use crate::{Clip, ClipKind};
 
 pub const INI: &str = "data/system/malie.ini";
 
-/// The clips for `keys`, in order, then the SE test's, with one line per key that has no clip. Such a key gets an
-/// empty clip, which plays nothing.
+/// The clips for `keys`, in order, then the clip of the sound effect test, with one line per key that has no clip.
+/// Such a key gets an empty clip, which plays nothing.
 pub fn load(
     keys: &[&str],
     rate: u32,

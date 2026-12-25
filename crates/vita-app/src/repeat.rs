@@ -1,5 +1,5 @@
-//! A held D-pad button's repeat, with the PC's keyboard delay and rate at Windows' defaults. Only the button pressed
-//! last repeats.
+//! A held D-pad button's repeat, with the default keyboard delay and rate of Windows. Only the button pressed last
+//! repeats.
 
 pub const DELAY_MS: u64 = 500;
 pub const RATE_MS: u64 = 33;

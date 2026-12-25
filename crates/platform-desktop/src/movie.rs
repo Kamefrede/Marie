@@ -86,7 +86,7 @@ pub struct Packets<R: Read + Seek = EntryReader> {
     file: MatroskaFile<R>,
     video: u64,
     scale: u64,
-    /// The file's stated duration in us, which the PC adds per loop.
+    /// The file's stated duration in us, which the PC game adds per loop.
     pub length: u64,
     times: Vec<u64>,
     complete: bool,
@@ -142,7 +142,7 @@ pub struct Movie<R: Read + Seek = EntryReader> {
     decoder: vp8_decoder::Decoder,
     pending: Option<(usize, Vec<u8>)>,
     decoded: Option<usize>,
-    /// Frames are point-sampled into this box, as the PC draws Config's preview.
+    /// Frames are point-sampled into this box, as the PC game draws the Config screen's preview.
     fit: Option<(u16, u16)>,
     pub width: u32,
     pub height: u32,
@@ -162,7 +162,7 @@ impl<R: Read + Seek + Clone> Movie<R> {
         let video = track.track_number().get();
         let scale = file.info().timestamp_scale().get() / 1000;
         let duration = file.info().duration().unwrap_or(0.0);
-        // A stated duration is a float of whole timestamp units; truncation only moves the scan's start.
+        // The stated duration is a float of whole timestamp units. Truncating it only moves the start of the scan.
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let stated = duration as u64;
         file.seek(stated.saturating_sub(TAIL_US / scale))
@@ -325,8 +325,8 @@ impl<R: Read + Seek + Send + 'static> Player<R> {
         if self.ahead != Some((clock, once)) {
             self.request(clock, once)?;
         }
-        // A decode ahead for a clock no frame asked for still moved the decoder: its picture, when new, is the one a
-        // later "not new" answer stands for.
+        // Decoding ahead for a clock that no frame asked for still moved the decoder. When that decode gave a new
+        // picture, a later "not new" answer stands for that picture.
         let mut unshown: Option<Vec<u8>> = None;
         let (count, rgba) = loop {
             let (decoded, shown, rgba) =
@@ -489,7 +489,7 @@ mod tests {
             )
             .unwrap();
             let read = read.load(Ordering::Relaxed);
-            // A short movie spends much of its bytes on the last `TAIL_US`.
+            // The last `TAIL_US` of a short movie holds many of its bytes.
             let tail = tail_window(&webm);
             assert!(
                 read.saturating_sub(tail) * 4 < size,
@@ -584,7 +584,7 @@ mod tests {
         assert!(movie.decode(raw.len() / frame_len, &mut drawn).is_err());
     }
 
-    /// The frame clocks step 33,333 then 33,334 us, so a guess of one step ahead misses every third frame.
+    /// The frame clocks step 33,333 then 33,334 us, so a decode ahead by one fixed step would miss every third frame.
     #[test]
     fn the_player_uploads_the_packet_its_count_names() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

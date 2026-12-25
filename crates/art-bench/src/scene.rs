@@ -31,7 +31,8 @@ pub const TILE_BYTES: usize = (TILE * TILE * 4) as usize;
 const DZI_TAG: u32 = 0;
 const BGM_TAG: u32 = u32::MAX;
 const FIRST_TILE_TAG: u32 = 1;
-/// The BGM's chunks fall due this long after it is queued and this far apart, so every picture read comes first.
+/// When the BGM's first chunk is due after it is queued, and the time between chunks. Both are long, so every picture
+/// read comes first.
 const BGM_SLACK_US: u64 = 1_000_000;
 const BGM_STEP_US: u64 = 1_000_000;
 
@@ -194,8 +195,8 @@ where
     run_observed(store, scene, platform, memory, |_, _, _| Ok(()))
 }
 
-/// [`run`], calling `decoded` on the measuring thread as each tile file's decode is booked, with the report so far,
-/// the file's index and its texels. An error of `decoded` stops the scene.
+/// [`run`], calling `decoded` on the measuring thread after each tile file is decoded, with the report so far, the
+/// file's index and its texels. An error of `decoded` stops the scene.
 pub fn run_observed<'m, T, P, M, D, N, O>(
     store: &T,
     scene: &Scene,

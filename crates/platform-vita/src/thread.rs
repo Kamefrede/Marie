@@ -104,8 +104,8 @@ unsafe extern "C" {
 /// Replaces pthread-embedded's `sem_post`, which in older `VitaSDK`s signals the kernel's semaphore even when nobody
 /// waits, so a condvar can lose a wake and a waiter sleeps for ever.
 ///
-/// Delete it once the `VitaSDK` in use has the upstream fix. It must sit beside [`place_current_thread`], which every
-/// app calls, so that the linker takes it before the library's.
+/// Delete it once the `VitaSDK` in use has the upstream fix. It must stand beside [`place_current_thread`], which
+/// every app calls, so that the linker takes it before the library's.
 ///
 /// # Safety
 /// `sem` points to a semaphore `sem_init` made.

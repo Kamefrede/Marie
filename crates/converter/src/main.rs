@@ -103,7 +103,7 @@ fn licences() -> String {
     )
 }
 
-/// A double-clicked program's window closes as it ends.
+/// Waits for Enter or shows a message box, because the window of a double-clicked program closes as the program ends.
 fn wait_to_close(message: &str) {
     if std::io::stdin().is_terminal() {
         println!("\nPress Enter to close this window.");
@@ -285,7 +285,8 @@ fn pick_out() -> Option<PathBuf> {
         .pick_folder()
 }
 
-/// On Linux rfd falls back to zenity and takes a failure for a closed window, so this looks first.
+/// On Linux rfd falls back to zenity and reports a failure as a closed window, so this checks for a display and zenity
+/// first.
 #[cfg(not(windows))]
 fn windows_open() -> bool {
     let display = ["DISPLAY", "WAYLAND_DISPLAY"]

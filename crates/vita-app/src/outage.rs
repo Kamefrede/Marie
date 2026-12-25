@@ -1,5 +1,5 @@
-//! When the sound output fails the mixer goes on mixing, so voices and tracks keep their pace, and the port is opened
-//! again.
+//! When the sound output fails, the mixer goes on mixing so that voices and tracks keep their pace, and the port is
+//! opened again.
 
 const REOPEN_AFTER: u32 = 3;
 const REOPEN_EVERY: u32 = 86;

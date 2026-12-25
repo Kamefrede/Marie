@@ -1,7 +1,7 @@
 const PAGE: usize = 64;
 
-/// Values under ids counted up from 0 and never used twice, so an id kept too long finds nothing rather than another's
-/// value. A page goes with its last value, so the memory follows the values held.
+/// Values under ids counted up from 0 and never used twice, so an outdated id finds nothing instead of another value.
+/// A page is freed with its last value, so the memory follows the values held.
 pub struct IdTable<T> {
     pages: Vec<Option<Box<[Option<T>; PAGE]>>>,
     next: usize,

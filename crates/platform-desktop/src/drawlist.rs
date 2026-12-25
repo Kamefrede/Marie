@@ -1,9 +1,9 @@
-//! `--drawlist <file> --at-ms <times>`: the draw list at exact engine times, in the PC recorder's record. A time's
-//! list is the scene of the last frame at or before it, drawn at the time itself.
+//! `--drawlist <file> --at-ms <times>`: the draw list at exact engine times, in the format of the recorder that logs
+//! the PC game's draws. A time's list is the scene of the last frame at or before it, drawn at the time itself.
 //!
-//! A time may name the two tween passes before it and its reveal time, `ms@prev@prevprev@reveal`: the window's
-//! elements land two passes late. A pass not named is one [`engine::PASS`] before the next, and a reveal not named is
-//! the frame's own time.
+//! A time may name the two tween passes before it and its reveal time, `ms@prev@prevprev@reveal`, because the window's
+//! elements are drawn two passes late. A pass not named is one [`engine::PASS`] before the next, and a reveal not
+//! named is the frame's own time.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -185,11 +185,11 @@ impl Key {
 
 const CLICK_AFTER: Micros = 1_000_000;
 
-/// `--drawlist <file> --at-pages`: at each `_ms_page` and `_ms_pause` call, a `page_key` line keyed as the PC recorder
-/// keys its `page` record, then the draw list of the frame after the call.
+/// `--drawlist <file> --at-pages`: at each `_ms_page` and `_ms_pause` call, a `page_key` line keyed as the PC game's
+/// recorder keys its `page` record, then the draw list of the frame after the call.
 ///
-/// With `--page-times <pc.jsonl>`, a page the PC's records hold stays on screen as long as the PC's did, so a fade or
-/// pan under it is caught at the same place.
+/// With `--page-times <pc.jsonl>`, a page in the recorder's file stays on screen as long as it did in the PC game, so
+/// a fade or pan under it is caught at the same place.
 pub struct Pages {
     out: BufWriter<File>,
     key: Key,
@@ -199,15 +199,14 @@ pub struct Pages {
     lines: String,
     holds: HashMap<Key, Micros>,
     every_frame: bool,
-    /// When the page last called turns: once it is recorded, and no sooner than the PC turned it.
+    /// When the page last called turns: once it is recorded, and no sooner than the PC game turned it.
     turn_at: Option<Micros>,
     first_page: Option<u64>,
     skip_after_page: Option<u64>,
     skip_until: Option<Key>,
     released: bool,
     click_at: Option<Micros>,
-    /// A page too long for the window types on over further screens, each turned by its own click and none by a page
-    /// call.
+    /// A page too long for the window goes on over further screens. A click turns each of them, without a page call.
     was_revealed: bool,
 }
 
@@ -276,7 +275,7 @@ impl Pages {
         skip_after_page: Option<u64>,
         skip_until: Option<Key>,
     ) -> Result<Self, String> {
-        // A key no PC page has would never let the skip go.
+        // With a key no recorded page has, the skip button would never be released.
         if let Some(until) = skip_until
             .as_ref()
             .filter(|until| !holds.is_empty() && !holds.contains_key(until))
@@ -310,8 +309,8 @@ impl Pages {
         })
     }
 
-    /// Puts `skip`'s next page turn off until the PC turned the page, and holds its button as `--skip-after-page` and
-    /// `--skip-until` say. True asks for the click that turns the page on.
+    /// Delays `skip`'s next page turn until the PC game turned the page, and holds its button as `--skip-after-page`
+    /// and `--skip-until` say. Returns true to ask for the click that turns the page.
     pub fn steer(&mut self, skip: &mut engine::Skip, frame: u64) -> bool {
         if let Some(due) = self.turn_at {
             skip.turn_at(due);
@@ -336,8 +335,8 @@ impl Pages {
     }
 
     /// Writes the page calls of the frame before `frame`, which drew `list`, and keeps this frame's for the next. A
-    /// call made while the page still types waits for the frame that shows it `revealed`: the PC's script reaches the
-    /// call only once the reveal ends.
+    /// call made while the page still types waits for the frame that shows it `revealed`, because the PC game's script
+    /// reaches the call only once the reveal ends.
     pub fn frame(
         &mut self,
         frame: u64,

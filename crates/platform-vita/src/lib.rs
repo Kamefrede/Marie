@@ -54,8 +54,10 @@ use vitasdk_sys::{
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
-    /// The call returned the negative `code`.
-    Sce { call: &'static str, code: i32 },
+    Sce {
+        call: &'static str,
+        code: i32,
+    },
     /// The input or a returned object was unusable.
     Invalid(&'static str),
     /// libshacccg's diagnostics.

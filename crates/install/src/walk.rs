@@ -292,7 +292,7 @@ fn played() -> Shown {
     }
 }
 
-/// A label entered again with the same variables runs the same way.
+/// A label entered again with the same variables runs the same way, so the walk compares this hash.
 fn memory_hash(vm: &Vm<'_>) -> u64 {
     let mut hasher = std::hash::DefaultHasher::new();
     vm.state().memory.hash(&mut hasher);

@@ -1,5 +1,5 @@
-//! The standard library gives UTC alone, and this crate holds no unsafe code to call the system's own functions, so
-//! the system's date command gives the zone.
+//! The standard library gives only UTC, and this crate holds no unsafe code to call the system's own functions, so the
+//! system's date command gives the time zone.
 
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};

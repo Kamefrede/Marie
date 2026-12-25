@@ -29,7 +29,8 @@ fn main() {
     let mut renderer = render_wgpu::Renderer::headless(render_wgpu::Grid::Pc).unwrap();
     let texture = renderer.upload(1, 1, &[255; 4]).unwrap();
     let corners = [[0.0, 2.0, 3.0, 5.0], [957.0, 539.0, 960.0, 542.0]];
-    // Drawn through a capture: it is the PC's size too, so its texels land 1:1 and the frame reads back exactly.
+    // Drawn through a capture, which is the PC game's size too, so its texels land 1:1 and the frame reads back
+    // exactly.
     let mut old = quad(Source::Capture(SLOT), [0.0, 2.0, 960.0, 542.0]);
     old.uv = [0.0, 2.0 / 544.0, 1.0, 542.0 / 544.0];
     let list = DrawList {

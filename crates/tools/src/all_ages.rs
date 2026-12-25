@@ -24,7 +24,7 @@ struct Case {
     adult_start: Option<&'static str>,
     at: u32,
     resume: u32,
-    /// Where the pages compared end: the code after it is another scene's.
+    /// Where the compared pages end, because the code after this address belongs to another scene.
     until: u32,
 }
 
@@ -329,7 +329,7 @@ fn check(
     Ok((text, sound))
 }
 
-/// The appended code starts at the first label past the script's own last function.
+/// `r_we` is the first block the splice adds, so the added code starts at its label.
 fn first_copied(exec: &Exec) -> Result<usize, String> {
     exec.labels
         .iter()

@@ -1,4 +1,5 @@
-//! `game.dat`, a LIBP archive of every game file the Vita opens, in the copy the PC's mount order makes win.
+//! `game.dat`, a LIBP archive of every game file the Vita opens. Of files at the same path it holds the one from the
+//! archive the PC game mounts last.
 
 use std::fs::{self, File};
 use std::io::{BufWriter, Write as _};
@@ -19,8 +20,8 @@ pub(crate) const SOURCE: &str = "marie-source";
 
 /// A `WebM` keeps a zero-byte entry, since `res::picture::find` tells a movie by its name in the index.
 ///
-/// A DZI's full-size tiles stay whole: the Vita decodes exact texels from them to replace a BC pack. Screens pack
-/// exact already, so their tiles go.
+/// A DZI's full-size tiles stay whole: the Vita decodes uncompressed texels from them to replace a block-compressed
+/// pack. The packs of the screens' pictures are uncompressed already, so their tiles are dropped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kept {
     Whole,
@@ -353,7 +354,7 @@ mod tests {
             vec![super::KEY, super::KEY],
         )
         .unwrap();
-        // The made-up archives are `game.dat`s: their own hash is not a game file.
+        // The generated archives are `game.dat`s, and their own hash is not a game file.
         let files = editions
             .index()
             .iter()

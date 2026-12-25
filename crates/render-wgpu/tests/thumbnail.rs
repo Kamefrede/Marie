@@ -1,5 +1,5 @@
-//! A save slot's 213x160 thumbnail against the PC's read: a 256x256 texture of two levels, trilinear at the LOD of the
-//! larger texels-per-pixel, sampled at the pixel's corner half a texel on.
+//! A save slot's 213x160 thumbnail against the way the PC game samples it: a 256x256 texture of two levels, trilinear
+//! at the LOD of the larger texels-per-pixel, sampled at the pixel's corner half a texel on.
 
 use codec::tiles::{Level, whole};
 use gfx::{HEIGHT, Renderer as _, WIDTH};
@@ -24,7 +24,7 @@ fn noise() -> Vec<u8> {
         .collect()
 }
 
-/// Texel centres at `i + 0.5`, wrapping as the PC's sampler does.
+/// Texel centres at `i + 0.5`, wrapping as the PC game's sampler does.
 fn bilinear(level: &Level, at: [f64; 2]) -> f64 {
     let [left, top] = at.map(|coordinate| (coordinate - 0.5).floor());
     let [across, down] = [at[0] - 0.5 - left, at[1] - 0.5 - top];

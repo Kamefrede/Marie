@@ -1,10 +1,8 @@
-//! The PC's `blur <n>` picture filter, baked into a decoded picture's straight RGBA8 bytes.
-
 /// Blurs `rgba`, `width` texels a row, in place: a Gaussian of `4 * trunc(n) + 1` integer taps, horizontal then
 /// vertical, clipped at the picture's edges.
 ///
 /// Colour averages only the taps whose alpha is above 0, so a transparent texel's colour never bleeds in. Every
-/// division truncates, as on the PC.
+/// division truncates, as in the PC game.
 pub fn blur(rgba: &mut [u8], width: usize, n: f32) {
     assert!(n >= 0.0, "blur amount {n} is negative");
     assert!(

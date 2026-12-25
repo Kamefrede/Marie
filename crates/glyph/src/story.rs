@@ -1,5 +1,5 @@
-//! The story text's glyphs: light-hinted outlines at quarter-pixel places across, one texel to a pixel, the shadow
-//! baked with each.
+//! The story text's glyphs: light-hinted outlines at quarter-pixel positions along the line, one texel to a pixel,
+//! each baked with its shadow.
 #![forbid(unsafe_code)]
 
 use core::ffi::c_long;

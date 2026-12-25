@@ -296,8 +296,8 @@ impl Player {
         }
     }
 
-    /// The engine leaves a skip on after a short press, as the Vita's R does. The PC's Ctrl does not, so its lift ends
-    /// the skip.
+    /// The engine leaves a skip on after a short press, as R on the Vita does. Ctrl in the PC game does not, so its
+    /// release ends the skip.
     fn hold_skip(&mut self, engine: &mut Engine<'_>) -> Result<(), String> {
         let ctrl = self.modifiers.control_key() && self.typing.is_none();
         let unread = ctrl && self.modifiers.shift_key();
@@ -313,7 +313,7 @@ impl Player {
         Ok(())
     }
 
-    /// The window's title shows the typing: the box shows only the text it was given.
+    /// The window's title shows the text as it is typed, because the box shows only the text it was opened with.
     fn open_typing(&mut self, window: &Window, engine: &Engine<'_>) {
         if self.typing.is_some() {
             return;

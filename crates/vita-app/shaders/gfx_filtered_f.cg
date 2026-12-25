@@ -1,13 +1,13 @@
-// Bakes one texel through the PC's inv or col filter. vParameter is kind (1 inv, 2 col) | weight << 3, and `table` is
-// col's 256x1 table. Every value is a float: bytes must come out exact.
+// Runs one texel through the PC game's inv or col filter. vParameter is kind (1 inv, 2 col) | weight << 3, bit 2 is
+// not used here, and `table` is col's 256x1 table. Every value is a float, because the output bytes must be exact.
 float3 div255(float3 t)
 {
     float3 q = t / 255.0;
     return sign(q) * floor(abs(q));
 }
 
-// The PC's trunc(0.298912 r + 0.586611 g + 0.114478 b), in parts each exact in a float. One float sum is a step low at
-// 57 colours.
+// The PC game's trunc(0.298912 r + 0.586611 g + 0.114478 b), summed in parts that are each exact in a float. A single
+// float sum comes out one too low for 57 colours.
 float luminance(float3 c)
 {
     float hundreds = dot(c, float3(298.0, 586.0, 114.0));

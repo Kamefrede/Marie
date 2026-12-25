@@ -30,7 +30,7 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// Class 0 is a scenario variable, 3 a global flag and 4 a native, whose address is its function id.
+/// Class 0 is a scenario variable, 3 a global flag and 4 a native function, whose address is its function id.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Variable {
     pub name: String,
@@ -45,7 +45,7 @@ pub struct Variable {
 pub struct Function {
     pub name: String,
     pub id: u32,
-    /// 0 for a native.
+    /// 0 for a native function.
     pub offset: u32,
 }
 

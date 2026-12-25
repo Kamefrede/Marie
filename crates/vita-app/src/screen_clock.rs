@@ -26,8 +26,8 @@ impl ScreenClock {
         }
     }
 
-    /// A frame the engine jumped to restarts the clock. So does a suspend, through which the count may stand still,
-    /// run on or start over.
+    /// A frame the engine jumped to restarts the clock. So does a suspend, during which the vblank count may stand
+    /// still, run on or start over.
     pub fn pace(&mut self, frame: u64, vblank: i32, worked_us: u64) -> Pace {
         let passed = u64::try_from(vblank.wrapping_sub(self.woke));
         let slept = passed.map_or(true, |vblanks| {

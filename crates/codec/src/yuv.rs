@@ -1,4 +1,4 @@
-//! A movie frame's YUV 4:2:0 planes to RGBA8, as the PC's `yuv.fx` shader draws them.
+//! A movie frame's YUV 4:2:0 planes to RGBA8, as the PC game's `yuv.fx` shader draws them.
 
 pub struct Planes<'a> {
     pub width: usize,
@@ -39,8 +39,8 @@ pub fn to_rgba(picture: &Planes<'_>, rgba: &mut Vec<u8>) {
     }
 }
 
-/// The PC's movie preview drawn into a `to_width` x `to_height` box. The PC point-samples every plane, and its quad
-/// lands half a texel right and one row up.
+/// The PC game's movie preview drawn into a `to_width` x `to_height` box. That game point-samples every plane, and its
+/// quad lands half a texel right and one row up.
 pub fn point_sample(picture: &Planes<'_>, to_width: usize, to_height: usize, rgba: &mut Vec<u8>) {
     let [width, height] = [picture.width, picture.height];
     let [chroma_width, chroma_height] = [width.div_ceil(2), height.div_ceil(2)];

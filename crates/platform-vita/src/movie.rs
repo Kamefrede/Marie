@@ -1,5 +1,5 @@
-//! Movie playback through `SceAvPlayer`. The player's clock runs as fast as its audio frames are taken. The system has
-//! one BGM port, the mixer's, so a film's sound goes to a MAIN one.
+//! Movie playback through `SceAvPlayer`. The player's clock advances as its audio frames are taken. The system has one
+//! BGM port, which the mixer uses, so a film's sound goes to a MAIN port.
 
 use core::ffi::{c_char, c_int, c_void};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -52,13 +52,13 @@ unsafe extern "C" {
 /// `SceAvPlayer` keeps its state in module globals, so only one [`Movie`] may be open.
 static OPEN: AtomicBool = AtomicBool::new(false);
 
-/// The power callback pauses it as the app is suspended ([`hold`]).
+/// Here so that [`hold`] can pause it from the power callback.
 static PLAYER: Mutex<Option<Player>> = Mutex::new(None);
 
 struct Player {
     handle: SceAvPlayerHandle,
     paused: bool,
-    /// Paused by [`hold`], until the movie is paused or resumed.
+    /// Paused by [`hold`], and not paused or resumed by the app since.
     held: bool,
 }
 
@@ -66,7 +66,7 @@ fn player() -> MutexGuard<'static, Option<Player>> {
     PLAYER.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// A suspend may leave the player's clock running.
+/// Pauses the player before a suspend, which may otherwise leave its clock running.
 pub fn hold() {
     if let Some(player) = player().as_mut().filter(|player| !player.paused) {
         // SAFETY: the handle is live while it is in `PLAYER`.
@@ -89,7 +89,7 @@ const SOURCE_NAME: &core::ffi::CStr = c"movie.mp4";
 pub struct SoundRoute {
     /// The port's type and rate.
     port: Option<(SceAudioOutPortType, u32)>,
-    /// Whether sound that no port takes is still taken from the player at its own pace.
+    /// Whether sound without a port is still taken from the player at the pace it would play.
     is_paced: bool,
 }
 
@@ -123,10 +123,10 @@ struct Files {
 
 static POOL: FilmPool = FilmPool::new();
 
-/// For an emulator's run, whose decoder asks for less memory than the Vita's.
+/// Set under `Vita3K`, whose decoder asks for less memory than the Vita's, to give it the Vita's amount.
 static VITA_SIZES: AtomicBool = AtomicBool::new(false);
 
-/// The decoder's work block, by `Vita3K`'s size query and by the Vita's.
+/// The size of the decoder's work block, as `Vita3K` asks for it and as the Vita does.
 const EMULATED_DECODER: usize = 4 << 20;
 const VITA_DECODER: usize = 15 << 20;
 
@@ -187,7 +187,7 @@ struct AudioStats {
     frames: AtomicU32,
     /// In the player's ms.
     position_ms: AtomicU64,
-    /// Sample frames handed to the port.
+    /// Samples per channel handed to the port.
     samples: AtomicU64,
     first: Mutex<Option<AudioFormat>>,
     error: Mutex<Option<String>>,
@@ -245,9 +245,9 @@ struct AudioFeed {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlayerState {
     Free,
-    /// Plays a film, or holds one opened ahead.
+    /// A film plays, or is opened ahead and waits.
     Open,
-    /// The last film's player closes, or its frames still take up the pool.
+    /// The last film's player is closing, or its frames still take up the pool.
     Closing,
 }
 
@@ -257,7 +257,7 @@ fn closing() -> MutexGuard<'static, Option<JoinHandle<()>>> {
     CLOSING.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Only one may be open at a time. Drop it only once the GPU finished every frame that sampled one of its own.
+/// Only one may be open at a time. Drop it only once the GPU finished every frame that sampled one of the movie's.
 pub struct Movie {
     handle: SceAvPlayerHandle,
     audio: AudioFeed,
@@ -524,7 +524,7 @@ impl Movie {
 }
 
 impl Movie {
-    /// Call it before the pictures take the pool's addresses.
+    /// Takes the pool's memory. Call it before the pictures take its addresses.
     pub fn reserve() -> Result<(), Error> {
         film_memory().map(drop)
     }
@@ -533,7 +533,6 @@ impl Movie {
         VITA_SIZES.store(true, Ordering::Relaxed);
     }
 
-    /// It never waits.
     #[must_use]
     pub fn player() -> PlayerState {
         if OPEN.load(Ordering::Acquire) {
@@ -679,7 +678,7 @@ fn feed_audio(
     stats: &AudioStats,
 ) {
     let mut port: Option<FilmPort> = None;
-    // When the sound no port took would have played out.
+    // The time at which the sound taken without a port would have finished playing.
     let mut unheard_until = 0;
     let fail = |error: String| {
         stats

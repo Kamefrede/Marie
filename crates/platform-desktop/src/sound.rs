@@ -19,7 +19,7 @@ use track::Track;
 /// The rate of most of the game's sound files. The rest are resampled to it.
 const WAV_RATE: u32 = 44_100;
 pub const WAV_FRAME: usize = WAV_RATE as usize / 30;
-/// Keeps the lane from running dry behind the decoder.
+/// Keeps the movie's lane from running dry while its sound decodes.
 const MOVIE_LEAD_MS: u32 = 250;
 const CHUNK: u64 = 64 * 1024;
 
@@ -37,7 +37,7 @@ enum MovieSound {
 }
 
 pub struct Sound<W> {
-    /// Waiting for a movie's whole track gives the same sound on every run.
+    /// Whether to wait for a movie's whole track, which gives the same sound on every run.
     pub waits: bool,
     rate: u32,
     vfs: Arc<Vfs<Archives>>,
@@ -234,7 +234,8 @@ impl<W: std::io::Write> Sound<W> {
 
     fn start_preview(&mut self, frame: u64, path: &str) -> Result<(), String> {
         let path = format!("data/{path}");
-        // The preview's picture shows from this frame on: left as the movie shown, its end next frame would stop the lane.
+        // The preview's picture shows from this frame on. If the preview counted as the movie shown, its end next
+        // frame would stop the lane.
         self.movie = None;
         let sound = self.start_movie(frame, "Preview", &path, 0)?;
         self.preview = Some((path, sound));
@@ -255,7 +256,7 @@ impl<W: std::io::Write> Sound<W> {
         Ok(())
     }
 
-    /// The track plays once: a looping movie's second round is silent.
+    /// The track plays once, so a looping movie is silent from its second round on.
     fn start_movie(
         &mut self,
         frame: u64,
@@ -357,7 +358,7 @@ impl<W: std::io::Write> Sound<W> {
                 )
                 .map_err(|error| error.to_string());
             }
-            // The test's clip comes after the screen sounds' (`audio::system_se::load`).
+            // The clip of the sound effect test comes after the screen sounds (`audio::system_se::load`).
             Audio::SeTest => {
                 return self
                     .feeder
@@ -378,7 +379,7 @@ impl<W: std::io::Write> Sound<W> {
                 Some(volume),
                 audio::millis_frames(rise_ms, self.rate),
             ),
-            // A key wait's cut leaves the channel faded to 0.
+            // A key wait may have faded the channel to 0.
             Audio::Voice { name, volumes } => {
                 let path = voice_path(&name);
                 self.make_way_for_voice(path.as_deref(), volumes);

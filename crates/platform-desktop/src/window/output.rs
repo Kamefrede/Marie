@@ -70,7 +70,7 @@ impl Output {
         }
     }
 
-    /// The mix still runs in silence, for the script waits on its voices.
+    /// The mix goes on without a device, because the script waits for its voices to end.
     pub fn wants(&self) -> usize {
         if self.stream.is_none() {
             return FRAME;

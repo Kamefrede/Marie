@@ -1,4 +1,5 @@
-//! Draws a `<cg wipe='shade'>` on the PC's grid from two PC grabs and compares it with a PC grab of the shade.
+//! Draws a `<cg wipe='shade'>` on the PC game's pixel grid from two of its screenshots and compares it with its
+//! screenshot of the shade.
 //!
 //! Usage: `shade_pc <old.ppm> <new.ppm> <out dir> <steps>:<alpha>:<pc.ppm>...`
 
@@ -98,7 +99,8 @@ fn main() -> Result<(), String> {
         for (index, &time) in times.iter().enumerate() {
             if index == last {
                 let overlap = scene.overlap.as_mut().ok_or("the shade ended")?;
-                // A constant tween has no length, and the shade would end: hold the PC's alpha over a long one.
+                // A constant tween has no length, and the shade would end at once, so the alpha is held over a long
+                // tween.
                 let progress = 1.0 - (f32::from(alpha) + 0.5) / 255.0;
                 overlap.progress = Tween {
                     start: 0,

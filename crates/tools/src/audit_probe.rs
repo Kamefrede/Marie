@@ -1,4 +1,4 @@
-//! Compares what a reader can do on a split page's screens with an unbroken read.
+//! Compares what a reader can do on the screens of a page too long for one with a read without interruptions.
 
 use std::path::Path;
 

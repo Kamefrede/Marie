@@ -1,4 +1,4 @@
-//! A `<cg wipe='shade'>` over two made-up pictures, so the shade is compared without game data.
+//! A `<cg wipe='shade'>` over two generated pictures, so the shade is compared without game data.
 
 use gfx::{Blend, CaptureSlot, HEIGHT, Renderer, WIDTH};
 use scene::{Content, Layer, Micros, Scene, Tile, Tween};

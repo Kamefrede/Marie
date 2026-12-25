@@ -100,7 +100,7 @@ pub struct Free {
 }
 
 /// What newlib reserves for `malloc` at boot. A long skip needs about 50 MiB, and each MiB more here is one less for
-/// pictures. It sits beside [`free_memory`], which every app calls, so that the linker keeps it.
+/// pictures. It stands beside [`free_memory`], which every app calls, so that the linker keeps it.
 #[unsafe(no_mangle)]
 #[used]
 static _newlib_heap_size_user: usize = HEAP_BYTES;
@@ -159,7 +159,7 @@ pub struct GpuBlock {
     base: *mut c_void,
     size: usize,
     mapping: Mapping,
-    /// The pool [`TEXTURES`] counts a texture's block in.
+    /// The pool whose count in [`TEXTURES`] includes this block.
     counted: Option<Pool>,
     /// Only for the two USSE mappings.
     pub usse_offset: u32,
@@ -179,7 +179,7 @@ static TEXTURES: TextureMemory<GpuBlock> = TextureMemory::new(usize::MAX);
 /// About 30 frames. An evicted picture's memory comes back two frames after the last one that drew it.
 const EVICTION_WAIT: Duration = Duration::from_secs(1);
 
-/// Past `bytes` of main memory, textures take CDRAM.
+/// Once textures take `bytes` of main memory, new ones go to CDRAM.
 pub fn set_texture_budget(bytes: usize) {
     TEXTURES.set_budget(bytes);
 }
@@ -188,7 +188,7 @@ pub fn take_wanted_texture_bytes() -> usize {
     TEXTURES.take_wanted()
 }
 
-/// The most the kernel takes for a texture's block of `bytes`, whichever pool it comes from.
+/// The most memory the kernel takes for a texture of `bytes`, whichever pool it comes from.
 #[must_use]
 pub fn texture_block_bytes(bytes: usize) -> usize {
     Pool::Main
@@ -196,12 +196,12 @@ pub fn texture_block_bytes(bytes: usize) -> usize {
         .max(Pool::Cdram.block_bytes(bytes))
 }
 
-/// In the kernel's bytes.
+/// In bytes as the kernel rounds them.
 pub fn texture_stats() -> texture_memory::Stats {
     TEXTURES.stats()
 }
 
-/// Returns a few MiB of kept blocks to the kernel. Call it from the frame thread, once a frame.
+/// Returns a few MiB of unused texture blocks to the kernel. Call it from the frame thread, once a frame.
 pub fn tidy_texture_blocks() {
     TEXTURES.tidy(&Gpu);
 }
@@ -211,7 +211,7 @@ pub fn give_back_texture_blocks() {
     TEXTURES.give_back_all(&Gpu);
 }
 
-/// What a texture's block does when neither pool has room.
+/// What a request for texture memory does when neither pool has room.
 #[derive(Clone, Copy)]
 pub enum Patience {
     /// Waits for the frame thread to evict pictures, so never on the frame thread.
@@ -243,7 +243,8 @@ impl Kernel for Gpu {
             Pool::Main => Kind::Uncached,
             Pool::Cdram => Kind::Cdram,
         };
-        // Every texture's block is mapped alike, so a kept picture's block can become a copy the GPU draws into.
+        // Every texture's block is mapped for writing, because a block may later be used for a copy the GPU draws
+        // into.
         GpuBlock::map(kind, bytes, Mapping::ReadWrite)
     }
 
@@ -369,7 +370,7 @@ impl GpuBlock {
 impl Drop for GpuBlock {
     fn drop(&mut self) {
         if let Some(pool) = self.counted.take() {
-            // The block lives on in the account, which drops it uncounted.
+            // `TEXTURES` keeps the block for a later texture, and frees it with `counted` unset.
             TEXTURES.give(pool, self.size, Self { ..*self });
             return;
         }

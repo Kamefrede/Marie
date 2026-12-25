@@ -10,6 +10,7 @@
 //! - `draw FILE WIDTH HEIGHT FRAMES`
 //! - `scene ARCHIVE_SET PICTURE LEVEL DECODER [BGM]`
 //! - `audio FILE DECODER`
+//! - `grain ARCHIVE_SET FILE LOAD GRAINS`
 //! - `film VARIANT FILE SECONDS`
 //! - `movie FILE SECONDS`
 //! - `glyphs FONT TRACE DIR`
@@ -21,6 +22,8 @@
 //! - `inflate VARIANT SET CHUNK_BYTES BGM FILE...`
 //! - `mips VARIANT LAYERS FRAMES [FORMAT]`
 //! - `frame FILE VARIANT FORMAT FRAMES`
+//! - `exact ARCHIVE_SET PICTURE QUADS BGM FRAMES`
+//! - `bc1 FRAMES`
 //! - `crossfade CHARACTERS fading|still FRAMES`
 //! - `picture plain|inv|col FRAMES`
 
@@ -67,7 +70,7 @@ mod vita {
     const CORE_2: i32 = 0x40000;
     const IO_PRIORITY: i32 = 140;
     const DECODER_PRIORITY: i32 = 160;
-    /// Above the decoders and I/O: the lane must answer the port every grain.
+    /// Above the decoders and I/O, because the audio thread must fill the port on every grain.
     const AUDIO_PRIORITY: i32 = 64;
     const MAX_JPEG_BYTES: usize = 256 * 1024;
 
@@ -1322,8 +1325,8 @@ mod vita {
 
     /// The archives plus prepared tile files: `pictures/<picture>/<level>/<NN>.<ext>`.
     ///
-    /// Each read opens its tile file and closes it again: a level can have more tile files than the descriptors a Vita
-    /// process may hold open at once.
+    /// Each read opens its tile file and closes it again, because a level can have more tile files than a Vita process
+    /// may hold open at once.
     struct BenchStore<'a> {
         vfs: &'a Vfs<Archives>,
         ext: &'static str,

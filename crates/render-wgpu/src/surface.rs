@@ -178,7 +178,7 @@ impl Surface {
         self.target.configure(&renderer.device, &self.config);
     }
 
-    /// A window that takes no frame now (hidden, resized since) misses this one.
+    /// A window that takes no frame now, because it is hidden or was resized, misses this one.
     pub fn present(&self, renderer: &Renderer) -> Result<(), String> {
         let texture = match self.target.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(texture)

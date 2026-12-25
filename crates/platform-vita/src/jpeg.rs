@@ -187,23 +187,23 @@ impl ProbeMemory {
     }
 }
 
-/// `decode` is set only when `output_info` passed.
+/// `decode` is set only when `sceJpegGetOutputInfo` succeeded.
 pub struct ProbeOutcome {
     pub output_info: i32,
     pub width: u16,
     pub height: u16,
     pub output_size: u32,
     pub decode: Option<i32>,
-    /// The planes start zeroed, so 0 means the decoder wrote nothing.
+    /// The planes are zeroed before the decode, so 0 means the decoder wrote nothing.
     pub ycbcr_nonzero: usize,
 }
 
-/// A whole unit of every probed memory type.
+/// 1 MiB is a multiple of the allocation unit of every memory type probed.
 const PROBE_BLOCK: usize = 1024 * 1024;
 const PROBE_YCBCR_OFFSET: usize = PROBE_BLOCK / 2;
 
-/// Puts the input `input_offset` bytes into a block of `memory`. The probed calls' codes are in the outcome instead of
-/// being errors.
+/// Puts the input `input_offset` bytes into a block of `memory`. The codes the firmware returns are in the outcome,
+/// not in the error.
 pub fn probe(
     file: &[u8],
     memory: ProbeMemory,

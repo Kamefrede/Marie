@@ -9,7 +9,8 @@ pub fn among(roots: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
     roots.into_iter().filter(|root| is_card(root)).collect()
 }
 
-/// Every card that can run Marie has an installed program: `VitaShell`, which connects it, is one itself.
+/// A card that can run Marie has at least one installed program, because `VitaShell`, which connects the card to the
+/// PC, is one itself.
 fn is_card(root: &Path) -> bool {
     children(&root.join("app"))
         .iter()

@@ -27,7 +27,7 @@ pub const MAIN_FLOOR: usize = 32 << 20;
 pub const CDRAM_FLOOR: usize = 12 << 20;
 pub const KEPT: usize = 32 << 20;
 pub const KEPT_FLOOR: usize = 32 << 20;
-/// Takes some 2 to 3 ms of the frame.
+/// Returning this much takes some 2 to 3 ms of the frame.
 pub const RETURNED_A_FRAME: usize = 4 << 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,7 +69,8 @@ pub trait Kernel {
 #[derive(Debug, PartialEq, Eq)]
 pub struct NoRoom<E>(pub Option<E>);
 
-/// In the kernel's bytes. A kept block is only in `main_kept` or `cdram_kept`.
+/// In bytes as the kernel rounds them. A kept block is one no texture uses, still mapped, and counts only in
+/// `main_kept` or `cdram_kept`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Stats {
     pub main: usize,
@@ -166,7 +167,7 @@ impl<B> TextureMemory<B> {
         })
     }
 
-    /// For a copy the picture can do without: a refusal evicts nothing and is no failure.
+    /// For a copy the picture can do without. A refusal evicts nothing and does not count as a failure.
     pub fn take_spare<K: Kernel<Block = B>>(
         &self,
         kernel: &K,
@@ -202,8 +203,8 @@ impl<B> TextureMemory<B> {
     fn wait_for_room(&self, bytes: usize, given: u64, first: bool, left: Duration) -> bool {
         let mut account = self.lock();
         account.stats.waits += usize::from(first);
-        // A block that came back since the refusal, or is on its way to the kernel, is tried first: asking all the
-        // same would evict one picture too many.
+        // A block that came back since the refusal, or is on its way to the kernel, is tried first. Asking for room
+        // anyway would evict one picture too many.
         if account.given == given && !account.returning() {
             account.wanted = account.wanted.max(Pool::Main.block_bytes(bytes));
         }
@@ -221,7 +222,7 @@ impl<B> TextureMemory<B> {
         std::mem::take(&mut self.lock().wanted)
     }
 
-    /// `bytes` is as the kernel counted them. The GPU must no longer read the block.
+    /// `bytes` is the size the kernel rounded to. The GPU must no longer read the block.
     pub fn give(&self, pool: Pool, bytes: usize, block: B) {
         let mut account = self.lock();
         *account.held(pool) -= bytes;
@@ -233,8 +234,8 @@ impl<B> TextureMemory<B> {
         self.freed.notify_all();
     }
 
-    /// For the frame thread, once a frame. Returns to the kernel what a pool lacks to [`KEPT_FLOOR`], then what is
-    /// kept past [`KEPT`], [`RETURNED_A_FRAME`] in all.
+    /// For the frame thread, once a frame. Returns kept blocks to the kernel, at most [`RETURNED_A_FRAME`]: first
+    /// until each pool has [`KEPT_FLOOR`] free, then those past [`KEPT`].
     pub fn tidy<K: Kernel<Block = B>>(&self, kernel: &K) {
         let mut left = RETURNED_A_FRAME;
         for pool in [Pool::Main, Pool::Cdram] {
@@ -259,7 +260,7 @@ impl<B> TextureMemory<B> {
         returned
     }
 
-    /// The bytes count as kept until the kernel has them, so no other thread takes them for free before.
+    /// The bytes count as kept until the kernel has them, so no other thread takes them for free too early.
     fn release<K: Kernel<Block = B>>(&self, kernel: &K, blocks: Vec<Kept<B>>) {
         if blocks.is_empty() {
             return;
@@ -274,8 +275,8 @@ impl<B> TextureMemory<B> {
         self.freed.notify_all();
     }
 
-    /// The account is unlocked while the kernel makes a block: that takes about 16 ms a MiB, and the frame thread asks
-    /// the account each frame.
+    /// The account is unlocked while the kernel makes a block, because that takes about 16 ms a MiB and the frame
+    /// thread uses the account each frame.
     fn make<K: Kernel<Block = B>>(
         &self,
         kernel: &K,
@@ -296,7 +297,7 @@ impl<B> TextureMemory<B> {
         Err(NoRoom(refusal))
     }
 
-    /// Kept blocks go back first where they take the new one's room, or its addresses.
+    /// Kept blocks go back to the kernel first when they take up the room or the addresses the new one needs.
     fn make_in<K: Kernel<Block = B>>(
         &self,
         kernel: &K,
@@ -315,7 +316,7 @@ impl<B> TextureMemory<B> {
             account.making[pool as usize] -= bytes;
             let error = match made {
                 Ok(block) => {
-                    // A load refused meanwhile may have counted these bytes twice: it tries again.
+                    // A load refused meanwhile may have counted these bytes twice, so it must try again.
                     account.given += 1;
                     account.count_block();
                     drop(account);
@@ -364,13 +365,13 @@ impl<B> Account<B> {
         Room::Reserved
     }
 
-    /// A block on its way to the kernel is counted still, and in no thread's reach.
+    /// Whether a block is on its way to the kernel. Such a block still counts as kept, but no thread can take it.
     fn returning(&self) -> bool {
         let kept: usize = self.kept.iter().map(|kept| kept.bytes).sum();
         self.stats.main_kept + self.stats.cdram_kept > kept
     }
 
-    /// Never a larger block, so what a picture takes stays what the pictures' own budget counts.
+    /// Never returns a larger block, so what a picture takes stays what the residency counts for it.
     fn reuse(&mut self, bytes: usize) -> Option<(B, Pool)> {
         let at = [Pool::Main, Pool::Cdram].into_iter().find_map(|pool| {
             let bytes = pool.block_bytes(bytes);
@@ -394,8 +395,8 @@ impl<B> Account<B> {
         stats.blocks_peak = stats.blocks_peak.max(stats.blocks);
     }
 
-    /// The smallest block that is enough, else the largest first, so the many small blocks the frame thread's bakes
-    /// take stay longest.
+    /// The smallest block that is enough, else the largest first, so that the many small blocks used for filtered
+    /// copies are kept longest.
     fn take_kept(&mut self, pool: Pool, bytes: usize) -> Vec<Kept<B>> {
         let mut taken = Vec::new();
         let mut left = bytes;
@@ -417,7 +418,8 @@ impl<B> Account<B> {
         taken
     }
 
-    /// The largest first: a picture's block seldom fits another, and the bakes' small ones do.
+    /// The largest first, because a picture's block seldom fits another picture, while the small blocks of filtered
+    /// copies are often reused.
     fn take_spare_kept(&mut self, bytes: usize) -> Vec<Kept<B>> {
         let mut taken: Vec<Kept<B>> = Vec::new();
         let mut kept_bytes = self.stats.main_kept + self.stats.cdram_kept;

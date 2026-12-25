@@ -1,4 +1,4 @@
-//! Never the game's own folder, where the PC keeps its saves.
+//! Never the game's own folder, where the PC game keeps its saves.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -12,7 +12,7 @@ pub fn pick(asked: Option<PathBuf>, game: &Path) -> Result<PathBuf, String> {
     let game = game
         .canonicalize()
         .map_err(|error| format!("{}: {error}", game.display()))?;
-    // The folder may not exist yet: its nearest existing parent says where it will be.
+    // The folder may not exist yet, so its nearest existing parent tells where it will be.
     let inside = saves
         .ancestors()
         .find_map(|parent| parent.canonicalize().ok())

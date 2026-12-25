@@ -1,10 +1,10 @@
-//! The draw-list record, in the PC's 1280x720 back-buffer pixels, with blends as D3D9 render states.
+//! The draw-list record, in the pixels of the PC game's 1280x720 back buffer, with blends as D3D9 render states.
 
 use std::fmt::Write as _;
 
 use gfx::{Blend, DrawList, Filter, Program, Quad, Source, Target};
 
-/// PC pixels per display pixel: the 960x540 picture area is the PC's 1280x720 back buffer.
+/// PC pixels per display pixel: the 960x540 picture area is the PC game's 1280x720 back buffer.
 const PC_SCALE: f32 = 4.0 / 3.0;
 const AREA_TOP: f32 = 2.0;
 const AREA_HEIGHT: f32 = 540.0;
@@ -137,7 +137,7 @@ fn write_quad(
     );
 }
 
-/// The PC captures the back buffer, which is the picture area alone.
+/// The PC game captures the back buffer, which is the picture area alone.
 fn pc_capture_v(v: f32) -> f32 {
     #[allow(
         clippy::cast_possible_truncation,

@@ -301,7 +301,7 @@ mod tests {
             }
             body
         };
-        // 33 ms is 506.88 ticks at 15,360 a second: the muxer rounds each time to a tick.
+        // 512 ticks at 15,360 a second are one frame at 30 frames a second.
         let stts = mp4_box(*b"stts", &entries(&[(2, 512), (1, 1_024), (1, 512)]));
         let track = |stbl: Vec<u8>| {
             let minf = mp4_box(*b"minf", &mp4_box(*b"stbl", &stbl));

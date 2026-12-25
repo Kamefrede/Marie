@@ -1,5 +1,3 @@
-//! The `film` step's variants: what may set the pace of `SceAvPlayer`'s clock.
-
 pub const HEADER: &str =
     "clock_us,count,shown,video_ms,player_ms,audio_frames,audio_samples,takes,act\n";
 

@@ -12,7 +12,7 @@ pub struct Dzi<'a> {
 pub struct Level<'a> {
     pub cols: u32,
     pub rows: u32,
-    /// Row-major. `None` is a fully transparent tile with no file.
+    /// Row-major. `None` is a fully transparent tile, which has no file.
     pub tiles: Vec<Option<&'a str>>,
 }
 

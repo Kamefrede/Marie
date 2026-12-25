@@ -1,5 +1,3 @@
-//! The archives merged as the PC merges them: a later archive's file overrides an earlier one at the same path.
-
 use std::fs::File;
 use std::path::{Path, PathBuf};
 

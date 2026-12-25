@@ -1,4 +1,4 @@
-//! The PC's lookup order for a script's picture name.
+//! The PC game's lookup order for a script's picture name.
 
 use format::tf::{self, Framing};
 

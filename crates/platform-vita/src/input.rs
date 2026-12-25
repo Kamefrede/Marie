@@ -38,14 +38,14 @@ impl Buttons {
     }
 }
 
-/// `first` is in display pixels.
+/// `first` is in display pixels, and `None` when no finger touches the panel.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Touch {
     pub first: Option<[f32; 2]>,
     pub fingers: u32,
 }
 
-/// Both calls take up to 64.
+/// The most samples `sceCtrlReadBufferPositive` and `sceTouchRead` return at once.
 const BUFFERS: usize = 64;
 const BUFFERS_U32: u32 = 64;
 const BUFFERS_INT: i32 = 64;
@@ -99,7 +99,7 @@ impl Controls {
         Ok(new)
     }
 
-    /// As [`Controls::buttons`].
+    /// The touches at each sample since the last call, oldest first, as [`Controls::buttons`].
     pub fn touches(&mut self) -> Result<Vec<Touch>, Error> {
         // SAFETY: SceTouchData is plain data; all zero is a valid value.
         let mut samples: [SceTouchData; BUFFERS] = unsafe { core::mem::zeroed() };

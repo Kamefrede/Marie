@@ -45,8 +45,8 @@ impl PackLoad {
         self.inflate(chunk, memory, true)
     }
 
-    /// As [`PackLoad::push`], but each tile inflates in place in `memory`, which is slow on uncached memory. The art
-    /// benchmark measures it.
+    /// As [`PackLoad::push`], but each tile inflates in place in `memory`, which is slow on uncached memory. Only the
+    /// art benchmark calls it, to measure the difference.
     pub fn push_in_place(&mut self, chunk: &[u8], memory: &mut [u8]) -> Result<usize, String> {
         self.inflate(chunk, memory, false)
     }

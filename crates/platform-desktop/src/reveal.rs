@@ -1,4 +1,5 @@
-//! The PC recorder's reveal events for marie's page. They wait until the page clears, when its record count is known.
+//! The reveal events of a page, in the format of the PC game's recorder. They wait until the page clears, when the
+//! page's record count is known.
 
 use scene::text::Reveal;
 

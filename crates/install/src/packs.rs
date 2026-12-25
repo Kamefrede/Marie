@@ -25,7 +25,7 @@ const LOCK: &str = "converter.lock";
 /// Raise it when a build writes other packs or movies from the same archives, so a rerun replaces them.
 const VERSION: u32 = 1;
 
-/// A flash page, so a read crosses no more pages than from a file of its own.
+/// The page size of flash memory, so a read crosses no more pages than from a file of its own.
 const ALIGN: u64 = 16 * 1024;
 
 /// The longest file FAT32 holds.
@@ -392,7 +392,8 @@ impl<T> InOrder<T> {
     }
 }
 
-/// Two runs would write the same parts. The system frees the lock of a killed run.
+/// Holds a lock on the folder, because two runs at once would write the same files. The system frees the lock of a
+/// killed run.
 pub struct Alone {
     path: PathBuf,
     _lock: File,
@@ -402,7 +403,7 @@ impl Alone {
     pub fn in_folder(folder: &Path) -> Result<Self, String> {
         let path = folder.join(LOCK);
         let lock = File::create(&path).map_err(|error| crate::io_error(&path, &error))?;
-        // A disk that has no locks, as some network shares, gives another error and is written without one.
+        // A disk without locks, as some network shares are, gives another error, and the run goes on without one.
         if matches!(lock.try_lock(), Err(TryLockError::WouldBlock)) {
             return Err(format!(
                 "Another converter is writing into {}. Wait until it ends, or close it, and start again.",

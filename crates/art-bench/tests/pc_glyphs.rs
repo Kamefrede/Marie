@@ -1,4 +1,4 @@
-//! Renders every glyph the PC recorder captured and requires each to match the PC byte for byte.
+//! Renders every glyph the recorder captured from the PC game and requires each to match byte for byte.
 //!
 //! The font and the capture are game data, read from the paths in `MARIE_GLYPH_FONT` (the game's `.otf`),
 //! `MARIE_GLYPH_TRACE` (a recorder trace with glyph events) and `MARIE_GLYPH_DIR` (its folder of PGM files). The test

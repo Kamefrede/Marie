@@ -38,13 +38,14 @@ impl Unpacked {
 
 impl Drop for Unpacked {
     fn drop(&mut self) {
-        // Windows removes no open file.
+        // Windows cannot remove an open file.
         self.lock = None;
         let _ = fs::remove_dir_all(&self.folder);
     }
 }
 
-/// A converter stopped by closing its window cannot clean up. A folder without a lock file is being made.
+/// Removes the folders of converters stopped by closing their window, which could not clean up. A folder without a
+/// lock file is still being made.
 fn remove_abandoned(temporary: &Path) {
     let Ok(entries) = fs::read_dir(temporary) else {
         return;

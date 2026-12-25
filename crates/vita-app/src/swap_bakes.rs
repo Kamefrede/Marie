@@ -1,5 +1,6 @@
-//! The filtered copies an exact copy needs before it goes in under a load's black. A swap without them would bake them
-//! all in its own frame.
+//! An exact copy is an uncompressed picture that replaces a block-compressed one during the black screen of a load.
+//! The filtered copies it needs are made beforehand, one at a time, because making them all in the frame of the swap
+//! would take too long.
 
 use std::collections::HashMap;
 

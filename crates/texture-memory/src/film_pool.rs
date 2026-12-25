@@ -1,8 +1,8 @@
 //! The memory films play from: physically contiguous blocks taken at boot and shared out here.
 //!
-//! The Vita's decoder runs from physically contiguous main memory alone. Its addresses are the pictures' too, which
-//! could leave a film no range if the kernel were asked at each film. Each block is one of the kernel's own: given a
-//! part of a larger one, the decoder ends the film without a frame.
+//! The Vita's decoder runs only from physically contiguous main memory. Pictures use the same address range, and could
+//! leave a film none if its memory were requested when it opens. Each block is a separate kernel allocation, because
+//! the decoder ends the film without a frame when given part of a larger one.
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -54,7 +54,7 @@ impl FilmPool {
         place(&mut self.lock(), film, size)
     }
 
-    /// The block stays until [`FilmPool::forget`].
+    /// Keeps the block taken until [`FilmPool::forget`], because the frame in it may be on the screen.
     pub fn show(&self, block: usize) {
         let mut blocks = self.lock();
         if let Some(taken) = &mut blocks[block] {

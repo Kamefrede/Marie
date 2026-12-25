@@ -1,10 +1,11 @@
-//! Which movie gets the one player `SceAvPlayer` has.
+//! Decides which movie gets the only player `SceAvPlayer` has.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 const TRIES_AGAIN: u8 = 2;
 
-/// Frames the script waits for a closing player's memory. Past them the movie is given up, so the story goes on.
+/// The most frames the script waits for a closing player's memory. After them the movie is given up, so the story goes
+/// on.
 const LONGEST_WAIT: u64 = 90;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

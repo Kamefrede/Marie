@@ -126,7 +126,7 @@ pub fn split_query(name: &str) -> (&str, Option<&str>) {
         .map_or((name, None), |(file, query)| (file, Some(query)))
 }
 
-/// The PC writes nothing for a name the query lacks. Here it stays as written.
+/// The PC game writes nothing for a name the query lacks. Here the name stays as written.
 #[must_use]
 pub fn bind(text: &str, query: &str) -> String {
     query
@@ -197,7 +197,7 @@ pub fn parse(text: &str) -> Result<Screen, String> {
             }
             continue;
         }
-        // Only a `<defs>`'s own children are marked: what they hold draws whenever they do.
+        // Only a `<defs>`'s own children are marked, because what they hold is drawn whenever they are.
         let inside_defined = open
             .last()
             .is_some_and(|(group, _)| group.is_some_and(|(_, defined)| defined));
@@ -358,7 +358,7 @@ fn bare(kind: Kind) -> Node {
     }
 }
 
-/// `m:plugin`, `m:fps` and `m:frame` are not read: the PC engine ignores them and plays a cell group's `<animate>`s.
+/// `m:plugin`, `m:fps` and `m:frame` are not read: the PC game ignores them and plays a cell group's `<animate>`s.
 fn group(body: &str, children: Vec<Node>) -> Result<Kind, String> {
     Ok(Kind::Group {
         transform: transform(body)?,
@@ -369,7 +369,7 @@ fn group(body: &str, children: Vec<Node>) -> Result<Kind, String> {
 
 fn leaf(name: &str, body: &str) -> Result<Kind, String> {
     if name == "rect" {
-        // The PC draws an empty fill as opaque black. An absent or unread fill draws nothing.
+        // The PC game draws an empty fill as opaque black. An absent or unreadable fill draws nothing.
         let fill = match attribute(body, "fill").map(str::trim) {
             Some("") => [0, 0, 0, 255],
             fill => fill.and_then(colour).unwrap_or([0; 4]),

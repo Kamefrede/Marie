@@ -37,8 +37,8 @@ pub struct Sample {
     pub fingers: u32,
 }
 
-/// The samples of a frame, oldest first. Both devices sample at each vertical blank, so the newest of each belong
-/// together; the one with fewer held what it had before.
+/// The samples of a frame, oldest first. Both devices sample at each vertical blank, so their newest samples belong
+/// together. The device with fewer samples repeats its earlier state at the start.
 pub fn samples(last: Sample, buttons: &[u32], touches: &[Touch]) -> Vec<Sample> {
     let count = buttons.len().max(touches.len());
     let (no_buttons, no_touches) = (count - buttons.len(), count - touches.len());
@@ -63,7 +63,7 @@ pub fn samples(last: Sample, buttons: &[u32], touches: &[Touch]) -> Vec<Sample> 
 pub struct Pad {
     last: Sample,
     repeat: Repeat,
-    /// Swapped where the system confirms on Circle, as a Japanese Vita does.
+    /// `confirm` and `cancel` are swapped where the system confirms on Circle, as a Japanese Vita does.
     confirm: u32,
     cancel: u32,
     fingers: u32,
@@ -88,8 +88,8 @@ impl Pad {
         }
     }
 
-    /// Leaves out what the pad and the panel took until now: presses made before the game started, in the background
-    /// or in the system's keyboard are not the game's.
+    /// Drops the presses and touches made until now: before the game started, in the background or in the system's
+    /// keyboard.
     pub const fn forget(&mut self) {
         self.forgets = true;
         self.r_down = false;
@@ -139,7 +139,7 @@ impl Pad {
         }
     }
 
-    /// While `reading`, a held button's repeat starts neither skip, the menu nor the backlog: only a press does.
+    /// While `reading`, holding a D-pad button does not repeat skip, the menu or the backlog. Each needs a new press.
     fn inputs(&mut self, now_ms: u64, mut now: Sample, reading: bool) -> Vec<Input> {
         self.ignored &= now.buttons;
         now.buttons &= !self.ignored;

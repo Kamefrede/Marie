@@ -64,8 +64,8 @@ pub fn box_level(level: &Level) -> Level {
     }
 }
 
-/// A picture as the PC stores one it uploads whole, such as a save slot's thumbnail: power-of-two sides, two levels,
-/// the picture's last column and row repeated past its edges.
+/// A picture as the PC game stores one it uploads whole, such as a save slot's thumbnail: power-of-two sides, two
+/// levels, the picture's last column and row repeated past its edges.
 pub fn whole(width: u32, height: u32, rgba: &[u8]) -> Result<[Level; 2], String> {
     let row_bytes = width as usize * 4;
     if width == 0 || height == 0 || rgba.len() != row_bytes * height as usize {
@@ -159,7 +159,7 @@ pub fn is_empty(level: &Level) -> bool {
         .all(|&alpha| alpha == 0)
 }
 
-/// An exact tile's offset in its texture memory and its level 0's width and height.
+/// An uncompressed tile's offset in its texture memory and its level 0's width and height.
 pub type ExactTile = (usize, u32, u32);
 
 pub const SOURCE: u32 = 256;
@@ -172,7 +172,7 @@ struct Cell {
 
 type ToCut = ((u32, u32), usize);
 
-/// A picture's exact tiles as GXM samples them, cut by as many threads as call [`ExactCut::run`].
+/// A picture's uncompressed tiles as GXM samples them, cut by as many threads as call [`ExactCut::run`].
 ///
 /// A source cell is decoded when the first tile that reads it is cut and dropped after the last, so about a row of
 /// cells is held at once.
@@ -186,8 +186,8 @@ pub struct ExactCut {
 }
 
 impl ExactCut {
-    /// `kept` says for each tile of [`cut`], in order, whether it has a visible texel and so a slot. Returns the cut
-    /// and each kept tile's offset and level-0 size.
+    /// `kept` says for each tile of [`cut`], in order, whether it has a visible texel. Only such a tile gets a place
+    /// in the texture memory. Returns the cut and each kept tile's offset and level-0 size.
     pub fn new(
         [width, height]: [u32; 2],
         cols: u32,

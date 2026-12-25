@@ -55,7 +55,7 @@ struct Pixels {
 }
 
 struct Decoded {
-    /// The colour, and its rect in the SVG's user units.
+    /// The colour, and its rectangle in the SVG's user units.
     fill: Option<([u8; 4], [f32; 4])>,
     movie: Option<Movie>,
     vita_bytes: usize,
@@ -107,7 +107,7 @@ struct Loader {
     dzis: Arc<Mutex<BTreeSet<String>>>,
     residency: Residency,
     ahead: bool,
-    /// Waiting for each load makes every run draw the same.
+    /// Whether to wait for each load, which makes every run draw the same.
     waits: bool,
     paced: Option<Paced>,
     frame: u64,
@@ -1793,7 +1793,7 @@ impl TextLog {
     }
 }
 
-/// A film's texture counts as one here. The Vita gives each film frame memory of its own.
+/// Counts a film's texture as one, although the Vita gives each film frame memory of its own.
 fn print_writes_in_flight(in_flight: &gfx::InFlight) {
     let mut writes: BTreeMap<gfx::TextureId, Vec<u64>> = BTreeMap::new();
     for &(submits, texture) in &in_flight.writes {
@@ -1848,7 +1848,7 @@ fn summarise(engine: &Engine<'_>, end: &str) {
 
 enum Choices {
     First,
-    /// The n-th enabled option of each choice: the PC's cursor skips the disabled ones.
+    /// The n-th enabled option of each choice, because the PC game's cursor skips the disabled ones.
     Listed(std::vec::IntoIter<u32>),
 }
 
@@ -1987,7 +1987,7 @@ struct Options {
     skip_after_page: Option<u64>,
     /// The page whose call releases the skip button. Later pages are clicked 1 s after their call.
     skip_until: Option<drawlist::Key>,
-    /// Each engine time in us with its two passes before.
+    /// Each engine time in us, the two passes before it and its reveal time.
     drawlist: Option<(PathBuf, Vec<[u64; 4]>)>,
     at_pages: Option<PathBuf>,
     page_times: Option<PathBuf>,
@@ -2366,7 +2366,6 @@ mod tests {
         assert_eq!(name(backlog, 512.0).as_deref(), Some("glyph:66"));
     }
 
-    /// Wider and taller than one tile, so a blur that ran per tile would differ at the seams.
     fn picture() -> codec::tiles::Level {
         let [width, height] = [codec::tiles::CONTENT * 2 + 3, codec::tiles::CONTENT + 5];
         let rgba = (0..width * height)

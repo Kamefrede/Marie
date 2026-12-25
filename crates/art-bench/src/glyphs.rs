@@ -1,4 +1,4 @@
-//! Renders every glyph a recorder trace captured and compares it with the PC's bitmap.
+//! Renders every glyph a recorder trace captured and compares it with the PC game's bitmap.
 
 use glyph::Face;
 use glyph::raster::render;

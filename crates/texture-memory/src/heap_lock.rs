@@ -1,7 +1,8 @@
-//! The C heap's lock, held so that no thread of a middling priority can keep the frame thread waiting for it.
+//! The C heap's lock, which no thread of a middle priority can make the frame thread wait for.
 //!
-//! The Vita's scheduler is strict and newlib's lock lends no priority. A background thread cut off while it holds the
-//! lock would block the frame thread's next allocation, so it holds the lock at [`HOLDER_PRIORITY`].
+//! The Vita's scheduler always runs the highest priority, and newlib's lock does not raise its holder's. A background
+//! thread interrupted while it holds the lock would block the frame thread's next allocation, so it holds the lock at
+//! [`HOLDER_PRIORITY`].
 
 use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering::Relaxed};
 
@@ -24,7 +25,7 @@ struct Background {
 
 pub struct HeapLock {
     background: [Background; BACKGROUND_THREADS],
-    /// How often the holder has the lock. Written by the holder alone.
+    /// How many times the holder has taken the lock. Only the holder writes it.
     depth: AtomicUsize,
 }
 

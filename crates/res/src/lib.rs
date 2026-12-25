@@ -1,5 +1,5 @@
-//! The archives behind a [`Storage`] and the read queue: chunks served earliest need-by first. The platform runs
-//! [`Queue::serve`] on its I/O thread. Times are microseconds on the caller's clock.
+//! The archives behind a [`Storage`] and the read queue, which serves the chunk needed soonest first. The platform
+//! runs [`Queue::serve`] on its I/O thread. Times are microseconds on the caller's clock.
 
 pub mod file;
 pub mod manifest;
@@ -60,7 +60,7 @@ impl<S: Storage> Vfs<S> {
         })
     }
 
-    /// Mounts the PC's archives, `data4`'s last. What `data4` hides is kept as [`AMANTES_TITLE_FOLDER`],
+    /// Mounts the PC game's archives, `data4`'s last. What `data4` hides is kept as [`AMANTES_TITLE_FOLDER`],
     /// [`AMANTES_CG_LIST`] and the names of [`format::splice::RENAMED_PICTURES`].
     pub fn mount_editions(storage: S, keys: Vec<RotateKey>) -> Result<Self, String> {
         let mut builder = IndexBuilder::new();

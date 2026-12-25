@@ -1,7 +1,7 @@
-//! The `exact` step's CPU side: a picture's exact texels, cut from its decoded DZI source tiles without joining the
-//! whole picture.
+//! The `exact` step's CPU side: a picture's uncompressed texels, cut from its decoded DZI source tiles without joining
+//! the whole picture.
 //!
-//! Source tiles are whole 256-texel cells, so a bordered tile reads at most 2x2 of them.
+//! Source tiles are whole 256-texel cells, so a tile with its border reads at most 2x2 of them.
 
 use codec::tiles::{BORDER, CONTENT};
 
@@ -113,8 +113,8 @@ impl Uncut {
         self.0.is_empty()
     }
 
-    /// Takes the tiles whose source cells have all landed, and counts the decoded source tiles the tiles left still
-    /// need. A transparent cell has always landed.
+    /// Takes the tiles whose source cells are all decoded, and counts the decoded source cells the remaining tiles
+    /// still need. A transparent cell always counts as decoded.
     pub fn take_ready(
         &mut self,
         sources: &Sources,

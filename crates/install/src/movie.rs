@@ -13,11 +13,11 @@ use res::{Source as _, Storage, Vfs};
 use crate::ogg_granules::count_granules;
 use crate::packs::Packs;
 
-/// The PC's program names this movie. No script or list does.
+/// The PC game's program names this movie, and no script or list does.
 const CONFIG_PREVIEW: &str = "data/screen/config/preview.webm";
 
-/// 800x600 needs level 3.1. The PC reads the `WebM`'s levels as full range with chroma centred at 127.5, and the Vita
-/// expands BT.709 video range, so the filter maps the levels between them.
+/// 800x600 needs level 3.1. The PC game reads the `WebM`'s levels as full range with chroma centred at 127.5, and the
+/// Vita expands BT.709 video range, so the filter maps the levels between them.
 pub const H264_ARGS: [&str; 24] = [
     "-vf",
     "lutyuv=y=round(16+val*219/255):u=round(128+(val-127.5)*224/255):v=round(128+(val-127.5)*224/255)",
@@ -88,7 +88,7 @@ fn run_quietly(program: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     Ok(output.stdout)
 }
 
-/// With no list: every movie the script or Extra can play, and the sound page's preview.
+/// When `pictures` is empty: every movie the script or Extra can play, and the sound page's preview.
 pub fn movie_paths(vfs: &Vfs<impl Storage>, pictures: &[String]) -> Result<Vec<String>, String> {
     if !pictures.is_empty() {
         let listed: BTreeSet<String> = pictures
@@ -145,8 +145,8 @@ pub fn names(path: &str) -> Vec<String> {
 
 /// A short silent movie becomes frames, which the Vita shows as a picture.
 ///
-/// Every other one becomes an H.264 `.mp4` for `SceAvPlayer`. Config's preview becomes frames and an `.ogg`, which the
-/// Vita mixes with no player.
+/// Every other one becomes an H.264 `.mp4` for `SceAvPlayer`. The Config screen's preview becomes frames and an
+/// `.ogg`, which the Vita mixes without a video player.
 pub fn movies(
     encoder: &Encoder,
     vfs: &Vfs<impl Storage>,

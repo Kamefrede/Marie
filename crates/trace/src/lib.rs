@@ -26,8 +26,8 @@ pub enum Event<'a> {
         index: u32,
         hash: u64,
     },
-    /// Opcode `0x2D`. `start` is the engine time in us of the PC step the call models, when that is not its frame's
-    /// time.
+    /// Opcode `0x2D`. `start` is the engine time in us of the PC game's step that the call models, when that is not
+    /// its frame's time.
     Call {
         name: &'a str,
         start: Option<u64>,
@@ -53,12 +53,12 @@ pub enum Event<'a> {
         count: u32,
         picked: u32,
     },
-    /// Picture change `change` started `frames` frames late because its pictures were not resident yet.
+    /// Picture change `change` started `frames` frames late because its pictures were not in memory yet.
     LateStart {
         change: u32,
         frames: u32,
     },
-    /// In us, after any window hide.
+    /// `start` is in us, after any window hide.
     Sweep {
         start: u64,
     },
@@ -82,7 +82,7 @@ pub enum Event<'a> {
         kind: &'a str,
         error: &'a str,
     },
-    /// A picture or mask no archive holds, drawn the way the PC draws its absence.
+    /// A picture or mask no archive holds, drawn the way the PC game draws its absence.
     Fallback {
         kind: &'a str,
         name: &'a str,

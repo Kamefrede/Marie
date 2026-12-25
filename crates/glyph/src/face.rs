@@ -201,7 +201,7 @@ impl Face {
 
     #[allow(unsafe_code)]
     pub fn load(&mut self, code_point: u32) -> Result<Glyph, Error> {
-        // A code point the charmap lacks maps to index 0, the face's `.notdef` box, which the PC draws too.
+        // A code point the charmap lacks maps to index 0, the face's `.notdef` box, which the PC game draws too.
         // SAFETY: the face is live for as long as `self`.
         let index = unsafe { ft::FT_Get_Char_Index(self.handle, ulong(code_point)) };
         self.load_index(index, ft::FT_LOAD_NO_HINTING, code_point)

@@ -1,5 +1,5 @@
-// 3/8 of each tap on one diagonal, 1/8 of each on the other. A tap below row 719 of the PC's capture reads black, as
-// on the PC.
+// 3/8 of each tap on one diagonal, 1/8 of each on the other. A tap below row 719 reads black, as in the PC game's
+// 720-row capture.
 float4 main(float2 vFirst : TEXCOORD0, float2 vSecond : TEXCOORD1, float2 vThird : TEXCOORD2,
     float2 vFourth : TEXCOORD3, float4 vRows : TEXCOORD4, uniform sampler2D tex) : COLOR
 {

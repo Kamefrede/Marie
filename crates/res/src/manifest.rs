@@ -22,7 +22,7 @@ pub fn fnv(bytes: &[u8]) -> u64 {
 pub struct Line<'a> {
     pub sha256: &'a str,
     pub bytes: u64,
-    /// None in a manifest of the layout with a file per picture.
+    /// `None` in a manifest of the older layout, which had a file per picture.
     pub end: Option<u64>,
     pub path: &'a str,
 }

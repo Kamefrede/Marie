@@ -167,8 +167,8 @@ pub fn decode_webp_into(file: &[u8], rgba: &mut [u8]) -> Result<Image, Error> {
     Ok(image)
 }
 
-/// With no decode: the granule of the last page in `tail`, the file's last bytes, over the rate in `head`, its first
-/// 64 bytes.
+/// Reads the length without decoding: the granule of the last page in `tail`, the file's last bytes, over the rate in
+/// `head`, its first 64 bytes.
 #[must_use]
 pub fn vorbis_ms(head: &[u8], tail: &[u8]) -> Option<u64> {
     const PAGE: &[u8] = b"OggS";
@@ -310,7 +310,7 @@ pub enum Decoded<'a> {
 /// Decodes an Ogg Vorbis stream from chunks as they arrive.
 ///
 /// Only whole Ogg pages reach the demuxer, so a chunk that ends mid-page waits for the next one. A decoder's tables
-/// take about 1.6 MB: [`Self::restart`] leaves them in [`SPARES`] for the next file with a byte-equal setup header.
+/// take about 1.6 MB: [`Self::restart`] leaves them in `SPARES` for the next file with a byte-equal setup header.
 pub struct VorbisStream {
     feed: Arc<Mutex<Feed>>,
     decoder: Option<Decoder>,
@@ -358,8 +358,8 @@ struct Decoder {
     discard: Option<u64>,
 }
 
-/// libvorbis, and so the PC, ends a file whose first audio page is also its last earlier than the page's granule says:
-/// it counts the first packet's samples, which it never outputs. symphonia ends at the granule.
+/// When a file's first audio page is also its last, libvorbis, which the PC game uses, ends it earlier than the page's
+/// granule says: it counts the first packet's samples, which it never outputs. symphonia ends at the granule.
 #[derive(Default, Clone, Copy)]
 struct EndTrim {
     first_audio: FirstAudio,
@@ -506,8 +506,8 @@ impl VorbisStream {
         }
     }
 
-    /// Readies the stream to play its file again. False, and nothing changed, when the last pass yielded no frames:
-    /// another would yield none either.
+    /// Readies the stream to play its file again. Returns false and changes nothing when the last pass yielded no
+    /// frames, because another would yield none either.
     #[must_use]
     pub fn rewind(&mut self) -> bool {
         if !self.yielded {

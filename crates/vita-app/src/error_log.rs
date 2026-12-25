@@ -1,7 +1,8 @@
 //! `log.txt`, the file a player sends with a report.
 //!
-//! The same line comes at most once a minute, so a fault met each frame neither fills the file nor wears the card. Past
-//! [`CAP`] the file keeps its first [`FIRST`] bytes, as the first fault is often the cause, and its newest lines.
+//! The same line is written at most once a minute, so an error on every frame neither fills the file nor wears the
+//! card. Past [`CAP`] the file keeps its first [`FIRST`] bytes, as the first error is often the cause, and its newest
+//! lines.
 
 use std::collections::HashMap;
 use std::fs;
@@ -9,7 +10,7 @@ use std::io::Write as _;
 
 pub const CAP: usize = 64 * 1024;
 const FIRST: usize = 16 * 1024;
-/// With [`FIRST`] it leaves a quarter of [`CAP`] free, so trims are rare.
+/// With [`FIRST`] this leaves a quarter of [`CAP`] free, so trims are rare.
 const NEWEST: usize = 32 * 1024;
 const REPEAT_US: u64 = 60_000_000;
 

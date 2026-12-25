@@ -271,7 +271,7 @@ impl Lane {
 struct Shared {
     rate: u32,
     lanes: [Lane; LANES],
-    /// The lane [`Channel::Bgm`] uses, one of [`MUSIC_LANES`]; [`Channel::FadingBgm`] uses the other.
+    /// The lane [`Channel::Bgm`] uses, one of [`MUSIC_LANES`]. [`Channel::FadingBgm`] uses the other.
     music: AtomicUsize,
     effects: AtomicUsize,
     voices: AtomicUsize,
@@ -390,8 +390,8 @@ impl Feeder {
         lane.held.store(held, Ordering::Release);
     }
 
-    /// Notes where `channel` now plays: its next [`Self::hold`] takes it back there. The frames from that place on
-    /// stay queued until then.
+    /// Notes the place where `channel` now plays, and its next [`Self::hold`] goes back there. The frames from that
+    /// place on stay queued until then.
     pub fn mark(&mut self, channel: Channel) {
         let lane = self.lane(channel);
         lane.mark
@@ -455,7 +455,7 @@ impl Feeder {
     }
 
     /// Fades `channel` to silence over `frames` output frames, then ends it. A channel already fading out keeps its
-    /// fade, as on the PC.
+    /// fade, as in the PC game.
     pub fn fade_out(&mut self, channel: Channel, frames: u32) {
         if self.fading_out[self.shared.index(channel)].is_some() {
             return;
@@ -588,7 +588,8 @@ impl Feeder {
         }
     }
 
-    /// Moves `channel`'s play volume to `volume` (1 = the PC's 100) over `frames` output frames, in a straight line.
+    /// Moves `channel`'s play volume to `volume` (1 = the PC game's 100) over `frames` output frames, in a straight
+    /// line.
     pub fn fade(&mut self, channel: Channel, volume: f32, frames: u32) {
         self.set_fade(channel, volume, frames, false);
     }
@@ -713,7 +714,7 @@ struct Track {
     step: f32,
     fade_left: u32,
     gain: f32,
-    /// Whether the gain is `play * kind / 100`, as a movie's, and not on the PC's curve.
+    /// Whether the gain is `play * kind / 100`, as a movie's is, and not on the curve of [`pc_gain`].
     linear: bool,
 }
 
@@ -1578,7 +1579,8 @@ mod tests {
         feeder.push(Channel::Bgm, MONO, &[10_000; 1]).unwrap();
         feeder.end(Channel::Bgm);
         let left: Vec<i16> = mix(&mut mixer, 1).into_iter().step_by(2).collect();
-        // The first track gave way: 10,000 + 100 at play volume 87.5 (-0.63 dB).
+        // The first track was cut. The sum is 10,000 of the new track and 93 of the second one: 100 at play volume
+        // 87.5 (-0.63 dB).
         assert_eq!(left, [10_093]);
     }
 

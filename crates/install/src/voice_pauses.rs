@@ -16,10 +16,10 @@ const WINDOW: usize = RATE as usize / 1000 * WINDOW_MS;
 const QUIET: f64 = 0.06;
 /// The shortest silence between two sentences, in windows.
 const PAUSE: usize = 300 / WINDOW_MS;
-/// How far a pause's middle may be from the letters' share, as a share of the voice's length.
+/// How far a pause's middle may be from the place the letters' share gives, as a share of the voice's length.
 const NEAR: f64 = 0.15;
 
-/// Where the screen leaves by the letters' share, and by the voice's pause.
+/// When the screen turns by its share of the letters, and when it turns by the voice's pause.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Found {
     pub message: u32,
@@ -188,7 +188,8 @@ fn levels(samples: &[i16], channels: usize) -> Vec<f64> {
         .collect()
 }
 
-/// A pause lies between the cut before's place and the next cut's share, so no screen leaves as it comes.
+/// A pause lies between the turn before and the next screen's place by letters, so no screen turns as soon as it
+/// appears.
 #[expect(
     clippy::cast_precision_loss,
     clippy::cast_possible_truncation,
@@ -289,7 +290,7 @@ mod tests {
             leaves(&voice(&one), &[0.4, 0.6]),
             [(4_000, Some(5_000)), (6_000, None)]
         );
-        // The pause lies past the second cut's share: the first screen would leave after the second should.
+        // The pause lies past the second turn by letters, so the first screen would turn after the second should.
         assert_eq!(
             leaves(&voice(&one), &[0.4, 0.45]),
             [(4_000, None), (4_500, Some(5_000))]

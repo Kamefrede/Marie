@@ -1,7 +1,7 @@
-//! A short movie as picture frames, which the Vita shows with no player.
+//! A short movie as picture frames, which the Vita shows without a video player.
 //!
-//! A little-endian header, then every frame's swizzled BC1 blocks from a 16-byte-aligned offset, so one read lands
-//! them in one texture memory.
+//! A little-endian header, then every frame's swizzled BC1 blocks from a 16-byte-aligned offset, so one read puts them
+//! all in one texture memory.
 
 use std::fmt;
 

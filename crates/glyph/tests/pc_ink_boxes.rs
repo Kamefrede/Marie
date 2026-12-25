@@ -1,4 +1,4 @@
-//! Compares our metrics with the PC's ink boxes. The font (`MARIE_GLYPH_FONT`) and the recorder's trace with
+//! Compares these metrics with the PC game's ink boxes. The font (`MARIE_GLYPH_FONT`) and the recorder's trace with
 //! `glyph_box` events (`MARIE_GLYPH_BOX_TRACE`) stay out of git, and the test skips when either is unset.
 
 fn field<'a>(line: &'a str, name: &str, close: char) -> &'a str {

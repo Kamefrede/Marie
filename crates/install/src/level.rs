@@ -417,7 +417,7 @@ mod tests {
         })
     }
 
-    /// 251 in 5 bits is 2 off in one decoder: no pair gets closer.
+    /// 251 in 5 bits is 2 off in one decoder, and no pair of endpoints gets closer.
     #[test]
     fn flat_block_decodes_close_to_its_source_in_every_decoder() {
         for value in 0..=255 {

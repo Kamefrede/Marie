@@ -37,7 +37,7 @@ impl Track {
             });
             match decoded {
                 Ok(_) | Err(codec::Error::Unsupported(_)) => {}
-                // A track no longer listened to has nobody to tell.
+                // The receiver is gone when nobody listens to the track any more.
                 Err(error) => drop(ready.send(Err(error.to_string()))),
             }
         });

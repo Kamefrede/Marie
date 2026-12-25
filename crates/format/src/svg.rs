@@ -1,4 +1,4 @@
-//! Picture SVGs, which the PC looks up before `.dzi`.
+//! Picture SVGs, which the PC game looks up before `.dzi`.
 
 use crate::tf::{self, Transform};
 
@@ -19,7 +19,8 @@ pub enum Picture<'a> {
     },
 }
 
-/// `picture` reads a first `<rect>`'s fill, so an animated page that starts with one would read as a flat fill.
+/// Whether the SVG is a story page and not a plain picture. [`picture`] reads a first `<rect>` as a flat fill, so a
+/// page that starts with one is not recognised.
 #[must_use]
 pub fn story(text: &str) -> bool {
     picture(text.as_bytes(), Transform::IDENTITY).is_none()
@@ -27,7 +28,7 @@ pub fn story(text: &str) -> bool {
         || text.contains("{$")
 }
 
-/// The PC writes a picture's `.tf` line as the `<image>`'s own `transform`.
+/// The PC game writes a picture's `.tf` line as the `<image>`'s own `transform`.
 #[must_use]
 pub fn picture(bytes: &[u8], framing: Transform) -> Option<Picture<'_>> {
     let text = std::str::from_utf8(bytes).ok()?;
@@ -76,8 +77,8 @@ pub fn picture(bytes: &[u8], framing: Transform) -> Option<Picture<'_>> {
     })
 }
 
-/// The PC writes a picture's `.tf` line there even when it reads as identity, so it still replaces the element's own
-/// `transform`. Written first, the attribute overrides a later one.
+/// The PC game writes a picture's `.tf` line there even when it reads as identity, so it still replaces the element's
+/// own `transform`. Written first, the attribute overrides a later one.
 #[must_use]
 pub fn framed(text: String, framing: Option<Transform>) -> String {
     let Some(framing) = framing else {

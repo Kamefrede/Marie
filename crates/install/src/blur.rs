@@ -33,8 +33,8 @@ pub fn blurred_jobs(vfs: &Vfs<impl Storage>, pictures: &[String]) -> Result<Vec<
     Ok(jobs)
 }
 
-/// The PC blurs a picture SVG's image before the SVG places it. `None` for a fill or a PNG, which the engine draws
-/// sharp.
+/// The PC game blurs a picture SVG's image before the SVG places it. `None` for a fill or a PNG, which the engine
+/// draws sharp.
 fn blurred_dzi(vfs: &Vfs<impl Storage>, name: &str) -> Result<Option<(String, String)>, String> {
     let Some((path, kind)) = picture::find(name, |path| vfs.lookup(path).is_some()) else {
         return Ok(None);

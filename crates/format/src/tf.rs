@@ -40,7 +40,7 @@ impl Transform {
     }
 }
 
-/// The PC drops a whole list that names any other operation and applies identity.
+/// The PC game drops a whole list that names any other operation and applies identity.
 const PC_OPERATIONS: [&str; 6] = ["matrix", "translate", "scale", "rotate", "skewX", "skewY"];
 
 pub fn parse(line: usize, text: &str) -> Result<Transform, TextError> {

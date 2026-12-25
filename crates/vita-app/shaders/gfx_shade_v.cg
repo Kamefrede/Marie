@@ -1,5 +1,5 @@
 // The taps are made here so that the GPU can fetch them before the fragment program runs. aColour is the taps' offset
-// in u and v, then the PC row of v as v * z + w.
+// in u and v, then the PC game's row of v as v * z + w.
 void main(float2 aPosition, float2 aTexcoord, float4 aColour,
     out float4 vPosition : POSITION, out float2 vFirst : TEXCOORD0, out float2 vSecond : TEXCOORD1,
     out float2 vThird : TEXCOORD2, out float2 vFourth : TEXCOORD3, out float4 vRows : TEXCOORD4)

@@ -5,7 +5,6 @@ use format::cfi::RotateKey;
 use format::exec::Exec;
 use res::{Source as _, Storage, Vfs};
 
-/// `data1`-`data3` are Amantes amentes, `data4` Acta est Fabula.
 const ARCHIVES: [(&str, RotateKey); 4] = [
     ("data1.dat", RotateKey::AMANTES_AMENTES),
     ("data2.dat", RotateKey::AMANTES_AMENTES),
