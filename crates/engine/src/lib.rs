@@ -1455,6 +1455,8 @@ pub struct Engine<'a> {
     segment_to: usize,
     /// The screens the page takes: none while [`Run::fonts`] are not set.
     screens: screens::Screens,
+    /// Whether the page's segment waits for its split: a high skip passes it unseen, and `reveal_to` stands at its end.
+    unsplit: bool,
     /// Whether the shown segment was read when it showed: passing its page wait does not recolour it.
     shown_as: Segment,
     /// How many of `page_pauses` the page's `_ms_out`s have reached. Two pauses with no glyph between end two segments,
@@ -2320,6 +2322,7 @@ impl<'a> Engine<'a> {
             reveal_to: 0,
             segment_to: 0,
             screens: screens::Screens::default(),
+            unsplit: false,
             shown_as: Segment::Unread,
             reveal_pauses: 0,
             reveal_start: 0,
@@ -3787,6 +3790,9 @@ impl<'a> Engine<'a> {
         self.close_menu(time, sink);
         self.touch_hold(time, sink);
         let mut resumed = self.end_dialog_sweep(time);
+        if !self.passes_unseen() {
+            self.split_late();
+        }
         self.turn_auto(time);
         self.skip_read(time, sink);
         self.play_due_sounds(time, sink);
@@ -3838,6 +3844,7 @@ impl<'a> Engine<'a> {
             lap = Instant::now();
         }
         self.load_page(look_ahead, time, pictures);
+        self.split_shown();
         let drawing = Instant::now();
         self.end_finished(time);
         self.ask_close_mask(pictures);
@@ -3880,6 +3887,14 @@ impl<'a> Engine<'a> {
         );
         self.next_frame();
         Ok(list)
+    }
+
+    /// Splits the page the script stands on when it shows, or when the skip no longer passes it.
+    fn split_shown(&mut self) {
+        let covered = self.drawn_frozen().is_some() || self.jump_covers();
+        if !covered || !self.passes_unseen() {
+            self.split_late();
+        }
     }
 
     /// Loads the pictures of the page the script stands on, then those of the pages ahead when `look_ahead`.
@@ -4518,7 +4533,8 @@ impl<'a> Engine<'a> {
             };
             self.skip.due = from + SKIP_NORMAL_PAGE_US + std::mem::take(&mut self.skip.owed);
         }
-        // The skip passes the page's later screens with it.
+        // The skip passes the page's later screens with it, split or not.
+        self.unsplit = false;
         if self.cut_by_screen() {
             self.reveal_cut = Some(self.reveal_end());
             self.reveal_to = self.segment_to;
@@ -4827,6 +4843,7 @@ impl<'a> Engine<'a> {
     /// The menu's quick save: the slot, the system file, then a notice with one button, as the PC's run 1 did
     /// (research/screens.md, "The menu, drawn"). A failed write opens [`UNWRITTEN`] instead.
     fn quick_save(&mut self, store: &mut impl saves::slot::Store, pressed: Micros) {
+        self.split_late();
         let saved = self
             .save_slot(store, QUICK_SLOT, String::new())
             .map_err(|error| format!("save {}: {error}", QUICK_SLOT.file_name()))
@@ -5713,6 +5730,7 @@ impl<'a> Engine<'a> {
         if self.restoring > 0 || self.page_comes() {
             return true;
         }
+        self.split_late();
         let time = frame_time(self.frame);
         if time < self.reveal_end() {
             self.reveal_cut = Some(time);
@@ -5952,6 +5970,7 @@ impl<'a> Engine<'a> {
         self.reveal_to = 0;
         self.segment_to = 0;
         self.screens = screens::Screens::default();
+        self.unsplit = false;
         self.reveal_pauses = 0;
         self.reveal_cut = None;
         std::mem::take(&mut self.page)
@@ -6061,7 +6080,12 @@ impl<'a> Engine<'a> {
             .message_window
             .show(!self.voice_only(), time, self.skip.on);
         self.segment_to = to;
-        self.split_page();
+        self.unsplit = self.passes_unseen();
+        if self.unsplit {
+            self.screens = screens::Screens::default();
+        } else {
+            self.split_page();
+        }
         let segment = self.segment_state();
         self.shown_as = segment;
         self.auto_gate(segment, sink);
@@ -6078,6 +6102,25 @@ impl<'a> Engine<'a> {
     fn next_screen(&mut self, sink: &mut impl Sink) {
         self.start_reveal(self.reveal_to, frame_time(self.frame), sink);
         self.wait_for_reader();
+    }
+
+    /// Whether a high skip passes the page the script reaches before it shows.
+    fn passes_unseen(&self) -> bool {
+        self.skip.on
+            && self.skips_high()
+            && self.run.mode == Mode::Play
+            && self.restoring == 0
+            && !self.in_a_screen()
+            && self.choice().is_none()
+            && self.may_pass_segment()
+    }
+
+    /// Splits a page left unsplit by [`Engine::next_segment`] and stands it on the segment's first screen.
+    fn split_late(&mut self) {
+        if std::mem::take(&mut self.unsplit) {
+            self.split_page();
+            self.reveal_to = self.screens.end_in(&(self.reveal_from..self.segment_to));
+        }
     }
 
     /// Splits the page as it stands into its screens, unless they are split already.
@@ -6128,10 +6171,7 @@ impl<'a> Engine<'a> {
         // PC, however many screens it takes here.
         let skipped = self.skip.on && self.may_pass_segment();
         self.reveal_from = from;
-        self.reveal_to = self
-            .screens
-            .end_after(from)
-            .map_or(self.segment_to, |end| end.min(self.segment_to));
+        self.reveal_to = self.screens.end_in(&(from..self.segment_to));
         self.reveal_start = shown;
         // A held hide hides the window at this `_ms_out` with `check`, and the reveal runs on hidden (reader-4
         // `hide4`: a Space 80 ms after a page-turning click).

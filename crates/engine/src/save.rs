@@ -444,6 +444,12 @@ impl Engine<'_> {
                 self.frame
             ));
         }
+        if self.unsplit {
+            return Err(format!(
+                "frame {}: a skip passes the page unseen",
+                self.frame
+            ));
+        }
         Ok(Save {
             script: script_id(self.exec),
             frame: self.frame,

@@ -3,10 +3,12 @@
 
 use std::collections::BTreeMap;
 use std::mem::swap;
+use std::ops::Range;
 
 use natives::{Command, Wait};
 use scene::Micros;
 
+use crate::screens::Screens;
 use crate::skip_pass::{Asked, Frozen};
 use crate::{
     Back, Camera, Chara, Engine, Pictures, ReaderWait, Shake, Story, Window, nested_textures,
@@ -35,6 +37,8 @@ pub struct Landing {
     window: Option<Window>,
     /// What it shows, its layers and its window's art still to come.
     shows: Frozen,
+    /// The segment of a page still to be split, once it shows.
+    unsplit: Option<Range<usize>>,
 }
 
 impl Landing {
@@ -89,6 +93,7 @@ impl Engine<'_> {
             asked,
             window,
             shows,
+            unsplit: self.unsplit.then(|| self.reveal_from..self.segment_to),
         });
     }
 
@@ -117,9 +122,24 @@ impl Engine<'_> {
         pictures: &mut impl Pictures,
     ) {
         if self.lay_out(&mut landing, time, pictures) {
+            self.split_landing(&mut landing);
             self.passing.frozen = Some(landing.shows);
         } else {
             self.passing.landing = Some(landing);
+        }
+    }
+
+    /// Stands a page kept unsplit on its segment's first screen.
+    fn split_landing(&mut self, landing: &mut Landing) {
+        let (Some(segment), Some(fonts)) = (landing.unsplit.take(), &mut self.run.fonts) else {
+            return;
+        };
+        let page = &landing.shows.page;
+        let screens = Screens::split(fonts, self.exec, &page.messages, page.column, page.style);
+        let end = screens.end_in(&segment);
+        landing.shows.screen = screens.at(end);
+        if landing.window.is_some() {
+            landing.shows.reveal.to = end;
         }
     }
 

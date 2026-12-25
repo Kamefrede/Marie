@@ -93,12 +93,13 @@ impl Screens {
             .map(|screen| screen.letters.clone())
     }
 
-    /// The record the screen that shows what follows record `from` ends at.
-    pub fn end_after(&self, from: usize) -> Option<usize> {
+    /// The record the first screen of `segment`, given in records, ends at: the segment's end at most.
+    pub fn end_in(&self, segment: &Range<usize>) -> usize {
         self.all
             .iter()
             .map(|screen| screen.end)
-            .find(|&end| end > from)
+            .find(|&end| end > segment.start)
+            .map_or(segment.end, |end| end.min(segment.end))
     }
 
     /// How much of the page's voice number `voice` the screen up to record `to` has shown: its letters so far over those
