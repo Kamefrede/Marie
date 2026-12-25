@@ -3,8 +3,8 @@
 Marie plays Dies irae ~Amantes amentes~ on a PS Vita from your own copy of the game. It ships no game files: a converter on your
 PC makes what the Vita needs.
 
-This is a beta. The whole story plays. [Report](https://github.com/Kamefrede/Marie/issues) any fault you find.
-Your saves keep working in later versions.
+The whole story plays. [Report](https://github.com/Kamefrede/Marie/issues) any fault you find. Your saves keep working in later
+versions.
 
 ## Requirements
 

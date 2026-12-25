@@ -72,7 +72,7 @@ checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
 
 [[package]]
 name = "art-bench"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "audio",
  "codec",
@@ -108,7 +108,7 @@ checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
 name = "audio"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "codec",
 ]
@@ -245,7 +245,7 @@ checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 
 [[package]]
 name = "codec"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "image-webp",
  "png",
@@ -272,7 +272,7 @@ dependencies = [
 
 [[package]]
 name = "converter"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "codec",
  "crc32fast",
@@ -422,7 +422,7 @@ checksum = "0c87e182de0887fd5361989c677c4e8f5000cd9491d6d563161a8f3a5519fc7f"
 
 [[package]]
 name = "desktop"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "scene",
  "wgpu",
@@ -482,7 +482,7 @@ checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 
 [[package]]
 name = "engine"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "audio",
  "codec",
@@ -574,7 +574,7 @@ checksum = "aa9a19cbb55df58761df49b23516a86d432839add4af60fc256da840f66ed35b"
 
 [[package]]
 name = "format"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "res",
 ]
@@ -647,7 +647,7 @@ dependencies = [
 
 [[package]]
 name = "gfx"
-version = "0.1.0"
+version = "1.0.0"
 
 [[package]]
 name = "gl_generator"
@@ -683,7 +683,7 @@ dependencies = [
 
 [[package]]
 name = "glyph"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "freetype-sys",
 ]
@@ -761,7 +761,7 @@ dependencies = [
 
 [[package]]
 name = "install"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "codec",
  "engine",
@@ -1067,7 +1067,7 @@ dependencies = [
 
 [[package]]
 name = "natives"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "format",
  "trace",
@@ -1579,7 +1579,7 @@ checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
 name = "platform-desktop"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "audio",
  "codec",
@@ -1602,7 +1602,7 @@ dependencies = [
 
 [[package]]
 name = "platform-vita"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "codec",
  "gfx",
@@ -1763,7 +1763,7 @@ checksum = "cab834c73d247e67f4fae452806d17d3c7501756d98c8808d7c9c7aa7d18f973"
 
 [[package]]
 name = "render-wgpu"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "codec",
  "format",
@@ -1781,7 +1781,7 @@ checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 
 [[package]]
 name = "res"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "format",
  "lz4_flex",
@@ -1860,7 +1860,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "saves"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "crc32fast",
  "natives",
@@ -1869,7 +1869,7 @@ dependencies = [
 
 [[package]]
 name = "scene"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "format",
  "gfx",
@@ -2124,7 +2124,7 @@ dependencies = [
 
 [[package]]
 name = "test-script"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "format",
  "vm",
@@ -2141,7 +2141,7 @@ dependencies = [
 
 [[package]]
 name = "texture-memory"
-version = "0.1.0"
+version = "1.0.0"
 
 [[package]]
 name = "thiserror"
@@ -2185,7 +2185,7 @@ dependencies = [
 
 [[package]]
 name = "title"
-version = "0.1.0"
+version = "1.0.0"
 
 [[package]]
 name = "tokio"
@@ -2228,7 +2228,7 @@ dependencies = [
 
 [[package]]
 name = "tools"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "art-bench",
  "audio",
@@ -2253,7 +2253,7 @@ dependencies = [
 
 [[package]]
 name = "trace"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "gfx",
 ]
@@ -2318,7 +2318,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vita-app"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "audio",
  "codec",
@@ -2341,7 +2341,7 @@ checksum = "665d8a491ad572e0ebc103846c4a51e66b641c942391b7241f91c413a3a301a9"
 
 [[package]]
 name = "vm"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "format",
  "trace",
