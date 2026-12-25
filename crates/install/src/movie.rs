@@ -568,6 +568,9 @@ fn copy_sound(encoder: &Encoder, webm: &Path) -> Result<Vec<u8>, String> {
         "0:a:0",
         "-c:a",
         "copy",
+        // Without it the stream's serial number is drawn at random, and no two runs write the same bytes.
+        "-fflags",
+        "+bitexact",
         "-f",
         "ogg",
         utf8(&ogg)?,
@@ -708,8 +711,11 @@ mod tests {
         // 36 x 21 blocks stored in a 64 x 32 grid.
         assert_eq!(frames.frame_bytes, 64 * 32 * 8);
         assert_eq!(file.len(), frames.data_offset() + 12 * 64 * 32 * 8);
+        let sound = copy_sound(&encoder(), &webm).unwrap();
+        let again = copy_sound(&encoder(), &webm).unwrap();
+        assert!(sound == again, "a resumed run ends in the same bytes");
         let ogg = dir.join("preview.ogg");
-        std::fs::write(&ogg, copy_sound(&encoder(), &webm).unwrap()).unwrap();
+        std::fs::write(&ogg, sound).unwrap();
         let codec = encoder()
             .ffprobe(&["-show_entries", "stream=codec_name", ogg.to_str().unwrap()])
             .unwrap();
