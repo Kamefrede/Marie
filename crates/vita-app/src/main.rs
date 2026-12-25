@@ -80,7 +80,7 @@ mod vita {
     use crate::film_sync::{self, FilmSync};
     use engine::dialog::{Edit, Parsed};
     use engine::residency::{PICTURE_BUDGET, PICTURE_ESTIMATE, Residency};
-    use engine::{Engine, Found, Input, MaskError, Pictures};
+    use engine::{Engine, Found, Input, MaskError, Pictures, StoryPicture};
     use format::dzi::Dzi;
     use format::exec::Exec;
     use format::libp::Entry;
@@ -330,13 +330,6 @@ mod vita {
         exit_process();
     }
 
-    /// A story SVG's directory and its text, framed by its `.tf`'s `16:9` line and by its `4:3` one when it has a `.tf`.
-    struct StoryText {
-        dir: String,
-        text: String,
-        standard: Option<String>,
-    }
-
     /// A decode the worker finished, waiting for the frame thread to make textures of it.
     enum Decoded {
         /// A pack inflated into texture memory: its tiles' layouts, the grid, and the picture's place.
@@ -365,7 +358,7 @@ mod vita {
         Text(String),
         Dialog(&'static Parsed),
         /// A story picture's SVG when it is a story SVG, else `None`.
-        Story(Option<StoryText>),
+        Story(Option<Arc<StoryPicture>>),
         /// A movie, its visible size, its length and its video packet times in microseconds.
         Movie(Movie, (u32, u32), u64, Vec<u64>),
         /// A movie not opened, as another one is.
@@ -545,7 +538,7 @@ mod vita {
         Mask(scene::Mask),
         Text(String),
         Dialog(&'static Parsed),
-        Story(Option<StoryText>),
+        Story(Option<Arc<StoryPicture>>),
         Failed(String),
     }
 
@@ -578,7 +571,7 @@ mod vita {
         ScreenMovie(String),
         /// A story SVG's image in the unit square.
         Story(String),
-        /// How story picture `name` is drawn.
+        /// How story picture `src`, its query included, is drawn.
         StorySvg(String),
     }
 
@@ -851,14 +844,9 @@ mod vita {
                         stats.1 += 1;
                         stats.2 += text.len();
                     }
-                    Slot::Story(Some(story)) => {
-                        let standard = story.standard.as_ref().map_or(0, String::len);
-                        stats.1 += 1;
-                        stats.2 += story.dir.len() + story.text.len() + standard;
-                    }
                     Slot::Loading => stats.3 += 1,
                     Slot::Dialog(_)
-                    | Slot::Story(None)
+                    | Slot::Story(_)
                     | Slot::Layer(_)
                     | Slot::Mask(_)
                     | Slot::Failed(_) => {}
@@ -1678,7 +1666,8 @@ mod vita {
             self.layer(Job::ScreenMovie(format!("data/{path}")))
         }
 
-        fn story_svg(&mut self, name: &str) -> Result<Option<Found>, String> {
+        fn story_svg(&mut self, src: &str) -> Result<Option<Found>, String> {
+            let (name, _) = format::screen::split_query(src);
             // Every `<cg>` and `<layer>` asks: a picture that is no SVG takes the flat path at once, so its own load
             // is requested on this call and not one decode round trip later.
             let svg = picture::find(name, |path| self.vfs.lookup(path).is_some())
@@ -1686,14 +1675,10 @@ mod vita {
             if !svg {
                 return Ok(Some(Found::Flat));
             }
-            match self.poll(Job::StorySvg(name.to_owned())) {
+            match self.poll(Job::StorySvg(src.to_owned())) {
                 None | Some(Slot::Loading) => Ok(None),
                 Some(Slot::Story(None)) => Ok(Some(Found::Flat)),
-                Some(Slot::Story(Some(story))) => Ok(Some(Found::Svg {
-                    dir: story.dir.clone(),
-                    text: story.text.clone(),
-                    standard: story.standard.clone(),
-                })),
+                Some(Slot::Story(Some(picture))) => Ok(Some(Found::Svg(Arc::clone(picture)))),
                 Some(Slot::Layer(_) | Slot::Mask(_) | Slot::Text(_) | Slot::Dialog(_)) => {
                     Err(format!("story picture {name} decoded as another kind"))
                 }
@@ -1816,7 +1801,7 @@ mod vita {
                     short_movie(self, &frames)
                 }
                 Job::Story(path) => self.unit(path),
-                Job::StorySvg(name) => self.story_svg(name),
+                Job::StorySvg(src) => self.story_svg(src),
             }
         }
 
@@ -1903,7 +1888,8 @@ mod vita {
         }
 
         /// How story picture `name` is drawn: its directory and text when it is a story SVG.
-        fn story_svg(&self, name: &str) -> Result<Decoded, String> {
+        fn story_svg(&self, src: &str) -> Result<Decoded, String> {
+            let (name, _) = format::screen::split_query(src);
             let Some((path, Kind::Svg)) =
                 picture::find(name, |path| self.vfs.lookup(path).is_some())
             else {
@@ -1922,11 +1908,8 @@ mod vita {
             let standard = framing.map(|framing| svg::framed(text.clone(), Some(framing.standard)));
             let text = svg::framed(text, framing.map(|framing| framing.wide));
             let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir).to_owned();
-            Ok(Decoded::Story(Some(StoryText {
-                dir,
-                text,
-                standard,
-            })))
+            let picture = StoryPicture::read(src, dir, text, standard)?;
+            Ok(Decoded::Story(Some(Arc::new(picture))))
         }
 
         /// A picture SVG placed on the display's page, or with `unit` its canvas in the unit square.

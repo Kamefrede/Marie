@@ -52,7 +52,7 @@ use std::thread;
 use std::time::Instant;
 
 use engine::residency::{PICTURE_BUDGET, PICTURE_ESTIMATE, Residency};
-use engine::{Engine, Found, Input, MaskError, Pictures};
+use engine::{Engine, Found, Input, MaskError, Pictures, StoryPicture};
 use format::dzi::{self, Dzi};
 use format::exec::Exec;
 use format::svg;
@@ -147,6 +147,8 @@ struct Loader {
     renderer: render_wgpu::Renderer,
     vfs: Arc<Vfs<Archives>>,
     slots: HashMap<String, Slot>,
+    /// The story SVGs read, by source.
+    story_svgs: HashMap<String, Arc<StoryPicture>>,
     jobs: Option<mpsc::Sender<Job>>,
     done: mpsc::Receiver<(String, Result<Decoded, String>)>,
     workers: Vec<thread::JoinHandle<()>>,
@@ -214,6 +216,7 @@ impl Loader {
             renderer,
             vfs: Arc::clone(vfs),
             slots: HashMap::new(),
+            story_svgs: HashMap::new(),
             jobs: Some(jobs),
             done,
             workers,
@@ -1035,7 +1038,11 @@ impl Pictures for Loader {
         self.layer(Job::ScreenMovie(format!("data/{path}")))
     }
 
-    fn story_svg(&mut self, name: &str) -> Result<Option<Found>, String> {
+    fn story_svg(&mut self, src: &str) -> Result<Option<Found>, String> {
+        if let Some(picture) = self.story_svgs.get(src) {
+            return Ok(Some(Found::Svg(Arc::clone(picture))));
+        }
+        let (name, _) = format::screen::split_query(src);
         let Some((path, Kind::Svg)) = picture::find(name, |path| self.vfs.lookup(path).is_some())
         else {
             return Ok(Some(Found::Flat));
@@ -1053,11 +1060,9 @@ impl Pictures for Loader {
         let standard = framing.map(|framing| svg::framed(text.clone(), Some(framing.standard)));
         let text = svg::framed(text, framing.map(|framing| framing.wide));
         let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir).to_owned();
-        Ok(Some(Found::Svg {
-            dir,
-            text,
-            standard,
-        }))
+        let picture = Arc::new(StoryPicture::read(src, dir, text, standard)?);
+        self.story_svgs.insert(src.to_owned(), Arc::clone(&picture));
+        Ok(Some(Found::Svg(picture)))
     }
 
     fn story_picture(&mut self, path: &str) -> Result<Option<Layer>, String> {

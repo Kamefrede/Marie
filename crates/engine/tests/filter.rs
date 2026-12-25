@@ -244,3 +244,38 @@ fn the_lookahead_bakes_a_coming_filters_tiles_before_the_frame_that_sets_it() {
     assert!(unbaked.is_empty(), "drawn before baked ahead: {unbaked:?}");
     assert_eq!(offered, [(BACK, INV), (SMILE, SLATE)]);
 }
+
+/// A high skip meets a filtered scene with no lookahead: the scene shows once its tiles are baked, one a frame.
+#[test]
+fn a_high_skip_shows_a_filtered_scene_once_its_tiles_are_baked() {
+    let mut steps = vec![
+        Step::Tag("<cg src='p' time='0'>"),
+        Step::Tag("<char na='a' dr='d' ex='smile' pl='r' tm='0'>"),
+        Step::Pause,
+    ];
+    steps.extend((0..40).map(|_| Step::Pause));
+    steps.push(Step::Filter(false, "inv 100"));
+    steps.push(Step::Filter(true, "col darkslategray 20"));
+    steps.extend((0..80).map(|_| Step::Pause));
+    let exec = exec(&steps);
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    engine.run.mode = engine::Mode::Play;
+    engine.set_config("SkipMode", "all".to_owned());
+    engine.set_config("SkipSpeedHigh", "TRUE".to_owned());
+    let (mut offered, mut unbaked, mut shown) = (Vec::new(), Vec::new(), 0);
+    for frame in 0..60 {
+        engine.skip.held = (10..40).contains(&frame);
+        let list = engine.step(&mut Quiet, &mut Fixed).unwrap();
+        for (texture, program) in drawn(&list) {
+            if let Program::Filtered { filter, .. } = program {
+                shown += 1;
+                if !offered.contains(&(texture, filter)) {
+                    unbaked.push((frame, texture));
+                }
+            }
+        }
+        offered.extend(engine.bake_ahead());
+    }
+    assert!(shown > 0, "no filter drawn");
+    assert!(unbaked.is_empty(), "drawn before baked: {unbaked:?}");
+}

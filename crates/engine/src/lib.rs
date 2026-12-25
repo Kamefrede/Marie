@@ -32,6 +32,7 @@ pub mod voice_pauses;
 pub mod yes_no;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+use std::sync::Arc;
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
@@ -519,14 +520,14 @@ pub trait Pictures {
         Err(format!("screen movie {path}: not drawn on this platform"))
     }
 
-    /// How story picture `name` (its query dropped) is drawn: [`Found::Svg`] when it is an SVG the flat
-    /// [`Pictures::picture`] path does not read (animated, several elements, or a template), with its text and the
-    /// archive directory its hrefs are relative to, once read (`None` until then). The default leaves every picture
-    /// to [`Pictures::picture`].
+    /// How story picture `src`, its query included, is drawn: [`Found::Svg`] when it is an SVG the flat
+    /// [`Pictures::picture`] path does not read (animated, several elements, or a template), once read and parsed
+    /// (`None` until then). A page waiting for its pictures asks on every frame, so the platform keeps the parse. The
+    /// default leaves every picture to [`Pictures::picture`].
     ///
     /// # Errors
     /// When the picture's file cannot be read.
-    fn story_svg(&mut self, _name: &str) -> Result<Option<Found>, String> {
+    fn story_svg(&mut self, _src: &str) -> Result<Option<Found>, String> {
         Ok(Some(Found::Flat))
     }
 
@@ -581,21 +582,61 @@ enum Ahead {
 pub enum Found {
     /// Through [`Pictures::picture`].
     Flat,
-    /// Resolved per frame from the SVG `text`, its hrefs relative to archive directory `dir`; `standard` is the text
-    /// framed by the picture's `4:3` line, when it has a `.tf`.
-    Svg {
+    /// Resolved per frame from its SVG.
+    Svg(Arc<StoryPicture>),
+}
+
+/// A story SVG, parsed. Parsing costs the Vita about 2 ms a picture, so its decode worker makes it.
+pub struct StoryPicture {
+    /// The archive directory its hrefs are relative to.
+    dir: String,
+    screen: Screen,
+    /// The same elements framed by the picture's `4:3` line, when it has a `.tf`.
+    standard: Option<Screen>,
+    hrefs: Vec<String>,
+    sounds: Vec<PictureSound>,
+}
+
+impl StoryPicture {
+    /// The story picture `src` names, its query filling the template `text`; `standard` is the text framed by the
+    /// picture's `4:3` line, when it has a `.tf`.
+    ///
+    /// # Errors
+    /// When the SVG does not parse.
+    pub fn read(
+        src: &str,
         dir: String,
         text: String,
         standard: Option<String>,
-    },
+    ) -> Result<Self, String> {
+        let (name, query) = screen::split_query(src);
+        let parse = |text: String| {
+            let bound = match query {
+                Some(query) => screen::bind(&text, query),
+                None => text,
+            };
+            screen::parse(&bound).map_err(|error| format!("{name}: {error}"))
+        };
+        let screen = parse(text)?;
+        let standard = standard.map(parse).transpose()?;
+        let mut hrefs = Vec::new();
+        images(&screen.nodes, &mut hrefs);
+        let mut sounds = Vec::new();
+        audio(&screen.nodes, &dir, &mut sounds);
+        Ok(Self {
+            dir,
+            screen,
+            standard,
+            hrefs,
+            sounds,
+        })
+    }
 }
 
 /// A story picture read as an SVG: what it shows is resolved each frame from the time it showed.
 #[derive(Clone)]
 struct StorySvg {
-    screen: Screen,
-    /// The same elements framed by the picture's `4:3` line, when it has a `.tf`.
-    standard: Option<Screen>,
+    picture: Arc<StoryPicture>,
     start: Micros,
     /// Set by a load: the SVG stands at the cell it showed then (saves-6: after a PC boot from a save, `r_1_1_d`'s
     /// `noise` held one of its three flips for 25 s, the flip it showed at the save, while the unbroken run cycled).
@@ -708,7 +749,7 @@ impl Story {
         let animations = self.svg.as_ref().map(|svg| {
             svg.start
                 + micros(Duration::from_secs_f32(screen::animations_end(
-                    &svg.screen.nodes,
+                    &svg.picture.screen.nodes,
                 )))
         });
         [
@@ -782,10 +823,11 @@ impl Story {
         let page = PAGE_SCALE * scale;
         let mut layers = Vec::new();
         let standard = svg
+            .picture
             .standard
             .as_ref()
             .map_or_else(Vec::new, |screen| scene::screen::play(screen, seconds));
-        for (index, placed) in scene::screen::play(&svg.screen, seconds)
+        for (index, placed) in scene::screen::play(&svg.picture.screen, seconds)
             .into_iter()
             .enumerate()
         {
@@ -924,6 +966,14 @@ impl Back {
 struct BakesAhead {
     queue: VecDeque<(TextureId, gfx::Filter)>,
     offered: HashSet<(TextureId, gfx::Filter)>,
+}
+
+impl BakesAhead {
+    fn offer(&mut self, bake: (TextureId, gfx::Filter)) {
+        if self.offered.insert(bake) {
+            self.queue.push_back(bake);
+        }
+    }
 }
 
 /// A character on screen; `leaving` holds its previous picture, crossfaded into `shown` by `shown`'s opacity tween.
@@ -3816,7 +3866,7 @@ impl<'a> Engine<'a> {
     /// Loads the pictures of the page the script stands on, then those of the pages ahead when `look_ahead`.
     fn load_page(&mut self, look_ahead: bool, time: Micros, pictures: &mut impl Pictures) {
         self.fetch_passed(time, pictures);
-        self.thaw();
+        self.thaw(time);
         // A high skip runs past the pages ahead before their pictures load, so only the page it stops on looks ahead.
         self.passing.ahead_due |= look_ahead;
         if self.passing.ahead_due && !self.flies() && self.passing.frozen.is_none() {
@@ -6357,10 +6407,29 @@ impl<'a> Engine<'a> {
         let bakes;
         (self.ahead, bakes) = self.look_ahead(pictures);
         for bake in bakes {
-            if self.bakes.offered.insert(bake) {
-                self.bakes.queue.push_back(bake);
+            self.bakes.offer(bake);
+        }
+    }
+
+    /// Whether every copy `layers` draw through a filter is baked or handed out ([`Engine::bake_ahead`]), queueing
+    /// those never asked for. A scene a high skip shows waits for them, so its first frame bakes nothing.
+    pub fn copies_baked(&mut self, layers: &[Layer]) -> bool {
+        let mut baked = true;
+        for layer in layers {
+            if let Content::Crossfade(crossfade) = &layer.content {
+                baked &= self.copies_baked(&crossfade.old);
+                baked &= self.copies_baked(&crossfade.new);
+            }
+            let Some(filter) = layer.filter else {
+                continue;
+            };
+            for tile in layer.tiles() {
+                let bake = (tile.texture, filter);
+                self.bakes.offer(bake);
+                baked &= !self.bakes.queue.contains(&bake);
             }
         }
+        baked
     }
 
     /// The next picture tile to bake through its filter ahead of the switch that draws it
@@ -8080,36 +8149,18 @@ fn story_source(
     time: Micros,
     pictures: &mut impl Pictures,
 ) -> Result<Option<Shown>, String> {
-    let (name, query) = screen::split_query(src);
-    let (dir, text, standard) = match pictures.story_svg(name)? {
+    let picture = match pictures.story_svg(src)? {
         None => return Ok(None),
         Some(Found::Flat) => return Ok(pictures.picture(src)?.map(Shown::Flat)),
-        Some(Found::Svg {
-            dir,
-            text,
-            standard,
-        }) => (dir, text, standard),
+        Some(Found::Svg(picture)) => picture,
     };
-    let parse = |text: String| {
-        let bound = match query {
-            Some(query) => screen::bind(&text, query),
-            None => text,
-        };
-        screen::parse(&bound).map_err(|error| format!("{name}: {error}"))
-    };
-    let parsed = parse(text)?;
-    let standard = standard.map(parse).transpose()?;
-    let mut hrefs = Vec::new();
-    images(&parsed.nodes, &mut hrefs);
-    let mut sounds = Vec::new();
-    audio(&parsed.nodes, &dir, &mut sounds);
     let mut resident = BTreeMap::new();
     let mut loading = false;
-    for href in hrefs {
-        let path = format!("{dir}/{}", href.trim_start_matches("./"));
+    for href in &picture.hrefs {
+        let path = format!("{}/{}", picture.dir, href.trim_start_matches("./"));
         match pictures.story_picture(&path)? {
             Some(layer) => {
-                resident.insert(href, layer);
+                resident.insert(href.clone(), layer);
             }
             None => loading = true,
         }
@@ -8118,12 +8169,11 @@ fn story_source(
         return Ok(None);
     }
     Ok(Some(Shown::Svg(StorySvg {
-        screen: parsed,
-        standard,
+        sounds: picture.sounds.clone(),
+        picture,
         start: time,
         stands_at: None,
         pictures: resident,
-        sounds,
     })))
 }
 

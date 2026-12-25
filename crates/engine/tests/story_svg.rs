@@ -3,7 +3,9 @@
 //! wait that follows restores the layer by name at the cell it showed at the save, standing there as on the PC
 //! (saves-6). Its `<a:audio>` plays on the first frame whose clock passes its `begin` (`0x633121`).
 
-use engine::{Audio, Engine, Found, MaskError, Pictures};
+use std::sync::Arc;
+
+use engine::{Audio, Engine, Found, MaskError, Pictures, StoryPicture};
 use format::exec::Exec;
 use gfx::{Source, TextureId};
 use scene::{Content, Layer, Tile, Tween};
@@ -57,20 +59,21 @@ impl Pictures for Fixed {
         Ok(Some(NORMAL_FRAME.to_owned()))
     }
 
-    fn story_svg(&mut self, name: &str) -> Result<Option<Found>, String> {
+    fn story_svg(&mut self, src: &str) -> Result<Option<Found>, String> {
         // `slow`: the same picture fading in over 3 s, still fading at the first key wait.
-        let text = match name {
+        let text = match src.split('?').next().unwrap() {
             "anim" => SVG.to_owned(),
             "slow" => SVG.replace("dur='1'", "dur='3'"),
             "blank" => BLANK.to_owned(),
             "cells" => CELLS.to_owned(),
-            _ => panic!("the query is not part of the name: {name}"),
+            _ => panic!("no story picture {src}"),
         };
-        Ok(Some(Found::Svg {
-            dir: "event".into(),
+        Ok(Some(Found::Svg(Arc::new(StoryPicture::read(
+            src,
+            "event".into(),
             text,
-            standard: None,
-        }))
+            None,
+        )?))))
     }
 
     fn story_picture(&mut self, path: &str) -> Result<Option<Layer>, String> {
@@ -255,8 +258,8 @@ impl Pictures for Ahead {
         Fixed.screen(path)
     }
 
-    fn story_svg(&mut self, name: &str) -> Result<Option<Found>, String> {
-        Fixed.story_svg(name)
+    fn story_svg(&mut self, src: &str) -> Result<Option<Found>, String> {
+        Fixed.story_svg(src)
     }
 
     fn story_picture(&mut self, path: &str) -> Result<Option<Layer>, String> {
@@ -382,4 +385,56 @@ fn a_story_svgs_empty_fill_draws_black() {
         }
     }
     assert_eq!(fills, [([0, 0, 0, 255], 1.0)]);
+}
+
+/// A platform whose story image never arrives, keeping each SVG it parsed. It counts the asks and the parses.
+#[derive(Default)]
+struct Kept {
+    pictures: std::collections::BTreeMap<String, Arc<StoryPicture>>,
+    asks: usize,
+    parses: usize,
+}
+
+impl Pictures for Kept {
+    fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
+        Fixed.picture(name)
+    }
+
+    fn mask(&mut self, name: &str) -> Result<Option<scene::Mask>, MaskError> {
+        Fixed.mask(name)
+    }
+
+    fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
+        Fixed.screen(path)
+    }
+
+    fn story_svg(&mut self, src: &str) -> Result<Option<Found>, String> {
+        self.asks += 1;
+        if !self.pictures.contains_key(src) {
+            self.parses += 1;
+            let picture = StoryPicture::read(src, "event".into(), SVG.to_owned(), None)?;
+            self.pictures.insert(src.to_owned(), Arc::new(picture));
+        }
+        Ok(Some(Found::Svg(Arc::clone(&self.pictures[src]))))
+    }
+
+    fn story_picture(&mut self, _: &str) -> Result<Option<Layer>, String> {
+        Ok(None)
+    }
+}
+
+/// The Vita parsed 26 waiting layers again on every frame of a high skip, 25 ms a frame.
+#[test]
+fn a_waiting_story_svg_is_parsed_once() {
+    let exec = Script::new()
+        .tag("<layer id='1' src='anim?id=7'>")
+        .page(0)
+        .build();
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let mut kept = Kept::default();
+    for _ in 0..30 {
+        engine.step(&mut Log::default(), &mut kept).unwrap();
+    }
+    assert!(kept.asks > 10, "asked {} times", kept.asks);
+    assert_eq!(kept.parses, 1);
 }

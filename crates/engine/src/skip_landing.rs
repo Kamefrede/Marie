@@ -157,7 +157,7 @@ impl Engine<'_> {
         landing.shows.layers = self.stage_layers(time);
         self.swap_stage(&mut landing.stage);
         self.run.missing.truncate(missing);
-        whole
+        whole && self.copies_baked(&landing.shows.layers)
     }
 
     /// The stage as the script has it, its running changes at their ends, as a skip shows them.

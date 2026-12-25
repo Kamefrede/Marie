@@ -19,8 +19,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Instant;
 
@@ -285,7 +285,8 @@ impl Pictures for Measure<'_> {
         self.path_layer(&format!("data/{path}"), unit_wide)
     }
 
-    fn story_svg(&mut self, name: &str) -> Result<Option<engine::Found>, String> {
+    fn story_svg(&mut self, src: &str) -> Result<Option<engine::Found>, String> {
+        let (name, _) = format::screen::split_query(src);
         let Some((path, Kind::Svg)) = picture::find(name, |path| self.archives.exists(path)) else {
             return Ok(Some(engine::Found::Flat));
         };
@@ -303,11 +304,8 @@ impl Pictures for Measure<'_> {
             framing.map(|framing| format::svg::framed(text.clone(), Some(framing.standard)));
         let text = format::svg::framed(text, framing.map(|framing| framing.wide));
         let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir).to_owned();
-        Ok(Some(engine::Found::Svg {
-            dir,
-            text,
-            standard,
-        }))
+        let picture = engine::StoryPicture::read(src, dir, text, standard)?;
+        Ok(Some(engine::Found::Svg(Arc::new(picture))))
     }
 
     fn story_picture(&mut self, path: &str) -> Result<Option<Layer>, String> {

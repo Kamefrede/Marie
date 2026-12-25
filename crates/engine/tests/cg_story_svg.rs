@@ -3,7 +3,9 @@
 //! change and a plain one, the `<cg>` filter and the camera. The lookahead requests its image before the change, its
 //! `<a:audio>` plays a frame after it shows, once its clock passes `begin`, and a save at the key wait after it restores it by name.
 
-use engine::{Audio, Engine, Found, MaskError, Pictures};
+use std::sync::Arc;
+
+use engine::{Audio, Engine, Found, MaskError, Pictures, StoryPicture};
 use format::exec::Exec;
 use gfx::{DrawList, Program, Quad, Source, TextureId};
 use scene::{Content, Layer, Tile, Tween};
@@ -47,16 +49,17 @@ impl Pictures for Fixed {
         Ok(Some("<svg width='1280px' height='720px'></svg>".to_owned()))
     }
 
-    fn story_svg(&mut self, name: &str) -> Result<Option<Found>, String> {
-        if name == "black" {
+    fn story_svg(&mut self, src: &str) -> Result<Option<Found>, String> {
+        if src == "black" {
             return Ok(Some(Found::Flat));
         }
-        assert_eq!(name, "anim", "the query is not part of the name");
-        Ok(Some(Found::Svg {
-            dir: "event".into(),
-            text: SVG.into(),
-            standard: None,
-        }))
+        assert_eq!(src.split('?').next(), Some("anim"));
+        Ok(Some(Found::Svg(Arc::new(StoryPicture::read(
+            src,
+            "event".into(),
+            SVG.into(),
+            None,
+        )?))))
     }
 
     fn story_picture(&mut self, path: &str) -> Result<Option<Layer>, String> {

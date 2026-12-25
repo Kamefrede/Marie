@@ -151,6 +151,8 @@ pub struct Passing {
     pub reached: Option<Landing>,
     /// What shows until the page loading, or the one the script stands on, is whole.
     pub frozen: Option<Frozen>,
+    /// Whether the page the script stands on, its pictures all in, waits for its filtered copies.
+    pub bakes: bool,
     /// Whether a page wait's lookahead is due once the skip no longer passes pages.
     pub ahead_due: bool,
 }
@@ -344,7 +346,9 @@ impl Engine<'_> {
 
     /// Whether the page a high skip was let go on still loads: the script and the reader's advance wait for it.
     pub fn page_comes(&self) -> bool {
-        self.passing.frozen.is_some() && self.passing.standing() && !self.flies()
+        self.passing.frozen.is_some()
+            && (self.passing.standing() || self.passing.bakes)
+            && !self.flies()
     }
 
     /// Keeps the scene the last frame showed before a high skip runs the script on.
@@ -366,8 +370,13 @@ impl Engine<'_> {
     }
 
     /// Shows the page the script stands on once it is whole, or the black of the jump to the next choice.
-    pub fn thaw(&mut self) {
-        if self.jump_covers() || !self.passing.standing() && self.held.is_empty() {
+    pub fn thaw(&mut self, time: Micros) {
+        let whole = !self.passing.standing() && self.held.is_empty();
+        self.passing.bakes = whole && self.passing.frozen.is_some() && !self.jump_covers() && {
+            let layers = self.stage_layers(time);
+            !self.copies_baked(&layers)
+        };
+        if self.jump_covers() || whole && !self.passing.bakes {
             self.passing.frozen = None;
             self.passing.landing = None;
         }
