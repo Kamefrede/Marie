@@ -14,7 +14,7 @@ mod id_table;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-pub use film_pool::{FILM_POOL, FilmPool};
+pub use film_pool::{FILM_BLOCKS, FilmPool};
 pub use id_table::IdTable;
 
 /// Main memory a texture never takes: films' heaps, thread stacks and the system's libraries need it.

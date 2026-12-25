@@ -20,7 +20,7 @@ use vitasdk_sys::{
     sceAvPlayerPause, sceAvPlayerResume, sceAvPlayerStop, sceSysmoduleLoadModule,
 };
 
-use texture_memory::{FILM_POOL, FilmPool};
+use texture_memory::{FILM_BLOCKS, FilmPool};
 
 use crate::memory::{GpuBlock, Kind, Mapping, free, memalign};
 use crate::{Error, check, log, process_time_us};
@@ -101,7 +101,7 @@ struct Files {
     read_error: Mutex<Option<String>>,
 }
 
-/// The memory of every film's blocks, of which [`film_memory`] has the address.
+/// The memory of every film's blocks, of which [`film_memory`] has the addresses.
 static POOL: FilmPool = FilmPool::new();
 
 /// Set for an emulator's run: its decoder asks for less than the Vita's ([`Movie::ask_vita_sizes`]).
@@ -111,27 +111,33 @@ static VITA_SIZES: AtomicBool = AtomicBool::new(false);
 const EMULATED_DECODER: usize = 4 << 20;
 const VITA_DECODER: usize = 15 << 20;
 
-/// The film pool's address, once taken from the kernel.
-static BASE: OnceLock<usize> = OnceLock::new();
+/// Where each of the pool's blocks lies.
+type Addresses = [usize; FILM_BLOCKS.len()];
 
-/// The film pool's address, taken from the kernel once and kept until the process ends.
-fn film_memory() -> Result<usize, Error> {
+/// The film pool's addresses, once taken from the kernel.
+static BLOCKS: OnceLock<Addresses> = OnceLock::new();
+
+/// The film pool's addresses, its blocks taken from the kernel once and kept until the process ends.
+fn film_memory() -> Result<Addresses, Error> {
     static TAKING: Mutex<()> = Mutex::new(());
     let _taking = TAKING.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(&base) = BASE.get() {
-        return Ok(base);
+    if let Some(&addresses) = BLOCKS.get() {
+        return Ok(addresses);
     }
-    let block = GpuBlock::new(Kind::Phycont, FILM_POOL, Mapping::Read)?;
-    let base = block.base() as usize;
-    core::mem::forget(block);
-    Ok(*BASE.get_or_init(|| base))
+    let mut blocks = Vec::with_capacity(FILM_BLOCKS.len());
+    for size in FILM_BLOCKS {
+        blocks.push(GpuBlock::new(Kind::Phycont, size, Mapping::Read)?);
+    }
+    let addresses = core::array::from_fn(|at| blocks[at].base() as usize);
+    core::mem::forget(blocks);
+    Ok(*BLOCKS.get_or_init(|| addresses))
 }
 
 /// One film's blocks in [`POOL`].
 struct Frames {
     film: u32,
-    /// The pool's address.
-    base: usize,
+    /// The pool's blocks.
+    addresses: Addresses,
     alloc_failures: AtomicU32,
 }
 
@@ -140,9 +146,19 @@ impl Frames {
         static FILMS: AtomicU32 = AtomicU32::new(1);
         Ok(Self {
             film: FILMS.fetch_add(1, Ordering::Relaxed),
-            base: film_memory()?,
+            addresses: film_memory()?,
             alloc_failures: AtomicU32::new(0),
         })
+    }
+}
+
+impl Frames {
+    /// The pool's block `address` lies in.
+    fn block(&self, address: usize) -> Option<usize> {
+        self.addresses
+            .iter()
+            .zip(FILM_BLOCKS)
+            .position(|(&base, size)| (base..base + size).contains(&address))
     }
 }
 
@@ -369,7 +385,9 @@ impl Movie {
         if got == 0 || info.pData.is_null() {
             return None;
         }
-        POOL.show(info.pData as usize - self.frames.base);
+        if let Some(block) = self.frames.block(info.pData as usize) {
+            POOL.show(block);
+        }
         // SAFETY: a video frame fills the `video` member of the details union.
         let video = unsafe { info.details.video };
         Some(VideoFrame {
@@ -528,7 +546,7 @@ impl Movie {
     /// The film pool's bytes no film holds, none before it is taken.
     #[must_use]
     pub fn free_pool_bytes() -> usize {
-        BASE.get().map_or(0, |_| POOL.free_bytes())
+        BLOCKS.get().map_or(0, |_| POOL.free_bytes())
     }
 
     /// Closes the player, so another movie may open. The last frame taken stays readable until the movie drops.
@@ -681,7 +699,7 @@ unsafe extern "C" fn frame_alloc(object: *mut c_void, alignment: u32, size: u32)
     };
     let address = POOL
         .take(frames.film, size)
-        .map(|offset| frames.base + offset);
+        .map(|block| frames.addresses[block]);
     let Some(address) = address.filter(|address| address.is_multiple_of(alignment.max(1) as usize))
     else {
         frames.alloc_failures.fetch_add(1, Ordering::Relaxed);
@@ -693,8 +711,8 @@ unsafe extern "C" fn frame_alloc(object: *mut c_void, alignment: u32, size: u32)
 unsafe extern "C" fn frame_free(object: *mut c_void, pointer: *mut c_void) {
     // SAFETY: as in `frame_alloc`.
     let frames = unsafe { &*object.cast::<Frames>() };
-    if let Some(offset) = (pointer as usize).checked_sub(frames.base) {
-        POOL.give(offset);
+    if let Some(block) = frames.block(pointer as usize) {
+        POOL.give(block);
     }
 }
 
