@@ -1,6 +1,3 @@
-//! The message window's frame art, drawn as the PC draws it: `screen/messageframe/<frame>.svg` behind the page text
-//! (`research/system-screens.md`, "The message window").
-
 use format::screen;
 use gfx::Blend;
 use scene::text::{Boxes, Frame};
@@ -10,18 +7,12 @@ use crate::dialog::Buttons;
 use crate::{Pictures, Window};
 
 const DIR: &str = "screen/messageframe";
-/// The frame the window shows before any `<msgframe src>`.
-///
-/// The PC's engine start runs its `clear` (`0x64e250`), whose last tag is `<msgframe src='normal' visibility='hidden'>` (tall-pc-2 run 1, seq 1956-1964). A story the prologue
-/// reaches sets `novel` itself.
 pub const DEFAULT_FRAME: &str = "normal";
-/// The box the story's own text stands in under `window`'s frame.
 #[must_use]
 pub fn column(window: &Window) -> scene::story::Column {
     frame_column(window.frame.as_deref().unwrap_or(DEFAULT_FRAME))
 }
 
-/// The box the story's own text stands in under the frame `name`.
 #[must_use]
 pub fn frame_column(name: &str) -> scene::story::Column {
     match name {
@@ -30,7 +21,6 @@ pub fn frame_column(name: &str) -> scene::story::Column {
     }
 }
 
-/// `messages` as `window` lays them out, with `speaker` in the frame that has a name box.
 #[must_use]
 pub fn shown(
     messages: &[u32],
@@ -51,43 +41,24 @@ pub fn shown(
     }
 }
 
-/// The page's logical width and the display's scale and bar, as the choice screen's (architecture §2.5).
 const SCALE: f32 = 960.0 / 1024.0;
 const TOP: f32 = 2.0;
-/// The frame art's opacity once shown at a fresh install: `0x6505c0` sets frame element 4 to the window's alpha times
-/// `0x6201c0()`, Config's `MessageOpacity` (getter `0x629550`) over 100, 70 as data4's `malie.ini` ships it
-/// (drawlist-4 run-1 `frame_alpha`: element 4 over element 5 is 0.7 on every fade frame; the shown `novel_base` draws at
-/// `dl_window` alpha 0.7). `0x6201c0` returns a float at `0x7bd318` instead when it is at least the one at `0x7a3170`:
-/// what sets it is unread.
+/// Config's `MessageOpacity` at a fresh install.
 const OPACITY: f32 = 0.7;
-/// The frame's close button: a move onto it shows `close_o`, a click turns the page and hides the window.
 const CLOSE_ID: &str = "close_btn";
-/// How long `close_over`'s `animate` runs: `close_o`'s opacity 0 to 1 over 0.2 s, frozen (both frame SVGs). The
-/// frame art is resolved again on every frame until then.
 const CLOSE_ANIMATE: Micros = 200_000;
-/// How long the window's show and hide take: `0x661df0` tweens its alpha over `time` 0.3 (`0x3e99999a`).
 pub const FADE: Micros = 300_000;
 
 pub struct MessageWindow {
-    /// Each frame's SVG by name, parsed once, and its text boxes; `None` when it failed.
     screens: Vec<(String, Option<(screen::Screen, Boxes)>)>,
-    /// What failed to load, reported once each.
     reported: Vec<String>,
-    /// The layers last drawn, so their textures stay resident.
     pub layers: Vec<Layer>,
-    /// The frame whose every picture `layers` holds: drawn again as is while the window stays shown.
+    /// The frame whose every picture `layers` holds.
     complete: Option<String>,
-    /// The frame art faded part way, while a show or hide runs.
     faded: Vec<Layer>,
-    /// The window's alpha tween, as `0x661df0` builds it: from the alpha it had, to 1 (shown) or 0 (hidden), from
-    /// engine time `start`, easeOutSine.
     fade: Fade,
-    /// The frame art's opacity once shown, Config's `MessageOpacity` over 100.
     opacity: f32,
-    /// Config's `EnableShowAnimation`: off, a show or hide lands at once, as under skip (`0x661df0` and its hide take
-    /// the same branch for `0x629650` 0 as for `0x5096f0` set).
     pub animated: bool,
-    /// The close button, over or not since when.
     close: Buttons<()>,
 }
 
@@ -110,11 +81,9 @@ impl Default for MessageWindow {
 #[derive(Clone, Copy)]
 struct Fade {
     start: Micros,
-    /// [`FADE`], or 0 for a show or hide under skip.
     length: Micros,
     from: f32,
     shown: bool,
-    /// The curve: [`out_sine`], or [`in_sine`] for the player's hide.
     ease: fn(f32) -> f32,
 }
 
@@ -131,8 +100,6 @@ impl Default for Fade {
 }
 
 impl Fade {
-    /// The alpha at engine time `time` along its curve, which maps the fade's progress to its share of the change; `from`
-    /// until the fade starts.
     fn alpha(&self, time: Micros) -> f32 {
         let to = if self.shown { 1.0 } else { 0.0 };
         if time >= self.start + self.length {
@@ -149,28 +116,21 @@ impl Fade {
     }
 }
 
-/// easeOutSine (`0x640080`), the window's curve.
 fn out_sine(progress: f32) -> f32 {
     (progress * std::f32::consts::FRAC_PI_2).sin()
 }
 
-/// easeInSine (`0x63f280`: `b + c - c cos(t/d pi/2)`), the curve of the player's hide (reader-1 `hide1`'s tween).
 fn in_sine(progress: f32) -> f32 {
     1.0 - (progress * std::f32::consts::FRAC_PI_2).cos()
 }
 
-/// easeOutExpo (`0x63f860`) in Caurina's form, `1.001 (1 - 2^(-10 t/d))`: the 1.001 overshoots just before the end,
-/// which [`Fade::alpha`]'s clamp cuts as the PC's alpha does.
+/// Caurina's easeOutExpo: its 1.001 overshoots just before the end, and [`Fade::alpha`] clamps it.
 pub(crate) fn out_expo(progress: f32) -> f32 {
     1.001 * (1.0 - (-10.0 * progress).exp2())
 }
 
 impl MessageWindow {
-    /// Starts showing (`shown`) or hiding the window at engine time `time`, from the alpha it has then, and returns
-    /// when `0x661df0` would return: once the fade has run. Nothing starts when it already goes that way, as
-    /// `0x661df0` returns at once when `[0x8912fc]` already equals `shown`. Under `skip` the window goes there at
-    /// once: the PC at high skip turns 230 of 238 pages in 0 or 1 of its frames (dialog-26 `pc-high-frames.txt`), so
-    /// its show does not wait out the fade (dialog-27). That is a read of frame counts, not of the PC's window code.
+    /// Returns when the fade ends.
     pub fn show(&mut self, shown: bool, time: Micros, skip: bool) -> Micros {
         if self.fade.shown == shown {
             return time;
@@ -186,33 +146,22 @@ impl MessageWindow {
         time + length
     }
 
-    /// The player's hide at a page wait: [`MessageWindow::show`]'s hide on easeInSine, as the PC's `0x3ec` runs it.
     pub fn hide_for_player(&mut self, time: Micros) {
         self.show(false, time, false);
         self.fade.ease = in_sine;
     }
 
-    /// The frame art's alpha, before [`OPACITY`], drawn when the two tween passes before ran at `prev` and `prevprev`:
-    /// the window's alpha at `prev` times element 4's, which `0x6505c0` sets from the window's alpha a pass earlier and
-    /// which inherits element 5's, set the same way. The tick of the drawn frame itself comes after its draw
-    /// (mask-fix-6 run 2 frames 1556-1564: the drawn `novel_base` alpha is 0.7 `v[n-2]^2 v[n-1]` over the tween's
-    /// values `v`). The fade so starts slower than its easeOutSine. The PC's pass is one of its frames, so the lag is
-    /// frames of whatever engine runs.
+    /// The PC draws a frame before its tweens run, so the art takes the window's alpha from the last two passes.
     fn art_alpha(&self, prev: Micros, prevprev: Micros) -> f32 {
         let late = self.fade.alpha(prevprev);
         self.fade.alpha(prev) * late * late
     }
 
-    /// The page text's alpha drawn when the two tween passes before ran at `prev` and `prevprev`: the text window's
-    /// own alpha, set a pass late as the frame elements', times the window's alpha (mask-fix-6 run 2: `RICHTEXT3D`
-    /// draws at `v[n-2] v[n-1]`).
     #[must_use]
     pub fn text_alpha(&self, prev: Micros, prevprev: Micros) -> f32 {
         self.fade.alpha(prevprev) * self.fade.alpha(prev)
     }
 
-    /// The frame art [`Self::draw`] last drew, faded for a draw list record between frames whose two passes before ran
-    /// at `prev` and `prevprev`.
     pub fn faded_at(&self, prev: Micros, prevprev: Micros) -> impl Iterator<Item = Layer> + '_ {
         let alpha = self.art_alpha(prev, prevprev);
         self.layers.iter().map(move |layer| Layer {
@@ -221,8 +170,6 @@ impl MessageWindow {
         })
     }
 
-    /// Sets the frame art's opacity to Config's `MessageOpacity` `percent`, from the next draw: the PC reads it on every
-    /// tween pass (`0x6505c0`). The page text and the choice's options keep theirs (choice-opacity: options at alpha 1).
     pub fn set_opacity(&mut self, percent: u32) {
         #[expect(clippy::cast_precision_loss, reason = "at most 100")]
         let opacity = percent.min(100) as f32 / 100.0;
@@ -232,27 +179,21 @@ impl MessageWindow {
         }
     }
 
-    /// The frame art's opacity once shown.
     #[must_use]
     pub const fn opacity(&self) -> f32 {
         self.opacity
     }
 
-    /// When the window's latest show or hide started.
     #[must_use]
     pub const fn fade_start(&self) -> Micros {
         self.fade.start
     }
 
-    /// Whether the window is shown or showing.
     #[must_use]
     pub const fn shown(&self) -> bool {
         self.fade.shown
     }
 
-    /// The frame art `window` shows on frame `frame`, the two frames before at `prev` and `prevprev`, bottom first,
-    /// at the window's alpha: none once it is hidden or while `allowed` is false. Pictures still loading are left out;
-    /// failures join `missing` once.
     #[expect(
         clippy::too_many_arguments,
         reason = "the frame's times, look, gate and loaders"
@@ -285,7 +226,6 @@ impl MessageWindow {
         &self.faded
     }
 
-    /// The frame art of `window` at its full alpha; none while a picture of it loads.
     pub fn whole_art(
         &mut self,
         frame: u64,
@@ -297,7 +237,6 @@ impl MessageWindow {
             .then(|| self.layers.clone())
     }
 
-    /// The frame's close button in display px, once `window`'s SVG is read.
     #[must_use]
     pub fn close_rect(&self, window: &Window) -> Option<[f32; 4]> {
         let name = window.frame.as_deref().unwrap_or(DEFAULT_FRAME);
@@ -313,7 +252,6 @@ impl MessageWindow {
         ])
     }
 
-    /// Whether display point `x`, `y` stands on the shown window's close button.
     #[must_use]
     pub fn on_close(&self, window: &Window, x: f32, y: f32) -> bool {
         self.fade.shown
@@ -324,8 +262,6 @@ impl MessageWindow {
                 })
     }
 
-    /// The pointer at display point `x`, `y` at `time`: true when it moved onto the close button, which plays
-    /// `mouseover` (reader-4 `hide4`: `OVER`, then `mouseover.ogg`, then `close_o.dzi`).
     pub fn hover(&mut self, window: &Window, time: Micros, x: f32, y: f32) -> bool {
         let over = self.on_close(window, x, y).then_some(());
         if over != self.close.over() {
@@ -334,8 +270,7 @@ impl MessageWindow {
         self.close.hover(time, over)
     }
 
-    /// Reads and parses frame `name`'s SVG once: true once it is parsed or failed, false while it loads. Failures join
-    /// `missing` once.
+    /// True once the SVG is parsed or has failed.
     pub fn load(
         &mut self,
         name: &str,
@@ -378,8 +313,6 @@ impl MessageWindow {
             .flatten()
     }
 
-    /// Where `window`'s frame lays out text: its SVG's boxes once read, the `novel` message box and no name box
-    /// before.
     #[must_use]
     pub fn boxes(&self, window: &Window) -> Boxes {
         let name = window.frame.as_deref().unwrap_or(DEFAULT_FRAME);
@@ -392,7 +325,6 @@ impl MessageWindow {
         )
     }
 
-    /// Fills `layers` with `window`'s frame art, unless they already hold all of it.
     fn resolve(
         &mut self,
         frame: u64,
@@ -466,13 +398,12 @@ impl MessageWindow {
     }
 }
 
-/// Frame `name`'s SVG, below `data/`.
 #[must_use]
 pub fn svg_path(name: &str) -> String {
     format!("{DIR}/{name}.svg")
 }
 
-/// The frame's `ui:custom` `message` and `name` boxes, in the 1280x720 art's units the PC lays text out in.
+/// In the 1280x720 art's units.
 fn boxes(parsed: &screen::Screen) -> Boxes {
     let custom = |id| match screen::find(&parsed.nodes, id).map(|node| &node.kind) {
         Some(screen::Kind::Custom { rect }) => {
@@ -488,9 +419,6 @@ fn boxes(parsed: &screen::Screen) -> Boxes {
     }
 }
 
-/// The page text's colour for `<message color>`'s `name`, an SVG colour keyword as `0x65f050` parses it.
-///
-/// `user` and none are the player's colour setting, **assumed** white by default; a name not listed is white too.
 #[must_use]
 pub fn text_colour(name: Option<&str>) -> [f32; 3] {
     match name {
@@ -513,7 +441,6 @@ mod tests {
         <image id='base' x='0' y='0' width='1280' height='720' xlink:href='./base.png'/>
         </svg>";
 
-    /// The frame art, its picture loading on the first ask; counts each ask.
     #[derive(Default)]
     struct Loading {
         asks: usize,
@@ -596,7 +523,6 @@ mod tests {
         assert_eq!(missing, Vec::<(u64, String)>::new());
     }
 
-    /// The player's hide runs easeInSine (`0x63f280`), slow then fast; the show after it easeOutSine again.
     #[test]
     fn the_players_hide_fades_on_an_in_sine_and_its_show_on_an_out_sine() {
         let mut window = MessageWindow::default();
@@ -685,23 +611,19 @@ mod tests {
                     .first()
                     .map_or(0.0, |layer| layer.opacity.to)
             };
-        // mask-fix-6 run 2 frames 1556-1559: passes 3, 6, 10 and 13 ms into the show, tween values 0.015707, 0.031411,
-        // 0.052336, 0.068015. Frame 1558 draws `novel_base` at 5.4248e-6 and the page text at 0.00049338, on the
-        // passes of frames 1556 and 1557; frame 1559 the text at 0.0016439.
+        // The alphas the PC draws 6, 10 and 13 ms into the show.
         let first = opacity(&mut window, 0, 6_000, 3_000, &mut pictures);
         assert!((first - 5.4248e-6).abs() < 1e-8, "{first}");
         let text = window.text_alpha(6_000, 3_000);
         assert!((text - 0.000_493_38).abs() < 1e-7, "{text}");
         let text = window.text_alpha(10_000, 6_000);
         assert!((text - 0.001_643_9).abs() < 1e-7, "{text}");
-        // drawlist-4 run-1 frame 975: its two passes before 118 ms and 126 ms into the fade, tween values 0.5793 then
-        // 0.6129, draw `novel_base` at 0.14397 and the page text at 0.5793 x 0.6129.
+        // The alpha the PC draws 126 ms into the fade.
         let pc = opacity(&mut window, 0, 126_000, 118_000, &mut pictures);
         assert!((pc - 0.14397).abs() < 1e-4, "{pc}");
         let text = window.text_alpha(126_000, 118_000);
         let pc_text = 0.5793_f32 * 0.6129;
         assert!((text - pc_text).abs() < 1e-4, "{text}");
-        // Live at 30 fps the passes before are the two frames before.
         let half = opacity(&mut window, 1, 150_000, 116_667, &mut pictures);
         let (now, late) = (super::out_sine(0.5), super::out_sine(116_667.0 / 300_000.0));
         let expected = 0.7 * late * late * now;
@@ -712,7 +634,6 @@ mod tests {
             (whole - 0.7).abs() < 1e-6,
             "drawlist-4 run-1 frame 994: 0.70000"
         );
-        // Config's window slider moves the shown art at the next draw.
         window.set_opacity(40);
         let lighter = opacity(&mut window, 3, 366_667, 333_333, &mut pictures);
         assert!((lighter - 0.4).abs() < 1e-6, "MessageOpacity 40: {lighter}");

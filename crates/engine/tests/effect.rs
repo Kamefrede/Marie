@@ -1,6 +1,3 @@
-//! `<ef src=…>`: the display is captured on the tag's frame, and the PC's hard-coded builder for `src` draws two passes
-//! of that capture over the scene as tweens, its `Add` pass additively, until its 1 s timer ends (ef-12).
-
 mod common;
 
 use engine::{Engine, Found, MaskError, Pictures};
@@ -35,7 +32,6 @@ impl Pictures for Fixed {
     }
 }
 
-/// Counts the script's `FrameLayer_SendMessage` calls.
 #[derive(Default)]
 struct Messages(usize);
 
@@ -47,7 +43,6 @@ impl Sink for Messages {
     }
 }
 
-/// `<ef src='effect2'>`, then message 0's page.
 fn exec() -> Exec {
     Script::new().text("xx").tag(EFFECT).page(0).build()
 }
@@ -56,7 +51,6 @@ const EFFECT: &str = "<ef src='effect2'>";
 
 const SLOT: Source = Source::Capture(CaptureSlot(1));
 
-/// The display pass's quads that sample the effect's capture, bottom first.
 fn passes(list: &DrawList) -> Vec<Quad> {
     let display = list.passes.last().unwrap();
     assert_eq!(display.target, Target::Display);
@@ -178,9 +172,7 @@ fn an_effect_draws_the_captured_display_by_the_pcs_builder_then_ends() {
     );
 }
 
-/// The PC's pass A lands two tween passes late: drawn at elapsed 1005 and 1014 ms, gone on the pass after. In ms that
-/// is up to 33.3 ms past the 1 s tween at any frame rate: ours draws it on the frame at 1000 ms, shown to 1033 ms, and
-/// not on the one at 1033 ms (pages-8; two of our 30 fps frames drew it to 1067 ms).
+/// The PC draws the pass until two tween passes after its 1 s end, up to 33.3 ms.
 #[test]
 fn an_effects_first_pass_draws_two_passes_past_its_end() {
     let exec = exec();
@@ -205,8 +197,6 @@ fn an_effects_first_pass_draws_two_passes_past_its_end() {
     );
 }
 
-/// The page's save loaded into an engine that went on into an `<ef>`: [`exec`] with its page and key wait also before
-/// the effect.
 #[test]
 fn a_load_mid_effect_starts_as_in_a_fresh_engine() {
     let mut script = Script::new();

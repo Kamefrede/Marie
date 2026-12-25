@@ -1,6 +1,3 @@
-//! Read marks with the 18+ scenes on and off: a page of one way never marks a page of the other read, and the pages
-//! both ways show count for both. The labels and message numbers are the splice's own.
-
 use engine::config_screen::Switch;
 use engine::{Engine, Input, MaskError, Mode, Pictures};
 use format::exec::Exec;
@@ -54,7 +51,6 @@ fn exec() -> Exec {
     exec_labelled(false)
 }
 
-/// [`exec`], whose label starts at the cut itself when `at_cut`.
 fn exec_labelled(at_cut: bool) -> Exec {
     let mut script = Script::new();
     script.variable(ALL_AGES, 3, 0);
@@ -100,7 +96,6 @@ fn boot<'a>(
     engine
 }
 
-/// Reads the first `pages` pages of the switch's way and leaves the system file.
 fn read(exec: &Exec, store: &mut saves::slot::Memory, adult_scenes: bool, pages: usize) {
     let mut engine = boot(exec, store, adult_scenes, false);
     for _ in 0..pages {
@@ -110,7 +105,6 @@ fn read(exec: &Exec, store: &mut saves::slot::Memory, adult_scenes: bool, pages:
     engine.store_system(store).unwrap();
 }
 
-/// The page a skip through read text stops on.
 fn skipped_to(exec: &Exec, store: &mut saves::slot::Memory, adult: bool, high: bool) -> u32 {
     let mut engine = boot(exec, store, adult, high);
     engine.skip.held = true;
@@ -127,7 +121,6 @@ fn a_page_of_one_way_never_counts_as_read_in_the_other() {
             (true, ADULT, ALL_AGES_PAGES),
         ] {
             let mut store = saves::slot::Memory::default();
-            // Every page but the last one after the cut.
             read(&exec, &mut store, first, 4);
             assert_eq!(skipped_to(&exec, &mut store, first, high), AFTER[1]);
             assert_eq!(
@@ -154,7 +147,6 @@ fn pages_after_a_cut_count_for_both_ways() {
     }
 }
 
-/// Extra's scene tab opens a tile by its label's own mark, which only an 18+ page raises.
 #[test]
 fn an_all_ages_read_opens_no_scene_tile() {
     let exec = exec();
@@ -171,7 +163,6 @@ fn an_all_ages_read_opens_no_scene_tile() {
     assert!(open(&mut store));
 }
 
-/// A system file from before the switch has one mark a label: it still counts for its shared and 18+ pages.
 #[test]
 fn an_older_system_file_keeps_its_marks() {
     let exec = exec();
@@ -188,8 +179,6 @@ fn an_older_system_file_keeps_its_marks() {
     );
 }
 
-/// `SkipMode` `auto` at a label that starts with its cut asks to jump only when the page about to show was read, not when
-/// the pages after the cut alone were, read the other way.
 #[test]
 fn auto_asks_no_jump_at_a_cut_read_the_other_way_only() {
     let exec = exec_labelled(true);
@@ -213,8 +202,6 @@ fn auto_asks_no_jump_at_a_cut_read_the_other_way_only() {
     }
 }
 
-/// The compiler's own labels (`$L...`) stand inside a story label, after a choice's arms: a page past one still counts
-/// under the story's, and the slot names it. Both pages wait in `_ms_page`, whose label is not the story's either.
 #[test]
 fn a_page_past_a_compilers_label_counts_under_the_storys_label() {
     let mut script = Script::new();
@@ -249,8 +236,7 @@ fn a_page_past_a_compilers_label_counts_under_the_storys_label() {
     assert_eq!(exec.labels[head.label as usize].name, LABEL);
 }
 
-/// Builds before 2026-12-24 filed every page and pick under a function or a compiler's label. A load drops those and
-/// keeps the story's.
+/// Older builds filed marks under a function or a compiler's label.
 #[test]
 fn marks_under_no_story_label_are_dropped_at_the_load() {
     let exec = exec();

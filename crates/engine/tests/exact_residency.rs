@@ -1,5 +1,4 @@
-//! The exact copies' policy: which pictures get the PC's uncompressed texels, in which order, when a copy goes in and when
-//! it goes. Bytes are made up: a BC picture takes 100, its exact copy 400 (RGBA8 is 4 to 8 times BC).
+//! Bytes are made up: a BC picture takes 100, its exact copy 400.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -23,15 +22,13 @@ fn exact(key: &str) -> TextureId {
 struct Screen {
     residency: Residency,
     frame: u64,
-    /// The pictures drawn from their exact texels.
     exact: BTreeSet<String>,
-    /// What the last frame the player saw showed: each picture, and whether exact.
+    /// Each picture of the last frame the player saw, and whether it was exact.
     seen: BTreeMap<String, bool>,
     changed_in_view: usize,
     skipping: bool,
     covered: bool,
     drawn: bool,
-    /// The pictures whose copies the platform is not ready to put in.
     unready: BTreeSet<String>,
 }
 
@@ -65,7 +62,6 @@ impl Screen {
         }
     }
 
-    /// Runs a frame that draws `keys`; the evicted keys.
     fn show(&mut self, keys: &[&str]) -> Vec<String> {
         self.frame += 1;
         let evicted = self
@@ -158,7 +154,6 @@ fn a_late_copy_waits_until_its_picture_left_and_is_there_when_it_returns() {
     assert_eq!(screen.views().swaps_in_view, 0);
 }
 
-/// A frame the clock skips is never seen: the picture it leaves out has not left the screen.
 #[test]
 fn a_picture_missing_from_an_undrawn_frame_alone_is_still_in_view() {
     let mut screen = Screen::new(PLENTY);
@@ -206,7 +201,6 @@ fn a_shown_copy_stays_whatever_the_screen_loads_or_the_platform_wants() {
     assert!(!screen.residency.is_exact("a"), "gone from view, it may go");
 }
 
-/// Pictures come, stay, cross and return while copies start, land and are pushed out: none changes in view.
 #[test]
 fn over_a_long_run_no_drawn_texture_changes_under_its_id() {
     let names = ["a", "b", "c", "d", "e", "f", "g"];
@@ -277,8 +271,6 @@ fn a_load_s_black_lets_the_copies_of_what_it_hides_start_first_and_go_in() {
     assert_eq!(screen.views().swaps_in_view, 0);
 }
 
-/// Run 09-long-skip: a copy that went in under the black before its filtered copies were baked stopped the frame for
-/// 60 ms. The black holds for one that waits for them.
 #[test]
 fn a_copy_under_a_loads_black_goes_in_once_the_platform_is_ready() {
     let mut screen = Screen::new(PLENTY);
@@ -399,7 +391,6 @@ fn a_refused_copy_evicts_and_starts_again_once_memory_came_back() {
     screen.make("s");
 }
 
-/// A copy baked from the exact texels comes and goes with them; the BC picture's own stay counted with it.
 #[test]
 fn the_filtered_copies_of_both_kinds_are_counted_and_go_with_their_texels() {
     let mut screen = Screen::new(PLENTY);

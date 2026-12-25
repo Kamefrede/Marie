@@ -1,6 +1,5 @@
-//! Where auto mode leaves a page's screen under its voice: the middle of a pause in the reading.
-//!
-//! The install step finds the pauses in the voices' files. A cut without one leaves by the letters' share ([`crate::Engine`]'s `screen_leaves_ms`).
+//! Where auto mode leaves a page's screen under its voice: the middle of a pause in the reading. The install step
+//! finds the pauses. A cut without one leaves by the letters' share.
 
 use std::collections::BTreeMap;
 
@@ -9,26 +8,22 @@ use scene::story::{Column, Fonts, Style};
 
 use crate::screens::Screens;
 
-/// The table's file in `game.dat`.
 pub const FILE: &str = "marie-voice-pauses";
 
-/// The file's first bytes, its version last.
+/// The last byte is the version.
 const MAGIC: [u8; 8] = *b"MRIEVP\0\x01";
-/// The magic and the script's key.
 const HEAD: usize = 16;
 const ENTRY: usize = 12;
 
-/// A cut inside a segment of a page of one voice.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Cut {
-    /// The page's records before the cut, which tell the cut in [`VoicePauses`]: the page may split elsewhere in
-    /// another box.
+    /// The page's records before the cut. They name it in [`VoicePauses`], as the page may split elsewhere in another
+    /// box.
     pub record: usize,
-    /// The share of the voice's letters before it.
+    /// The share of the voice's letters before the cut.
     pub share: f32,
 }
 
-/// The cuts our split makes in the page of `messages`, each inside its one voice.
 #[must_use]
 pub fn cuts(
     exec: &Exec,
@@ -69,7 +64,6 @@ impl VoicePauses {
         self.leaves.get(&(message, record)).copied()
     }
 
-    /// The table's file for the script `exec`.
     #[must_use]
     pub fn to_bytes(&self, exec: &Exec) -> Vec<u8> {
         let mut bytes = MAGIC.to_vec();
@@ -80,7 +74,6 @@ impl VoicePauses {
         bytes
     }
 
-    /// The table in `bytes`, `None` when it is of another version or of another script than `exec`.
     #[must_use]
     pub fn from_bytes(bytes: &[u8], exec: &Exec) -> Option<Self> {
         let (head, entries) = bytes.split_at_checked(HEAD)?;
@@ -101,8 +94,7 @@ impl VoicePauses {
         (table.script(exec) == script).then_some(table)
     }
 
-    /// The script's key: a hash of the listed messages, whose text holds their voice's name too. The whole script's
-    /// would cost the Vita's boot megabytes to hash.
+    /// A hash of the listed messages alone: the whole script is megabytes to hash at the Vita's boot.
     fn script(&self, exec: &Exec) -> u64 {
         let mut text = Vec::new();
         for &(message, _) in self.leaves.keys() {

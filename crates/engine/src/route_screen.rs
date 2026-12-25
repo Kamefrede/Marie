@@ -1,7 +1,4 @@
-//! The route dialog New Game opens, `route/route.svg`, as the PC's `dcsRoute` runs it (`0x4f0540` to `0x4f0c13`;
-//! research/route-select.md): New Game, one button a route, Close.
-//!
-//! The PC draws a route's coloured picture when it is owned. Here it is coloured once the 18+ script's locks are off.
+//! The PC colours a route that is owned. Here a route is coloured once the 18+ script's locks are off.
 
 use scene::screen::Paint;
 use scene::{Layer, Micros, Tween};
@@ -14,8 +11,6 @@ use crate::{Input, Pictures, SystemSe};
 const SVG: &str = "screen/route/route.svg";
 const ORIGIN: [f32; 2] = [0.0, 0.0];
 const CLOSE: &str = "close_btn";
-/// The open and the close: `<effect class='overlap' mask='center1' type='system' time='0.5'>`, `center2` on the close
-/// (`0x4f0b9a`, `0x4f0be5`).
 pub const MASK_MS: u32 = 500;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,11 +34,9 @@ impl Button {
     }
 }
 
-/// What an input asks of the screen's caller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
     Close,
-    /// The story starts, on this route or on none.
     Start(Option<Route>),
 }
 
@@ -51,14 +44,11 @@ pub struct RouteScreen {
     dialog: Option<Dialog>,
     buttons: Buttons<Button>,
     open: Vec<Route>,
-    /// What failed to load, reported once each.
     reported: Vec<String>,
-    /// The layers last drawn, so their textures stay resident.
     layers: Vec<Layer>,
 }
 
 impl RouteScreen {
-    /// The dialog as it opens at `time` with the routes of `open` lit: New Game takes the focus (`0x4f0bc6`).
     #[must_use]
     pub fn new(time: Micros, open: Vec<Route>) -> Self {
         let starts = Route::ALL.map(|route| Button::Start(Some(route)));
@@ -76,7 +66,7 @@ impl RouteScreen {
         }
     }
 
-    /// Takes one input at `time`: the sound it plays and what it asks of the caller, which plays a start's own `ok`.
+    /// The caller plays a start's own `ok`.
     pub fn input(&mut self, time: Micros, input: Input) -> (Option<SystemSe>, Option<Command>) {
         match input {
             Input::Hover { x, y } => {
@@ -96,7 +86,6 @@ impl RouteScreen {
         }
     }
 
-    /// Every place a tap takes: an id and its hit box in display pixels.
     #[must_use]
     pub fn tap_targets(&self) -> Vec<(String, [f32; 4])> {
         self.dialog
@@ -107,8 +96,6 @@ impl RouteScreen {
             .collect()
     }
 
-    /// Loads what `time` shows and keeps its layers. Pictures still loading are left out; failures join `missing`
-    /// once.
     pub fn draw(
         &mut self,
         frame: u64,
@@ -162,7 +149,6 @@ impl RouteScreen {
         }
     }
 
-    /// The button's drawn state: the check-buttons of what can start are checked, which draws them coloured.
     fn state(&self, id: &str, time: Micros) -> (&'static str, f32) {
         let Some(button) = Button::from_id(id) else {
             return ("off", 0.0);
@@ -178,7 +164,6 @@ impl RouteScreen {
         (name, crate::story_screen::seconds(since))
     }
 
-    /// The pad's stops in the file's order: a locked route takes no focus.
     fn stops(&self) -> Vec<Button> {
         self.dialog
             .iter()
@@ -197,7 +182,6 @@ impl RouteScreen {
     }
 }
 
-/// A press on `button`: Close plays `cancel` (`0x4f07b4`).
 const fn press(button: Option<Button>) -> (Option<SystemSe>, Option<Command>) {
     match button {
         Some(Button::Close) => (Some(SystemSe::Cancel), Some(Command::Close)),

@@ -1,6 +1,3 @@
-//! The backlog's record: each page's `_ms_clear` files one entry, the whole page with its speaker, and the page still
-//! showing has none yet; the log holds the PC's 32 entries, travels in a save and empties at a label's start.
-
 use engine::backlog::{CAP, Entry};
 use engine::{Engine, MaskError, Pictures};
 use format::exec::Exec;
@@ -26,13 +23,12 @@ impl Pictures for NoPictures {
     }
 }
 
-/// `config/backlog.svg`'s elements in their order and places, each picture a fill whose red is its place in [`SHADES`]:
-/// nothing of the game's own. `loading` names a picture still on its way.
+/// `config/backlog.svg`'s elements, each picture a fill whose red is its place in [`SHADES`].
 struct BacklogPictures {
     loading: Option<&'static str>,
 }
 
-/// The pictures in the PC's draw order (screens-15, f2505), red 1 up; red 0 is a black fill of the screen's own.
+/// In the PC's draw order, red 1 up. Red 0 is a black fill of the screen's own.
 const SHADES: [&str; 7] = [
     "screen/config/frame.dzi",
     "screen/config/backlog_base1.dzi",
@@ -103,7 +99,6 @@ impl Sink for Ignore {
     fn event(&mut self, _: &Event<'_>) {}
 }
 
-/// `pages` times: speaker `A`, voice `v`, message 0 (two letters, a click pause between) as a page of two segments.
 fn exec(pages: usize) -> Exec {
     let mut script = Script::new();
     script.text("x\u{7}\u{6}y");
@@ -128,7 +123,6 @@ fn read_to_end(engine: &mut Engine) {
     panic!("the script never ended");
 }
 
-/// reader-1: three PC runs opened the backlog at a page's first pause; each laid out one entry, the page before.
 #[test]
 fn a_page_files_one_entry_at_its_clear_with_its_speaker_and_voice() {
     let exec = exec(1);
@@ -147,7 +141,6 @@ fn a_page_files_one_entry_at_its_clear_with_its_speaker_and_voice() {
     assert_eq!(entries(&engine), [page]);
 }
 
-/// A page skip passes starts no voice, yet the log keeps it, so the backlog can replay it.
 #[test]
 fn a_skipped_page_files_the_same_entry_as_a_read_one() {
     let exec = exec(3);
@@ -182,7 +175,6 @@ fn the_log_keeps_the_last_32_pages() {
     );
 }
 
-/// Steps to the next point a save can be taken at: a key wait with its segment whole.
 fn to_save_point(engine: &mut Engine<'_>) {
     for _ in 0..200 {
         engine.step(&mut Ignore, &mut NoPictures).unwrap();
@@ -193,7 +185,6 @@ fn to_save_point(engine: &mut Engine<'_>) {
     panic!("no save point");
 }
 
-/// Past `waits` key waits to the save point after them.
 fn past_waits(engine: &mut Engine<'_>, waits: usize) {
     for _ in 0..waits {
         engine.input(engine::Input::Confirm, &mut Ignore).unwrap();
@@ -213,8 +204,6 @@ fn store() -> Memory {
     }
 }
 
-/// backlog-10: the PC's reopen after a quick load (f4232) draws the open's 633 quads (f3112): the three waits' entries
-/// gone, the restored segment once. Its quick save holds the log's entries (backlog-11).
 #[test]
 fn a_quick_load_gives_back_the_log_as_at_the_quick_save() {
     let exec = exec(4);
@@ -249,8 +238,6 @@ fn a_quick_load_gives_back_the_log_as_at_the_quick_save() {
     );
 }
 
-/// The PC's log comes back from its save after a restart too, so every slot holds it: the auto save and the ten
-/// save slots alike.
 #[test]
 fn a_load_in_a_fresh_engine_shows_the_saved_log_from_every_slot_kind() {
     let exec = exec(3);
@@ -305,8 +292,6 @@ fn a_save_whose_log_names_a_message_outside_the_script_does_not_load() {
     assert!(error.contains("message 9"), "{error}");
 }
 
-/// What a platform's frame does before the step while the backlog stands open without heights: each entry's text
-/// from the exec, a height for each, handed back.
 fn lay_out_backlog(engine: &mut Engine<'_>, exec: &Exec) -> Vec<scene::text::BacklogText> {
     let Some(entries) = engine.backlog_wanted() else {
         return Vec::new();
@@ -337,7 +322,6 @@ fn lay_out_backlog(engine: &mut Engine<'_>, exec: &Exec) -> Vec<scene::text::Bac
     texts
 }
 
-/// At the second segment's page wait of [`exec`]'s second page, the first page filed.
 fn at_second_wait(exec: &Exec) -> Engine<'_> {
     let mut engine = Engine::new(exec, Vec::new(), TextureId(0)).unwrap();
     engine.run.mode = engine::Mode::Play;
@@ -419,8 +403,7 @@ fn the_backlog_takes_no_input_until_the_platform_hands_its_heights_back() {
     );
 }
 
-/// The backlog's layers in the scene, from its black under all: each fill's red ([`SHADES`]' place, 0 for the screen's
-/// own black), 99 for the entries, with each one's opacity.
+/// Each fill's red and opacity, bottom first, with 99 for the entries.
 fn backlog_layers(engine: &Engine<'_>) -> Vec<(u8, f32)> {
     let time = engine::frame_time(engine.frame);
     let layers = &engine.scene.layers;
@@ -448,15 +431,13 @@ fn step(engine: &mut Engine<'_>, pictures: &mut BacklogPictures, frames: usize) 
     }
 }
 
-/// Whether the scene's layers `layers` hold the backlog: its black under all.
 fn holds_backlog(layers: &[Layer]) -> bool {
     layers
         .iter()
         .any(|layer| matches!(layer.content, scene::Content::Fill { rect, .. } if rect[1] < 0.0))
 }
 
-/// The scene's running overlap: whether it has a mask, its length, and whether the screen it captured held the backlog.
-/// Where the sweep's first frame puts the page, and its alpha: the target of each pass with a page mark.
+/// The target of each pass with a page mark in the sweep's first frame, and the page's alpha.
 fn sweeps_page(engine: &Engine<'_>) -> (Vec<gfx::Target>, f32) {
     let captured = engine
         .scene
@@ -510,8 +491,8 @@ fn the_backlog_draws_whole_in_the_pcs_order_under_one_crossfade_in_and_one_out()
     assert!(alpha > 0.99, "the page whole in the capture: {alpha}");
     let layers = backlog_layers(&engine);
     let order: Vec<u8> = layers.iter().map(|(shade, _)| *shade).collect();
-    // Black under all, Config's frame, the black sheet, panel, track, caption, close, the selected entry's pink mark
-    // (one line), the entries, the knob.
+    // Black under all, Config's frame, the black sheet, panel, track, caption, close, the selected entry's mark, the
+    // entries, the knob.
     assert_eq!(order, [0, 1, 0, 2, 3, 4, 5, 0xff, 99, 7]);
     assert!(
         layers.iter().all(|(_, alpha)| (alpha - 1.0).abs() < 1e-6),
@@ -530,7 +511,7 @@ fn the_backlog_draws_whole_in_the_pcs_order_under_one_crossfade_in_and_one_out()
             scene::Content::Backlog { entries, shift } => Some((entries.clone(), *shift)),
             _ => None,
         });
-    // The one entry at the view's top: 98 SVG px, 78.4 on the page, 75.5 on the display.
+    // 98 SVG px are 78.4 on the page and 75.5 on the display.
     assert_eq!(entries, Some((0..1, 78.4 * 960.0 / 1024.0 + 2.0)));
     assert!(
         input(&mut engine, engine::Input::Cancel).is_empty(),
@@ -587,8 +568,7 @@ fn a_backlog_still_loading_shows_nothing_and_takes_no_input() {
     assert_eq!(overlap(&engine), Some((false, 300_000, false)));
 }
 
-/// [`exec`]'s thirteen pages read to the last page's first wait, the backlog open on its 12 entries, 64 SVG px each, and
-/// its open's sweep over.
+/// The backlog open on 12 entries, 64 SVG px each, its open's sweep over.
 fn twelve_open(exec: &Exec) -> (Engine<'_>, BacklogPictures) {
     let mut engine = Engine::new(exec, Vec::new(), TextureId(0)).unwrap();
     engine.run.mode = engine::Mode::Play;
@@ -610,7 +590,6 @@ fn twelve_open(exec: &Exec) -> (Engine<'_>, BacklogPictures) {
     (engine, pictures)
 }
 
-/// The entries drawn: the first and one past the last.
 fn view(engine: &Engine<'_>) -> Option<core::ops::Range<usize>> {
     engine
         .scene
@@ -630,14 +609,14 @@ fn at(page: [f32; 2]) -> [f32; 2] {
 fn l_r_the_track_and_the_knob_scroll_the_backlog_through_the_engine() {
     let exec = exec(13);
     let (mut engine, mut pictures) = twelve_open(&exec);
-    // 12 entries of 51.2 page px in a 458.4 px view: at the end, 3 to 11 drawn, 8 of them whole.
+    // 12 entries of 51.2 page px in a view of 458.4 px.
     assert_eq!(view(&engine), Some(3..12));
 
     for _ in 0..11 {
         input(&mut engine, engine::Input::PagePrev);
     }
     step(&mut engine, &mut pictures, 1);
-    // Scrolled to its first line's top, inside the entry: entry 9's top comes into the view.
+    // Scrolled to its first line's top, inside the entry.
     assert_eq!(
         view(&engine),
         Some(0..10),
@@ -647,7 +626,7 @@ fn l_r_the_track_and_the_knob_scroll_the_backlog_through_the_engine() {
         input(&mut engine, engine::Input::PageNext);
     }
     step(&mut engine, &mut pictures, 1);
-    // The last line's bottom on the view's bottom, short of the list's end: entry 2's foot shows.
+    // The last line's bottom on the view's bottom, short of the list's end.
     assert_eq!(view(&engine), Some(2..12));
 
     // The track above the knob: one page, which clamps to the top.
@@ -657,7 +636,7 @@ fn l_r_the_track_and_the_knob_scroll_the_backlog_through_the_engine() {
     step(&mut engine, &mut pictures, 1);
     assert_eq!(view(&engine), Some(0..9));
 
-    // The knob, now at the bar's top, dragged to its bottom.
+    // The knob, from the bar's top to its bottom.
     let [x, y] = at([932.8, 88.8]);
     input(&mut engine, engine::Input::Press { x, y });
     let [x, y] = at([932.8, 526.4]);
@@ -677,8 +656,7 @@ fn clicks_beside_an_entrys_text_play_nothing_as_on_the_pc() {
     step(&mut engine, &mut pictures, 1);
     assert_eq!(view(&engine), Some(0..9));
 
-    // backlog-10's clicks where they fell (backlog-14: its points were 1024x600, y 1.2y - 98 in window units): beside
-    // entries 0, 1 and 2, and in the gap above entry 2's text.
+    // Beside entries 0, 1 and 2, and in the gap above entry 2's text.
     for page in [
         [190.0, 88.3],
         [190.0, 139.2],
@@ -705,8 +683,6 @@ fn clicks_beside_an_entrys_text_play_nothing_as_on_the_pc() {
     assert!(engine.backlog_screen.is_some());
 }
 
-/// backlog-14: Confirm replays the selected entry's voice through the story's path, again from its start on a second
-/// press; an entry without a voice plays nothing; the close lets the voice play on.
 #[test]
 fn the_backlog_replays_an_entrys_voice_and_its_close_lets_it_play_on() {
     let exec = exec(13);
@@ -751,12 +727,10 @@ fn every_open_but_the_first_scrolls_the_last_item_into_view_by_its_rect() {
     input(&mut engine, engine::Input::Back);
     lay_out_backlog(&mut engine, &exec);
     step(&mut engine, &mut pictures, 14);
-    // The last line's bottom on the view's bottom, short of the end: entry 2's foot shows (the PC's 464 against 466).
+    // The last line's bottom on the view's bottom, short of the list's end.
     assert_eq!(view(&engine), Some(2..12), "a later open");
 }
 
-/// The page on show at a save keeps its voices for the entry filed after the load (engine-sweep: 411 labels' entries came
-/// back a voice short).
 #[test]
 fn the_page_shown_at_a_save_files_its_voice_after_the_load() {
     let exec = exec(3);
@@ -774,7 +748,6 @@ fn the_page_shown_at_a_save_files_its_voice_after_the_load() {
     assert_eq!(voices, [["v"], ["v"], ["v"]]);
 }
 
-/// The PC's reopen after a quick load (backlog-10 f4232) is a later open too: 464, not 466.
 #[test]
 fn a_load_does_not_make_the_next_open_the_first_again() {
     let exec = exec(13);
@@ -792,9 +765,6 @@ fn a_load_does_not_make_the_next_open_the_first_again() {
     assert_eq!(view(&engine), Some(2..12));
 }
 
-/// reader-1 `hide1`: at a page wait the hide takes the window down with `check`; a confirm brings it back with `check`
-/// and is used up, so only the next one turns the page; a hide or a cancel while hidden brings it back too (reader-2
-/// `hide2`: Escape), and the backlog and skip wait.
 #[test]
 fn a_hide_at_a_page_wait_hides_the_window_and_the_next_confirm_only_brings_it_back() {
     let exec = exec(3);
@@ -836,8 +806,6 @@ fn a_hide_at_a_page_wait_hides_the_window_and_the_next_confirm_only_brings_it_ba
     assert_eq!(entries(&engine).len(), 2, "the next confirm turns the page");
 }
 
-/// reader-4 `hide4`: auto on, a hide during the next reveal takes the window down with `check` and the reveal runs on;
-/// hidden, auto turns no page; shown again, auto turns it.
 #[test]
 fn a_hide_during_a_reveal_hides_the_window_and_auto_turns_no_page_while_hidden() {
     let exec = exec(4);
@@ -868,8 +836,6 @@ fn a_hide_during_a_reveal_hides_the_window_and_auto_turns_no_page_while_hidden()
     assert!(entries(&engine).len() > filed, "shown, auto turns the page");
 }
 
-/// gaps-1 `av-off`: with `autovoice` off, auto leaves a voiced page's window down and turns it as before; set back on
-/// mid-scene, the next segment shows. Off with auto off, or with the character's box off, the window shows.
 #[test]
 fn autovoice_off_under_auto_keeps_a_voiced_pages_window_down() {
     let exec = exec(8);
@@ -912,8 +878,6 @@ fn autovoice_off_under_auto_keeps_a_voiced_pages_window_down() {
     assert!(engine.message_window.shown(), "set back on mid-scene");
 }
 
-/// The PC's auto asks again whether the window shows as it starts and as it stops (`0x61e0b0`, `0x61e100` ->
-/// `0x662600`): with `autovoice` off a voiced page's text comes back when auto stops, before any press can turn it.
 #[test]
 fn autovoice_off_shows_the_voiced_page_when_auto_stops() {
     let exec = exec(8);
@@ -945,8 +909,6 @@ fn autovoice_off_shows_the_voiced_page_when_auto_stops() {
     }
 }
 
-/// Config's `EnableShowAnimation` off: the window's hide and its next show land at once, as under skip (`0x661df0`);
-/// on, each fades. Each fade reads the item as it starts, so a change made mid-scene holds from the next one.
 #[test]
 fn show_animation_off_hides_and_shows_the_window_at_once() {
     let exec = exec(4);
@@ -973,8 +935,6 @@ fn show_animation_off_hides_and_shows_the_window_at_once() {
     );
 }
 
-/// Config's `FadeBGM` on, set mid-scene: the next page's voice takes the music to half over 300 ms, it holds while the
-/// voice plays and comes back over 1000 ms (`0x64dbf0`, `0x64d5e0`, `0x64dcc0`). Off, the music stays.
 #[test]
 fn fade_bgm_dips_the_music_under_a_voice() {
     let exec = exec(4);
@@ -1025,9 +985,6 @@ fn fade_bgm_dips_the_music_under_a_voice() {
     );
 }
 
-/// The Vita's pad at a page wait follows research/controls.md's table: Circle stops auto, else hides the window; Start
-/// turns auto on; Left opens the menu, L the backlog, Right starts skip and Down turns the page. Without the Vita's
-/// map Cancel opens the menu, as Escape does on the PC, and Left does nothing.
 #[test]
 fn the_vita_pad_at_a_page_wait_follows_the_controls_table() {
     use engine::Input;
@@ -1086,9 +1043,6 @@ fn the_vita_pad_at_a_page_wait_follows_the_controls_table() {
     assert!(engine.menu.is_some(), "the PC's Escape opens the menu");
 }
 
-/// The Vita's front-panel gestures at a page wait (research/controls.md): flicks left, right, up and down give auto,
-/// skip, the backlog and the menu; a touch held a second turns auto on and its lift does nothing more; a short move is
-/// still a tap that turns the page.
 #[test]
 fn the_vita_gestures_at_a_page_wait_flick_hold_and_still_tap() {
     use engine::Input;
@@ -1144,7 +1098,6 @@ fn the_vita_gestures_at_a_page_wait_flick_hold_and_still_tap() {
     assert_eq!(entries(&engine).len(), 2, "a short move taps");
 }
 
-/// R turns a screen's page: it starts no skip that would run once the screen closes.
 #[test]
 fn the_skip_button_in_a_screen_starts_no_skip() {
     let exec = exec(13);
@@ -1156,9 +1109,6 @@ fn the_skip_button_in_a_screen_starts_no_skip() {
     assert!(!engine.skip.on);
 }
 
-/// A character's voice box off leaves the backlog's replay of its voice unplayed, as every voice of that character
-/// (reader-12 `mute`: the page's voice, `V` and the menu's Voice started no buffer; the replay itself is assumed alike).
-/// `v` has no `v_` code: `others`.
 #[test]
 fn the_backlogs_replay_obeys_the_characters_voice_box() {
     let exec = exec(13);
@@ -1171,7 +1121,6 @@ fn the_backlogs_replay_obeys_the_characters_voice_box() {
     assert!(!replayed, "the box off plays no replay");
 }
 
-/// main-15 `whshown`, `whup`, `whdown`: one notch down turns a shown page, and no notch does anything while hidden.
 #[test]
 fn a_notch_down_turns_a_shown_page_and_does_nothing_while_the_window_is_hidden() {
     let exec = exec(3);
@@ -1194,7 +1143,6 @@ fn a_notch_down_turns_a_shown_page_and_does_nothing_while_the_window_is_hidden()
     assert_eq!(run(&mut engine), 2);
 }
 
-/// The PC's `B` opens the backlog at a page wait, no menu opened (research/controls.md).
 #[test]
 fn a_shortcut_does_its_menu_buttons_command_with_no_menu() {
     let exec = exec(3);
@@ -1205,8 +1153,6 @@ fn a_shortcut_does_its_menu_buttons_command_with_no_menu() {
     assert!(engine.backlog_wanted().is_some());
 }
 
-/// After a long skip the backlog opens on the entries its view shows and lays the others out a few a frame: each frame
-/// shows what it shows with every entry laid out at once.
 #[test]
 fn a_backlog_opened_after_a_skip_lays_out_a_few_entries_a_frame() {
     use engine::backlog_screen::{BacklogScreen, Opening};
@@ -1266,7 +1212,6 @@ fn a_backlog_opened_after_a_skip_lays_out_a_few_entries_a_frame() {
     }
 }
 
-/// An input waits for the entries not laid out yet, and acts on the frame they come.
 #[test]
 fn an_input_to_a_part_laid_backlog_acts_once_every_entry_is_in() {
     let exec = exec(2);

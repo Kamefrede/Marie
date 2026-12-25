@@ -1,7 +1,3 @@
-//! A scripted fade's draw-list records at an exact engine time, as `marie --drawlist --at-ms` writes them: the engine
-//! steps to the frame whose state shows at that time, the scene draws at the time itself, and the records place the
-//! quads in the PC's 1280x720 pixels.
-
 use engine::{Engine, MaskError, Pictures};
 use format::exec::Exec;
 use gfx::TextureId;
@@ -49,7 +45,6 @@ impl Pictures for Fixed {
 
 const FADE: &str = "<cg src='pic' time='300ms'>";
 
-/// `tag`, then the end.
 fn exec(tag: &str) -> Exec {
     Script::new().tag(tag).build()
 }
@@ -58,7 +53,6 @@ fn records_at(time: u64) -> Vec<String> {
     tag_records_at(FADE, time)
 }
 
-/// The records at `time` of a script that runs `tag`, with `tag` applied on frame 0.
 fn tag_records_at(tag: &str, time: u64) -> Vec<String> {
     let passes = [
         time,
@@ -68,8 +62,6 @@ fn tag_records_at(tag: &str, time: u64) -> Vec<String> {
     tag_records_at_passes(tag, passes)
 }
 
-/// The records at `time` of a script that runs `tag` from frame 0, with the two tween passes before at `prev` and
-/// `prevprev`.
 fn tag_records_at_passes(tag: &str, [time, prev, prevprev]: [u64; 3]) -> Vec<String> {
     let exec = exec(tag);
     let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
@@ -121,8 +113,7 @@ fn the_time_not_the_frame_sets_the_fade() {
 
     let (on_frame, between) = (records_at(100_000), records_at(110_000));
 
-    // The PC truncates 255 x (1 - elapsed / time) in floats: a third through draws 169, as 600 ms into 1000 ms draws
-    // 101 (layer-camera-14, overlap-rule-others.txt: 3 of 3 such frames).
+    // The PC truncates 255 x (1 - elapsed / time).
     assert_eq!(fill(&on_frame), "\"0xa9ffffff\"", "a third through");
     assert_eq!(
         fill(&between),
@@ -133,7 +124,7 @@ fn the_time_not_the_frame_sets_the_fade() {
 
 #[test]
 fn a_frames_own_time_shows_that_frame() {
-    // Frame 226 starts at 7,533,333 us: a record there is frame 226's, one us earlier frame 225's.
+    // Frame 226 starts at 7,533,333 us.
     for frame in 1..1000 {
         let time = engine::frame_time(frame);
         assert_eq!(engine::frame_at(time), frame, "frame {frame}");
@@ -152,8 +143,8 @@ fn a_frames_own_time_shows_that_frame() {
 
 #[test]
 fn an_effect_pass_between_frames_is_placed_at_the_time_itself() {
-    // effect1's pass B grows the capture from 1 to 1.05 over 1 s (easeOutExpo) about the picture area's centre, from
-    // the tag's frame 0; pass A is transparent. 110 ms lies between frames 3 and 4.
+    // Pass B grows the capture from 1 to 1.05 over 1 s about the picture area's centre. 110 ms lies between frames 3
+    // and 4.
     let left = |time: u64| {
         let records = tag_records_at("<ef src='effect1'>", time);
         let quad = records
@@ -181,7 +172,7 @@ fn an_effect_pass_between_frames_is_placed_at_the_time_itself() {
 
 #[test]
 fn an_effect_ends_on_the_pcs_passes() {
-    // ef-12 run 1 frames 1492-1495, ms from effect2's start: passes at 995, 1005 and 1014, then a frame with none.
+    // The PC's passes at 995, 1005 and 1014 ms, then a frame with none.
     let captures = |passes: [u64; 3]| {
         tag_records_at_passes("<ef src='effect2'>", passes.map(|ms| ms * 1000))
             .iter()
@@ -205,7 +196,7 @@ fn an_effect_ends_on_the_pcs_passes() {
 
 #[test]
 fn an_effect_pass_eased_under_zero_draws_at_byte_zero() {
-    // ef-12 run 1 frame 3349: effect2's pass B at 998 ms, where easeOutExpo's 1.001 scale takes alpha 1 -> 0 under 0.
+    // easeOutExpo's 1.001 scale takes the alpha under 0 here.
     let records = tag_records_at_passes("<ef src='effect2'>", [998_000, 991_000, 986_000]);
     let added: Vec<&String> = records
         .iter()
@@ -216,9 +207,6 @@ fn an_effect_pass_eased_under_zero_draws_at_byte_zero() {
     assert!(added[0].contains("\"fill\":\"0x00ffffff\""), "{}", added[0]);
 }
 
-/// A timed `<cg>` with no mask under a plain skip shows the new picture whole on its first frame: the PC draws its
-/// overlap over it at tfactor `0x00ffffff`, so none of the old picture shows, then the new picture alone (leftovers-23
-/// r1, Ctrl held, `time='1000ms'`, frames 2910 and 2911).
 #[test]
 fn a_skipped_timed_cg_with_no_mask_shows_the_new_picture_whole_on_its_first_frame() {
     let exec = exec("<cg src='pic' time='1000ms'>");

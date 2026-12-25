@@ -1,6 +1,3 @@
-//! Message 173 sets where the window places its text block, through the PC's position table, for every page until
-//! the next message 173.
-
 use engine::{Engine, MaskError, Pictures};
 use format::exec::Exec;
 use gfx::TextureId;
@@ -9,7 +6,6 @@ use scene::text::{Align, Boxes, MESSAGE};
 use test_script::Script;
 use trace::{Event, Sink};
 
-/// The boxes text lays out in when no frame SVG was read: the `novel` message box.
 const NOVEL: Boxes = Boxes {
     message: MESSAGE,
     name: None,
@@ -33,7 +29,6 @@ impl Sink for Ignore {
     fn event(&mut self, _: &Event<'_>) {}
 }
 
-/// Message 173 centres the block for the first page and puts it at the top again for the second.
 fn exec() -> Exec {
     let mut script = Script::new();
     script.text("x");

@@ -1,5 +1,3 @@
-//! Saving and loading the engine: one place, so the save follows the engine's wait state as it changes.
-
 use std::collections::{HashMap, VecDeque};
 
 use format::exec::Exec;
@@ -11,47 +9,25 @@ use scene::Micros;
 
 use crate::{Audio, Engine, GLOBAL, Mode, Pictures, ReaderWait, frame_time};
 
-/// The PC's load restarts the music through `0x6268f0(0x3e8)` and a looping effect through `0x626c90(0x3e8)`: each
-/// rises from silence over 1,000 ms, and the play call (`0x6277d0`) fades what the channel played over 300 ms.
 const LOAD_RISE_MS: u32 = 1000;
 const EFFECT_CUT_MS: u32 = 300;
-/// The PC's pre-load fades the `<se>` channel out over 1,000 ms (`0x626d80`): a looping effect playing at the load
-/// fades that long under the saved one's rise (leftovers-32 r1: -360 to silence in about 1,000 ms from `loadgame`).
 const LOAD_EFFECT_OUT_MS: u32 = 1000;
-/// The PC's pre-load fades the music over 300 ms (`0x627130` -> `0x6269d0(0x12c)`) and the voice over 500 ms
-/// (`0x64e5c0` -> `0x627850(9, 0x1f4)`); the voice is not played again.
 const LOAD_MUSIC_OUT_S: f32 = 0.3;
 const LOAD_VOICE_OUT_MS: u32 = 500;
-/// The saved music and looping effect rise from this long after the load, once the old track's fade has ended. The PC
-/// restarts them when the script resumes after the message window's 300 ms hide (`tween_build` 300, sine, ending 247
-/// ms after `loadgame`), then opens and decodes the track (176 ms, the host's load): leftovers-32 r1 starts them 441
-/// ms after `loadgame`, the old track silent from 290 ms. Ours keeps the rule and drops the host's decode.
+/// The PC restarts the sounds when the script resumes, after the message window's 300 ms hide.
 pub const LOAD_START_MS: u32 = 300;
-/// The screen stays black from the load until [`LOAD_START_MS`], then fades in from black over 500 ms, linear: the PC
-/// draws only its clear and black from `end fade out` to `begin fade in 500`, then the restored scene under the
-/// black (leftovers-32 r1, 45,683 to 46,799 ms). Its black also holds through the host's slot read, decode and picture
-/// loads (about 440 ms); ours keeps the rule and drops those.
 pub const LOAD_FADE_IN: Micros = 500_000;
-/// The latest the black holds past the load for the restored pictures' exact copies, where a platform draws a
-/// picture's first copy before its exact one ([`crate::Pictures::exact_pending`]): the PC's own fade in began 739 ms
-/// after `loadgame` (leftovers-33), its black held through the host's picture loads. The saved sounds keep
-/// [`LOAD_START_MS`].
+/// The longest the black waits for exact copies: the PC's own fade in begins then.
 pub const LOAD_EXACT_MS: u32 = 739;
 
-/// Keeps `standing` to the commands that rebuild the screen, the music and the text block's place once `command` is
-/// applied: a `<cg>` starts the pictures afresh, the clears drop what they clear, the music keeps one `<sound>` with
-/// its last file, and the place its last message 173. A character keeps one `<char>` with its last expression and the dress and place
-/// it last set, so a load asks for its current picture alone, not every expression since the last clear. The window
-/// keeps one `<msgframe>` folding every frame name and visibility so far, `_ms_out` showing it, and its last `<message color>`. Each filter keeps its last setting. The camera keeps the `<layercamera>`s that set its last targets and their start points, with their times, until a `<cg>` resets it. A `<shake>`
-/// or a `<sestop>` fade still running at the save is not kept: a load starts from a still screen, and no sound effect
-/// is restored to fade. A looping effect stands until the next effect or `<sestop>`; the load plays it again rising
-/// over [`LOAD_RISE_MS`], as the PC's load restarts the `<se>` channel's looping effect by number (`0x627070`).
+/// Keeps only the commands a load needs to rebuild the screen and the sound. A `<shake>` or a `<sestop>` fade still
+/// running is not kept, so a load starts from a still screen.
 pub fn stand(standing: &mut Vec<(Command, Micros)>, command: &Command, time: Micros) {
     let snapped = match command {
         Command::Cg { src, .. } | Command::Movie { src } => {
             let camera_reset = matches!(command, Command::Cg { .. });
             standing.retain(|(kept, _)| match kept {
-                // The engine keeps the story layers over a new picture: only the characters leave with it.
+                // The engine keeps the story layers over a new picture.
                 Command::Cg { .. } | Command::Char { .. } => false,
                 Command::Camera { .. } => !camera_reset,
                 _ => true,
@@ -120,7 +96,7 @@ pub fn stand(standing: &mut Vec<(Command, Micros)>, command: &Command, time: Mic
             command.clone()
         }
         Command::MessageFrame { src, visible } => fold_frames(standing, src.clone(), *visible),
-        // `_ms_out` sets the window's shown flag again (`0x650bbd` -> `0x65fed0(1)`), a field the PC's save holds.
+        // `_ms_out` shows the window again, and the PC's save holds that flag.
         Command::MessageOut => fold_frames(standing, None, Some(true)),
         Command::Filter { character, .. } => {
             standing.retain(|(kept, _)| !matches!(kept, Command::Filter { character: other, .. } if other == character));
@@ -140,7 +116,6 @@ pub fn stand(standing: &mut Vec<(Command, Micros)>, command: &Command, time: Mic
     standing.push((snapped, time));
 }
 
-/// One `<msgframe>` from `standing`'s and the new `src` and `visible`, the new ones first; the old ones leave `standing`.
 fn fold_frames(
     standing: &mut Vec<(Command, Micros)>,
     src: Option<String>,
@@ -161,13 +136,12 @@ fn fold_frames(
     Command::MessageFrame { src, visible }
 }
 
-/// Returns the `<layer>` to stand with no time, or folds a character's move into its standing `<char>`: a
-/// `<layer parent='chara'>` naming a standing character places it at the layer's x, and message 162's leave drops the
-/// other character standing at its x, as the engine applies both. A load places the character there at once.
+/// A `<layer parent='chara'>` moves the character it names, and message 162's leave drops the other character at its
+/// x.
 fn fold_layer(standing: &mut Vec<(Command, Micros)>, command: &Command) -> Option<Command> {
     match command {
         Command::SlotLeave { name, x } => {
-            // A character's last `<char>` holds where it stands; its dressless one may hold an earlier place.
+            // A character's dressless `<char>` may hold an earlier place, so the last one counts.
             let mut last = HashMap::new();
             for (kept, _) in standing.iter() {
                 if let Command::Char { name, place, .. } = kept {
@@ -213,10 +187,7 @@ fn fold_layer(standing: &mut Vec<(Command, Micros)>, command: &Command) -> Optio
     }
 }
 
-/// The `<se>` channel over a load: what plays fades over the pre-load's [`LOAD_EFFECT_OUT_MS`], under a restarted
-/// looping effect's rise. The slot's stop at once (`0x626d50` with 0 calls `0x627850(1, 0)`) finds the channel's handle
-/// already cleared by the pre-load's `0x627850(1, 1000)`, so it cuts nothing. A restarted effect starts
-/// [`LOAD_START_MS`] into that fade and sets the fading one aside for the rest of it.
+/// The slot's own stop cuts nothing on the PC, so the old effect fades out under the restarted one.
 fn load_effect(scene: &mut [(Command, Micros)]) -> Audio {
     for (kept, _) in scene {
         if let Command::Se { cut_ms, .. } = kept {
@@ -228,8 +199,6 @@ fn load_effect(scene: &mut [(Command, Micros)]) -> Audio {
     }
 }
 
-/// Drops the standing effect and returns `command` to stand in its place when it is a looping effect, as the load
-/// plays it.
 fn fold_effect(standing: &mut Vec<(Command, Micros)>, command: &Command) -> Option<Command> {
     standing.retain(|(kept, _)| !matches!(kept, Command::Se { .. }));
     let Command::Se {
@@ -250,8 +219,7 @@ fn fold_effect(standing: &mut Vec<(Command, Micros)>, command: &Command) -> Opti
     })
 }
 
-/// Drops the standing `<sound>` and returns one with track `src`, or, when that is unset, the dropped one's. No play
-/// volume: the PC's load plays the track at 100 whatever the save holds (`0x6268f0` hands `0x6277d0` a constant 1.0).
+/// The PC's load plays the track at full volume whatever the save holds.
 fn fold_sound(standing: &mut Vec<(Command, Micros)>, src: Option<&String>) -> Command {
     let mut src = src.cloned();
     standing.retain(|(kept, _)| {
@@ -268,9 +236,7 @@ fn fold_sound(standing: &mut Vec<(Command, Micros)>, src: Option<&String>) -> Co
     }
 }
 
-/// Adds `<layercamera>` `command` started at `time` and drops each standing one whose every target two later ones set
-/// again. A load replays the rest each from its own start: the last setter of a target runs on from where it stood,
-/// and the one before it gives that tween's start point, as `Camera::set` runs a tween from its last target.
+/// Each target keeps its last two setters: the later one's tween starts where the earlier one's ends.
 fn keep_camera(standing: &mut Vec<(Command, Micros)>, command: &Command, time: Micros) {
     standing.push((command.clone(), time));
     let mut later = [0_u8; 3];
@@ -298,8 +264,6 @@ fn keep_camera(standing: &mut Vec<(Command, Micros)>, command: &Command, time: M
     standing.retain(|_| kept.next().unwrap_or(true));
 }
 
-/// Drops character `name`'s standing `<char>` and returns one showing `expression`, wearing `dress` and standing at
-/// `place`, or, where those are unset, the dress and place the dropped one set.
 fn fold_char(
     standing: &mut Vec<(Command, Micros)>,
     name: &str,
@@ -341,14 +305,12 @@ fn fold_char(
         standing[at] = (folded, time);
         return;
     }
-    // A character whose first `<char>` found no picture keeps the screen's centre for every later picture (pages-16,
-    // PC quick save and load at `ma_11_11_h`): its dressless `<char>` stays, so a load makes the layer the same way.
+    // A character whose first `<char>` found no picture keeps the screen's centre, so a load needs that `<char>` too.
     standing.retain(|(kept, _)| !named(kept) || dressless(kept));
     standing.push((folded, time));
 }
 
-/// Names a script by where its labels stand and how much memory, code and text it holds: what a save's addresses and
-/// message indices point into. The code itself is left out, 3 MB the Vita would hash at each save.
+/// The code itself is left out: it is 3 MB, which the Vita would hash at each save.
 pub fn script_id(exec: &Exec) -> u64 {
     let sizes = [
         exec.memory_size as usize,
@@ -370,12 +332,7 @@ pub fn script_id(exec: &Exec) -> u64 {
 }
 
 impl Engine<'_> {
-    /// Saves to `slot` of `store` with `comment`, the head's thumbnail the platform's capture of the story's frame
-    /// and its label the script label the script stands in.
-    ///
-    /// # Errors
-    /// When the engine cannot save here, the platform cannot capture, or the store cannot write; the slot's old file
-    /// then stands.
+    /// On an error the slot's old file stands.
     pub fn save_slot(
         &self,
         store: &mut impl Store,
@@ -385,7 +342,6 @@ impl Engine<'_> {
         self.store_save(store, slot, comment, &self.save()?)
     }
 
-    /// Writes `save` to `slot` of `store` with `comment`, as [`Engine::save_slot`] does with the engine as it stands.
     pub(crate) fn store_save(
         &self,
         store: &mut impl Store,
@@ -408,10 +364,6 @@ impl Engine<'_> {
         slot::store(store, slot, &head, save)
     }
 
-    /// Continues from `slot` of `store` as [`Engine::load`] does.
-    ///
-    /// # Errors
-    /// When the slot's file is missing, unreadable, newer, or of another script.
     pub fn load_slot(
         &mut self,
         store: &impl Store,
@@ -422,16 +374,9 @@ impl Engine<'_> {
         self.load(save, pictures)
     }
 
-    /// The engine as a save, at a key wait or an open choice once the page's segment shows whole: where the PC's save
-    /// menu can open, every command the script issued is applied, no transition runs and no text reveals. Of the
-    /// reveal only what shows and the segment's end are kept: the page's records, click pauses and screens follow from
-    /// its messages.
-    ///
-    /// # Errors
-    /// Anywhere else.
+    /// Works only where the PC's save menu can open: at a key wait or an open choice, the segment shown whole.
     pub fn save(&self) -> Result<Save, String> {
-        // A stop not settled yet is one whose commands are not all applied, or whose `<msgframe visibility=false>`
-        // fade still holds the script.
+        // A stop not settled yet still has commands to apply, or a window's hide that holds the script.
         if self.stopped.is_some() || (self.rest != Some(Wait::Key) && self.choice().is_none()) {
             return Err(format!(
                 "frame {}: a save is taken at a key wait or a choice",
@@ -466,7 +411,6 @@ impl Engine<'_> {
         })
     }
 
-    /// Keeps `command`, applied at `time`, for a save: a `<layercamera>` with its start on the camera's clock.
     pub(crate) fn keep_standing(&mut self, command: &Command, time: Micros) {
         let started = match command {
             Command::Camera { .. } => time + self.camera.ahead,
@@ -476,8 +420,7 @@ impl Engine<'_> {
         stand(&mut self.standing, command, started);
     }
 
-    /// The end of the jump to the next choice restores the sound as a load does (`0x64f570` -> `0x627070`): the
-    /// standing track and looping effect start again, each rising from silence over [`LOAD_RISE_MS`].
+    /// The PC ends the jump to the next choice by restoring the sound as a load does.
     pub(crate) fn restart_standing_sounds(&mut self, sink: &mut impl crate::Sink) {
         let sounds: Vec<Audio> = self
             .standing
@@ -511,8 +454,7 @@ impl Engine<'_> {
         }
     }
 
-    /// The standing commands, each `<layercamera>`'s start moved from the camera's clock to the frame clock, so a load,
-    /// whose camera starts with no lead, runs its tween on from where it stood.
+    /// A load's camera starts with no lead, so its tweens move to the frame clock.
     fn standing_on_the_frame_clock(&self) -> Vec<(Command, Micros)> {
         let mut standing = self.standing.clone();
         for (command, start) in &mut standing {
@@ -523,17 +465,7 @@ impl Engine<'_> {
         standing
     }
 
-    /// Continues from `save` as a fresh engine would, in [`Engine::mode`] as set: the script where it was, the
-    /// screen and music rebuilt by name over the next steps without trace events or lateness, the page's screen whole
-    /// (as after a click at its start) with its records and click pauses counted again, and the lookahead run again
-    /// so the platform prepares the page's next messages. Compare mode resumes on the next step, as the unbroken run
-    /// does a frame after the segment shows whole. Global (class 3) variables keep their current values, as the PC's
-    /// slot load skips them (`malie_fabula.exe` `0x638610` -> `0x6278b0` -> `0x681910` -> `0x6829b0` with 0).
-    /// Nothing else outlives the game left: only [`Engine::run`], [`Engine::pad`], the natives' unused picks and the screens' own memory carry over, and the
-    /// backlog takes the save's log, as the PC's save holds its log (backlog-11).
-    ///
-    /// # Errors
-    /// When the save was made with another script; the engine then runs on as before the load.
+    /// Global (class 3) variables keep their current values, as on the PC. On an error the engine runs on as before.
     pub fn load(&mut self, mut save: Save, pictures: &mut impl Pictures) -> Result<(), String> {
         if save.script != script_id(self.exec) {
             return Err("the save was made with another script".to_owned());
@@ -574,8 +506,7 @@ impl Engine<'_> {
         fresh.pad = self.pad;
         fresh.file_page = self.file_page;
         fresh.backlog_opening = self.backlog_opening;
-        // A button held through the load lifts with no click: the PC turned no page after a left button released 2.5 s
-        // past its load (leftovers-29 r2).
+        // A button held through the load lifts with no click, as on the PC.
         if matches!(self.pointer_rest, crate::PointerRest::Down) {
             fresh.touch_down = Some(crate::Touch::Held);
         }
@@ -599,7 +530,6 @@ impl Engine<'_> {
             self.add_records(index);
         }
         self.page = save.page;
-        // The page shows whole once the window has faded in, not segment by segment.
         self.reveal_from = 0;
         [self.reveal_to, self.segment_to] = save.reveal.map(|records| records as usize);
         self.shown_as = self.segment_state();
@@ -625,8 +555,6 @@ impl Engine<'_> {
         Ok(())
     }
 
-    /// Sends the pre-load's fades and holds the saved music's and looping effect's rises until [`LOAD_START_MS`],
-    /// taking the music out of `scene`.
     fn load_sounds(&mut self, scene: &mut Vec<(Command, Micros)>) {
         self.audio.extend([
             Audio::MusicStop {
@@ -639,7 +567,6 @@ impl Engine<'_> {
         ]);
         let now = frame_time(self.frame);
         let mut rises = Vec::new();
-        // The PC's load restarts the saved track at play volume 100, rising from silence (`0x627070`).
         scene.retain(|(kept, _)| {
             let Command::Sound { src, .. } = kept else {
                 return true;
@@ -686,8 +613,6 @@ mod tests {
             .collect()
     }
 
-    /// A `<cg>` takes the characters off but leaves the story layers standing, as the engine draws them on over the
-    /// new picture, so a load after it shows the layers too (engine-sweep: 11 labels' loads lost a layer).
     #[test]
     fn a_cg_keeps_the_story_layers_for_a_load() {
         let layer = Command::Layer {
@@ -729,8 +654,6 @@ mod tests {
         assert_eq!(layers, [("l", 0)]);
     }
 
-    /// Message 162's leave goes by where a character stands now: it takes both `<char>`s of one made without a picture,
-    /// or neither, and one never placed stands at the screen's centre, 512, as in the engine.
     #[test]
     fn a_slot_leave_goes_by_the_characters_last_place() {
         let char = |name: &str, dress: Option<&str>, place| Command::Char {
@@ -760,7 +683,6 @@ mod tests {
         assert_eq!(left(512.0), "a a");
     }
 
-    /// `<charclear na='a'>` takes character a off and keeps the others for a load; a bare `<charclear>` takes all.
     #[test]
     fn a_named_charclear_drops_only_that_characters_char() {
         let mut standing = Vec::new();
@@ -784,8 +706,6 @@ mod tests {
         assert_eq!(names(&standing), Vec::<&str>::new());
     }
 
-    /// Message 162 for a load: the character standing in the slot goes, and the one that slid there keeps its `<char>`
-    /// at the slot's x, with no `<layer>` left to place a story layer of its name.
     #[test]
     fn a_slide_moves_the_characters_char_and_drops_the_one_in_its_slot() {
         let mut standing = Vec::new();

@@ -1,7 +1,3 @@
-//! Sound end to end: `<se>` and `<sound>` tags and message 142's voice name reach `Engine::audio` in script order, each
-//! traced as an `audio` event, without blocking the script. The voice name inside a message's text plays nothing: the
-//! PC starts voices only from message 142 (`0x64d6d0`).
-
 use engine::{Audio, Engine, Input, MaskError, Mode, Pictures};
 use format::exec::Exec;
 use gfx::TextureId;
@@ -40,8 +36,6 @@ impl Sink for Sounds {
     }
 }
 
-/// `main`: `<se src='s1'>`, `<sound src='b1' volume='0.5' fade-time='2'>`, message 142 with voice `v1`, message 0
-/// (which names voice `v1` in its text) joins the page, a key wait, then the end.
 fn exec() -> Exec {
     exec_with(
         "<se src='s1'>",
@@ -49,7 +43,6 @@ fn exec() -> Exec {
     )
 }
 
-/// [`exec`] with `first` and `second` in place of its `<se>` and `<sound>`.
 fn exec_with(first: &str, second: &str) -> Exec {
     sounds_then_page(first, second).build()
 }
@@ -61,7 +54,6 @@ fn sounds_then_page(first: &str, second: &str) -> Script {
     script
 }
 
-/// The soak's run-0048 (`r_ver`): `<sound src='3'>` is the PC's `03.ogg`, and was silence here.
 #[test]
 fn a_track_named_by_one_digit_plays_its_two_digit_file() {
     let exec = exec_with("<se src='3'>", "<sound src='3'>");
@@ -119,8 +111,6 @@ fn sound_tags_and_message_142_become_audio_commands_in_script_order() {
     assert!(engine.natives.unknown.is_empty());
 }
 
-/// `main`: message 140 starts track 7, again (already playing), message 141 fades it out over 3000 ms, message 140
-/// starts track 123, then the end.
 #[test]
 fn messages_140_and_141_start_and_fade_out_music_tracks() {
     let mut script = Script::new();
@@ -163,8 +153,6 @@ fn messages_140_and_141_start_and_fade_out_music_tracks() {
     );
 }
 
-/// `<sound fade-time>` reads as `<wait time>` does: `2s`, `2000ms` and `2` are the same 2 seconds (8 of the script's 27
-/// `fade-time` strings carry the `s`).
 #[test]
 fn a_sound_fade_time_with_a_unit_suffix_fades_as_long_as_a_bare_one() {
     for fade in ["2s", "2000ms", "2"] {
@@ -193,8 +181,6 @@ fn a_sound_fade_time_with_a_unit_suffix_fades_as_long_as_a_bare_one() {
     }
 }
 
-/// The PC's load restarts the saved track at play volume 100, rising from silence over 1,000 ms (`0x627070` ->
-/// `0x6268f0(0x3e8)`): a `<sound volume>` before the save is not restored.
 #[test]
 fn a_load_restarts_the_music_at_full_volume_rising_over_a_second() {
     let exec = exec_with("<sound src='b1'>", "<sound volume='0.3' fade-time='5'>");
@@ -218,7 +204,6 @@ fn a_load_restarts_the_music_at_full_volume_rising_over_a_second() {
         assert!(loaded.frame < 120, "no key wait reached after the load");
     }
     let saved_again = loaded.save().unwrap();
-    // The saved track rises once the old one's fade has ended.
     for _ in 0..10 {
         loaded
             .step(&mut Sounds::default(), &mut NoPictures)
@@ -251,9 +236,6 @@ fn a_load_restarts_the_music_at_full_volume_rising_over_a_second() {
     );
 }
 
-/// `main`: message 140 starts track 7, message 141 fades it out over 3,000 ms, then `<sound src='b1'>` with no
-/// volume. Played through the mixer as the platforms do, the new track is heard at the music's default level, not at
-/// the 0 the fade-out left.
 #[test]
 fn a_track_after_a_fade_out_plays_at_full_play_volume() {
     let mut script = Script::new();
@@ -285,7 +267,6 @@ fn a_track_after_a_fade_out_plays_at_full_play_volume() {
             }
             Audio::MusicStop { fade } => {
                 feeder.fade_out(music, audio::fade_frames(*fade, rate));
-                // Past the fade: the track has ended and its play volume reached 0.
                 let frames = usize::try_from(audio::fade_frames(*fade, rate)).unwrap();
                 mixer.mix(&mut vec![0; frames * 2]);
             }
@@ -298,8 +279,6 @@ fn a_track_after_a_fade_out_plays_at_full_play_volume() {
     assert_eq!(out[0], 2_483, "{:?}", engine.audio);
 }
 
-/// The PC plays `<se src volume>` at that play volume (`0x6264c0` -> `0x6277d0`, volume x 100), and its `<se>` handler
-/// (`0x64cfe0`) stops every effect at once before it reads the tag, so `<se volume>` without a src only stops.
 #[test]
 fn an_effects_volume_is_its_play_volume_and_a_bare_se_volume_stops_it() {
     let exec = exec_with("<se src='s1' volume='0.5'>", "<se volume='0.3'>");
@@ -349,8 +328,6 @@ fn an_effects_volume_is_its_play_volume_and_a_bare_se_volume_stops_it() {
     assert_eq!(stopped, [0, 0]);
 }
 
-/// Plays music `commands` through `feeder` as both platforms do, every track a constant: `07` at 1,000, others at
-/// 10,000, queued `frames` long.
 fn play_music(feeder: &mut audio::Feeder, commands: &[Audio], frames: usize) {
     let rate = feeder.rate();
     let mono = codec::Pcm { rate, channels: 1 };
@@ -390,11 +367,6 @@ fn play_music(feeder: &mut audio::Feeder, commands: &[Audio], frames: usize) {
     }
 }
 
-/// `main`: message 140 starts track 7, message 141 fades it out over 3,000 ms, message 140 starts track 9, then a
-/// key wait. As on the PC (sound-volume-6 run 2, overlap-2.txt): track 9 plays at once at play volume 100 while
-/// track 7 runs its own fade to its end under it, and nothing fades track 9. A save there holds track 9 alone, so a
-/// load (both platforms load only at start, into a fresh mixer) starts track 9 with nothing under it, rising from
-/// silence over 1,000 ms (`0x6268f0(0x3e8)`).
 #[test]
 fn a_track_started_during_a_fade_out_overlaps_the_old_ones_fade_until_its_end() {
     let mut script = Script::new();
@@ -426,7 +398,7 @@ fn a_track_started_during_a_fade_out_overlaps_the_old_ones_fade_until_its_end() 
     mix(2_170);
     play_music(&mut feeder, std::slice::from_ref(second), 5_000);
     let overlap = mix(1_000);
-    // Track 9 alone is 2,483 (-12.1 dB, the PC's -1210); track 7 adds its fade's 830 ms tail on top.
+    // Track 9 alone is 2,483. Track 7 adds the tail of its fade.
     assert!(overlap[0] > 2_483 + 20, "{}", overlap[0]);
     assert!(overlap[..800].iter().all(|&sample| sample > 2_483));
     assert!(overlap[830..].iter().all(|&sample| sample == 2_483));
@@ -468,11 +440,6 @@ fn a_track_started_during_a_fade_out_overlaps_the_old_ones_fade_until_its_end() 
     assert!(left[999..].iter().all(|&sample| sample == 2_483));
 }
 
-/// `main`: message 182(1) then 143(7), 143(150), 182(0), 143(9), then `<se src='s1' loop='true'>` and a key wait. As
-/// the PC (`0x64d6a0`, `0x626d50`, `0x6264c0`): 143 plays its effect by number on the `<se>` channel, looping while
-/// 182's loop word is set and fading the effect before it over 300 ms; 182(0) stops it at once; `<se loop='true'>`
-/// loops too, cutting the one before. A save there keeps the looping effect, and a load plays it again rising over
-/// 1,000 ms (`0x627070`) while the effect playing fades over the pre-load's 1,000 ms (leftovers-32 r1).
 #[test]
 fn messages_182_and_143_and_se_loop_play_a_looping_effect_a_load_restarts() {
     let mut script = Script::new();
@@ -527,9 +494,6 @@ fn messages_182_and_143_and_se_loop_play_a_looping_effect_a_load_restarts() {
     assert!(!loaded.audio.contains(&Audio::SeStop { ms: 0 }));
 }
 
-/// A save after a one-shot effect holds no effect: the load fades the `<se>` channel out over 1,000 ms. The PC's
-/// pre-load `0x626d80(1000)` fades the channel's sound and clears its handle, so the slot's stop at once (`0x626d50`
-/// with 0, `0x627850(1, 0)`) finds no handle and cuts nothing.
 #[test]
 fn a_load_with_no_looping_effect_fades_the_effect_channel_over_the_pre_load() {
     let exec = exec_with("<se src='s1'>", "");
@@ -557,8 +521,6 @@ fn a_load_with_no_looping_effect_fades_the_effect_channel_over_the_pre_load() {
     );
 }
 
-/// A skip held over a load turns the loaded page once the saved track has started, as the PC's first page turned 464 ms
-/// after `loadgame` (leftovers-35 r1): the script's own track replaces the saved one and is not replaced by it.
 #[test]
 fn a_skip_held_over_a_load_plays_the_scripts_track_after_the_saved_one() {
     let mut script = sounds_then_page("<se src='s1'>", "<sound src='b1'>");
@@ -594,9 +556,6 @@ fn a_skip_held_over_a_load_plays_the_scripts_track_after_the_saved_one() {
     assert_eq!(tracks, ["b1", "b2"]);
 }
 
-/// A save with no music fades the playing track out on a load and starts none: the PC's pre-load fades the music
-/// channel over 300 ms and clears its handle (`0x64e390` -> `0x627130` -> `0x6269d0(0x12c)`), and the slot restarts
-/// nothing when the saved started flag is clear (`0x627070`). The old voice fades over 500 ms (`0x64e5c0`).
 #[test]
 fn a_load_of_a_save_with_no_music_fades_the_old_track_and_voice_out() {
     let exec = exec_with("<se src='s1'>", "");
@@ -626,8 +585,6 @@ fn a_load_of_a_save_with_no_music_fades_the_old_track_and_voice_out() {
     assert!(loaded.audio.contains(&Audio::VoiceStop { ms: 500 }));
 }
 
-/// `<sound loop='true'>` is the play call's default (`0x6264e4`: every track loops) and `fadetime` a misspelling the exe
-/// holds no string for: both start the track as a bare `<sound src volume>` does, and neither counts as unread.
 #[test]
 fn a_sound_loop_and_a_misspelt_fadetime_play_the_track_as_without_them() {
     for second in [
@@ -655,8 +612,6 @@ fn a_sound_loop_and_a_misspelt_fadetime_play_the_track_as_without_them() {
     }
 }
 
-/// Config's `VoiceCut`, on by default: the reader's click that ends a key wait fades the voice out over 300 ms, as the
-/// PC does (script-fixes-34 run 1: 4 fades, each on a click), and the voice plays on until then.
 #[test]
 fn a_click_that_ends_a_key_wait_fades_the_voice_out_over_300_ms() {
     let exec = exec();
@@ -685,7 +640,6 @@ fn a_click_that_ends_a_key_wait_fades_the_voice_out_over_300_ms() {
     );
 }
 
-/// Config's `VoiceCut` set off in the system file: the click ends the key wait and the voice plays on.
 #[test]
 fn with_voice_cut_off_the_click_leaves_the_voice_playing() {
     let exec = exec();
@@ -707,9 +661,6 @@ fn with_voice_cut_off_the_click_leaves_the_voice_playing() {
     );
 }
 
-/// A voice's character box on Config's voice page: off, that character's voice plays silent, as the PC's mixer gives it
-/// volume 0 at each tick (`0x626ac0`), so the voice sounding now goes quiet at once and still counts as sounding for
-/// auto's wait; on again, it is heard at `others`' 72. Another character's voice is not touched.
 #[test]
 fn a_character_whose_box_is_off_plays_silent_and_the_voice_sounding_now_goes_quiet() {
     let exec = exec();
@@ -772,8 +723,6 @@ fn a_character_whose_box_is_off_plays_silent_and_the_voice_sounding_now_goes_qui
     assert_eq!(f32::from(out[0]), heard);
 }
 
-/// Config's sound sliders change what sounds now: music playing as a slider moves is heard at the new volume at once, a
-/// sound started later plays at it too, and the volumes stand at the next boot from the system file.
 #[test]
 fn a_volume_slider_changes_what_plays_now_and_stands_after_a_restart() {
     let exec = exec();
@@ -848,8 +797,7 @@ fn a_volume_slider_changes_what_plays_now_and_stands_after_a_restart() {
     assert_eq!(volumes.bgm, 90.0);
 }
 
-/// `malie.ini` gives characters 1 to 16 a volume of 100 and names no other, which the PC then plays at 80: its voices
-/// go out at 90 (main-12: -40 hundredths of a dB) and 72 (sound-volume run 1: -313) of 100 on a fresh install.
+/// `malie.ini` names characters 1 to 16 only. The PC plays the others at 80.
 #[test]
 fn a_voice_plays_at_its_characters_own_volume() {
     let system = saves::system::System::default();
@@ -858,10 +806,6 @@ fn a_voice_plays_at_its_characters_own_volume() {
     assert_eq!([16, 21].map(|index| voice(Some(index))), [72.0; 2]);
 }
 
-/// A voice cut by the next fades out at its own character's volume, as the PC's mixer asks each buffer's own key
-/// (`0x626ac0`): a character whose box is off stays silent under the next voice, one whose box is on is heard fading
-/// under a silenced one, and a box clicked during the fade reaches the fading voice too. The new voice's volumes go
-/// with it: the mixer thread may take a grain at any point, and no grain plays the cut voice at the next one's volume.
 #[test]
 fn a_fading_voice_keeps_its_own_characters_box() {
     let level = |sample: f32| (sample * audio::pc_gain(90.0)).round();
@@ -934,8 +878,6 @@ fn a_fading_voice_keeps_its_own_characters_box() {
     }
 }
 
-/// Config's movie slider reaches the movies' sound: a move sends the mixer the movie volume, the master scaling it as
-/// every lane, and a movie opens at its linear gain, as the PC's movie buffer takes `2000 * log10(v / 100)`.
 #[test]
 fn the_movie_slider_sets_the_gain_a_movie_opens_at() {
     let exec = exec();

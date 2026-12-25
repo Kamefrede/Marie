@@ -1,5 +1,5 @@
-//! The screens a page takes in the story's own text ([`scene::story`]), in the engine's counts: a page that does not
-//! fit its frame's box shows a screen at a time and stays one page to the backlog, the read marks and the saves.
+//! The screens of a page that does not fit its frame's box. The backlog, the read marks and the saves count it as one
+//! page.
 
 use std::ops::Range;
 
@@ -9,30 +9,29 @@ use scene::text::Item;
 
 use crate::voice_pauses;
 
-/// What a split was made for: the messages on the page, their box and their size.
+/// The number of messages on the page, their box and their size.
 pub type For = (usize, Column, Style);
 
 #[derive(Debug, Default)]
 pub struct Screens {
     made_for: Option<For>,
     all: Vec<Screen>,
-    /// The letter each of the page's voices starts at.
+    /// The letter each voice starts at.
     voices: Vec<usize>,
-    /// Whether the segment waits for its split: a high skip passes it unseen, and it counts as one screen.
+    /// The segment waits for its split: a high skip passes it as one screen.
     pub unsplit: bool,
 }
 
 #[derive(Debug)]
 struct Screen {
     letters: Range<usize>,
-    /// The page's records up to the screen's end: its letters and their readings.
+    /// In records: letters and their readings.
     end: usize,
-    /// Whether it ends inside a segment, not at a click pause or the page's end.
+    /// False at a click pause or the page's end.
     in_segment: bool,
 }
 
 impl Screens {
-    /// Splits the page of `messages`.
     pub fn split(
         fonts: &mut Fonts,
         exec: &Exec,
@@ -51,7 +50,6 @@ impl Screens {
         let mut letters = 0;
         let mut records = 0;
         let mut voice_letters = Vec::new();
-        // The records before each letter, and before the page's end.
         let mut before = Vec::new();
         for (at, item) in items.iter().enumerate() {
             voice_letters.extend(voices.iter().filter(|&&voice| voice == at).map(|_| letters));
@@ -83,7 +81,6 @@ impl Screens {
         }
     }
 
-    /// A page still to be split.
     pub fn unsplit() -> Self {
         Self {
             unsplit: true,
@@ -95,7 +92,7 @@ impl Screens {
         self.made_for == Some(wanted)
     }
 
-    /// The letters of the screen that shows the page up to record `to`: at a screen's end, still that screen.
+    /// At a screen's end, still that screen.
     pub fn at(&self, to: usize) -> Option<Range<usize>> {
         self.all
             .iter()
@@ -104,7 +101,7 @@ impl Screens {
             .map(|screen| screen.letters.clone())
     }
 
-    /// The record the first screen of `segment`, given in records, ends at: the segment's end at most.
+    /// `segment` is in records.
     pub fn end_in(&self, segment: &Range<usize>) -> usize {
         self.all
             .iter()
@@ -113,9 +110,7 @@ impl Screens {
             .map_or(segment.end, |end| end.min(segment.end))
     }
 
-    /// How much of the page's voice number `voice` the screen up to record `to` has shown: its letters so far over those
-    /// up to the next voice or the page's end. A voice the text does not place covers the page. None when the screen
-    /// shows none of its letters.
+    /// None when the screen shows none of the voice's letters. A voice the text does not place covers the page.
     pub fn voice_share(&self, voice: usize, to: usize) -> Option<f32> {
         let shown = self.at(to)?.end;
         let page = self.all.last()?.letters.end;
@@ -134,7 +129,7 @@ impl Screens {
         Some(share)
     }
 
-    /// The cuts inside a segment that fall in the page's voice, none on a page of several.
+    /// None on a page of several voices.
     pub fn voice_cuts(&self) -> Vec<voice_pauses::Cut> {
         if self.voices.len() > 1 {
             return Vec::new();

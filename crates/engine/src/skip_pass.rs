@@ -1,9 +1,5 @@
-//! The pictures a skip passes: one a later command of the same frame replaces is never on screen, so it leaves its
-//! state and its marks and is never asked for.
-//!
-//! A high skip passes every picture of the pages it runs through and never waits for the card: the last whole scene
-//! stays on screen ([`Frozen`]) until the pictures of a page it reached are all in, though the script is past that page
-//! by then ([`crate::skip_landing`]). One page's pictures load at a time. The page the skip stops on waits for the passed pictures it still shows, then for its own.
+//! The pictures a skip passes: one that a later command of the same frame replaces is never asked for. A high skip
+//! keeps the last whole scene ([`Frozen`]) on screen until a page's pictures are all in.
 
 use scene::{Content, Layer, Mask, Micros, Tween};
 use trace::Sink;
@@ -16,7 +12,6 @@ use crate::{
 };
 use natives::{Command, LayerSource, Wait};
 
-/// Every picture empty and none asked for.
 struct Passed;
 
 impl Pictures for Passed {
@@ -46,7 +41,6 @@ const fn empty() -> Layer {
     }
 }
 
-/// Whether `later` takes the picture `earlier` shows off the screen.
 fn replaces(later: &Command, earlier: &Command) -> bool {
     let background = matches!(later, Command::Cg { .. } | Command::Movie { .. });
     match earlier {
@@ -93,7 +87,6 @@ const fn shows_picture(command: &Command) -> bool {
     )
 }
 
-/// The last whole scene a high skip showed, with its page's text.
 pub struct Frozen {
     pub layers: Vec<Layer>,
     pub window: Vec<Layer>,
@@ -106,7 +99,6 @@ pub struct Frozen {
     pub name: Option<String>,
 }
 
-/// A picture asked for, by what the platform loads it as.
 pub enum Asked {
     Back(String),
     Layer(LayerSource),
@@ -118,7 +110,7 @@ pub enum Asked {
 }
 
 impl Asked {
-    /// Asks for the picture; whether its load has ended. A failed one is reported when the page shows.
+    /// True once the load has ended, failed or not.
     pub fn landed(&self, pictures: &mut impl Pictures) -> bool {
         match self {
             Self::Back(name) => !matches!(back_source(name, 0, pictures), Ok(None)),
@@ -132,28 +124,21 @@ impl Asked {
     }
 }
 
-/// What a skip knows of the pictures it passes.
 #[derive(Default)]
 pub struct Passing {
-    /// The commands passed without their pictures, none replaced yet.
     pub passed: Vec<Command>,
     /// The frame the first held command was first refused on.
     pub held_since: Option<u64>,
-    /// What this frame still issues, read when the skip first meets a picture.
+    /// What this frame still issues.
     coming: Option<Vec<Command>>,
-    /// The runs of the script this frame made.
     frame_run: u32,
-    /// Whether the last frame ended on a page whose pictures were not all in: the skip shows it before it runs on.
+    /// The last frame ended on a page whose pictures were not all in: the skip shows it before it runs on.
     pub page_waits: bool,
-    /// The page a high skip has loading.
     pub landing: Option<Landing>,
-    /// The newest page this frame reached while none was loading.
     pub reached: Option<Landing>,
-    /// What shows until the page loading, or the one the script stands on, is whole.
     pub frozen: Option<Frozen>,
-    /// Whether the page the script stands on, its pictures all in, waits for its filtered copies.
+    /// The page waits for its filtered copies.
     pub bakes: bool,
-    /// Whether a page wait's lookahead is due once the skip no longer passes pages.
     pub ahead_due: bool,
 }
 
@@ -165,27 +150,23 @@ impl Passing {
         }
     }
 
-    /// Takes the `count` commands the script issued off those still coming.
     pub fn issued(&mut self, count: usize) {
         if let Some(coming) = &mut self.coming {
             coming.drain(..count.min(coming.len()));
         }
     }
 
-    /// Whether a passed picture still stands.
     pub const fn standing(&self) -> bool {
         !self.passed.is_empty()
     }
 
-    /// Whether the page the last frame ended on still loads a picture the skip had passed.
     pub const fn page_loads(&self) -> bool {
         self.page_waits && self.standing()
     }
 }
 
 impl Engine<'_> {
-    /// The commands whose pictures the lookahead asks for, of the `runs` it read: none under a high skip, whose card
-    /// works for the page it stands on.
+    /// None under a high skip, whose card works for the page it stands on.
     pub fn shown_ahead(&self, runs: &[Vec<Command>]) -> Vec<Command> {
         if !self.skip.on || !self.skips_high() {
             return runs.concat();
@@ -193,7 +174,6 @@ impl Engine<'_> {
         Vec::new()
     }
 
-    /// The commands a skipping frame still issues when it may run the script `runs` more times.
     pub fn frame_ahead(&self, runs: u32) -> Vec<Command> {
         let mut commands = Vec::new();
         let mut at = match &self.stopped {
@@ -240,7 +220,7 @@ impl Engine<'_> {
         commands
     }
 
-    /// Whether the skip runs through pages without waiting for their pictures, the screen keeping the last whole scene.
+    /// True when the skip runs through pages without waiting for their pictures.
     pub fn flies(&self) -> bool {
         self.skip.on
             && self.skip.reach != Reach::Choice
@@ -249,7 +229,6 @@ impl Engine<'_> {
             && !self.in_a_screen()
     }
 
-    /// Whether the skip passes the page the held commands lead to: the page of the next message, held or still to come.
     fn flies_past(&mut self) -> bool {
         if !self.flies() {
             return false;
@@ -273,8 +252,6 @@ impl Engine<'_> {
         self.passes_message(self.page.last().copied(), self.label())
     }
 
-    /// Whether the first held command waits for the passed pictures still standing: it belongs to the page the skip
-    /// stops on, or starts a movie.
     pub fn waits_for_passed(&mut self) -> bool {
         if self.passing.frozen.is_none() || !self.passing.standing() {
             return false;
@@ -291,7 +268,6 @@ impl Engine<'_> {
         self.passing.standing()
     }
 
-    /// Whether `stop` waits for the passed pictures still standing: the skip ends there.
     pub fn stops_for_passed(&self, stop: &Stop<Wait>) -> bool {
         self.passing.frozen.is_some()
             && self.passing.standing()
@@ -309,7 +285,6 @@ impl Engine<'_> {
             )
     }
 
-    /// Whether the background is a film the skip passed.
     pub fn film_passed(&self) -> bool {
         let passed = &self.passing.passed;
         passed
@@ -317,8 +292,7 @@ impl Engine<'_> {
             .any(|passed| matches!(passed, Command::Movie { .. }))
     }
 
-    /// Whether the skip ends the film the script comes to at once, at either speed, as the PC's does: it never plays, so
-    /// its player is never opened for it.
+    /// The PC ends a skipped film at either speed, so its player is never opened.
     fn passes_film(&self) -> bool {
         self.skip.on
             && self.restoring == 0
@@ -327,8 +301,7 @@ impl Engine<'_> {
                 || self.skip.reach == Reach::Choice)
     }
 
-    /// Whether the skip passes the film at `at` of the commands ahead: by the message after it. A film with none in
-    /// sight is loaded.
+    /// A film with no message after it in sight is loaded.
     pub fn passes_film_ahead(&self, ahead: &[Command], at: usize) -> bool {
         if !self.skip.on {
             return false;
@@ -344,14 +317,12 @@ impl Engine<'_> {
         after.is_some() && self.passes_message(after, label.or_else(|| self.label()))
     }
 
-    /// Whether the page a high skip was let go on still loads: the script and the reader's advance wait for it.
     pub fn page_comes(&self) -> bool {
         self.passing.frozen.is_some()
             && (self.passing.standing() || self.passing.bakes)
             && !self.flies()
     }
 
-    /// Keeps the scene the last frame showed before a high skip runs the script on.
     pub fn freeze(&mut self) {
         if self.passing.frozen.is_some() || !self.flies() || self.passing.standing() {
             return;
@@ -369,7 +340,6 @@ impl Engine<'_> {
         });
     }
 
-    /// Shows the page the script stands on once it is whole, or the black of the jump to the next choice.
     pub fn thaw(&mut self, time: Micros) {
         let whole = !self.passing.standing() && self.held.is_empty();
         self.passing.bakes = whole && self.passing.frozen.is_some() && !self.jump_covers() && {
@@ -382,7 +352,6 @@ impl Engine<'_> {
         }
     }
 
-    /// The whole scene that shows in the place of the page the script stands on.
     pub fn drawn_frozen(&self) -> Option<&Frozen> {
         let frozen = self.passing.frozen.as_ref();
         frozen.filter(|_| !self.story_covered())
@@ -421,9 +390,7 @@ impl Engine<'_> {
             || message.is_some_and(|message| self.message_read(label, message))
     }
 
-    /// Whether the skip replaces the picture of `command`, the first held one, before a frame shows it. The jump to the
-    /// next choice draws nothing until its end, so it passes every picture and [`Engine::fetch_passed`] asks for those
-    /// left standing.
+    /// The jump to the next choice draws nothing until its end, so it passes every picture.
     fn passes_picture(&mut self, command: &Command) -> bool {
         if matches!(command, Command::Movie { .. }) {
             return self.passes_film();
@@ -463,8 +430,6 @@ impl Engine<'_> {
             .any(|later| replaces(later, command))
     }
 
-    /// Applies the first held command without its picture when the skip passes it. What it would change stays on screen
-    /// as it was, for the frames the page the skip ends on takes to load.
     pub fn pass_picture(&mut self, time: Micros, sink: &mut impl Sink) -> bool {
         let Some(command) = self.next_held().filter(|_| time >= self.hidden_at) else {
             return false;
@@ -506,17 +471,14 @@ impl Engine<'_> {
         true
     }
 
-    /// Forgets the passed pictures `command` replaced.
     pub fn replace_passed(&mut self, command: &Command) {
         self.passing
             .passed
             .retain(|passed| !replaces(command, passed));
     }
 
-    /// Asks for the passed pictures nothing replaced once the skip shows them: those the jump to the next choice ends
-    /// on, and those of a skip that stopped short of where [`Engine::frame_ahead`] saw it go.
     pub fn fetch_passed(&mut self, time: Micros, pictures: &mut impl Pictures) {
-        // What the script puts up after a film it passes, usually another picture, comes with the next frame.
+        // The picture after a skipped film comes with the next frame.
         if self.rest == Some(Wait::Movie) && self.skip.on && self.film_passed() {
             self.passing.page_waits = false;
             return;
@@ -534,8 +496,6 @@ impl Engine<'_> {
         self.passing.page_waits = !self.passing.passed.is_empty();
     }
 
-    /// A high skip's loads: the newest page it reached asks for its pictures once the page before it has shown. Where the
-    /// skip stops, the page the script stands on asks for its own at once, with those of the commands held behind them.
     fn fetch_newest(&mut self, time: Micros, pictures: &mut impl Pictures) {
         self.passing.page_waits = false;
         let reached = self.passing.reached.take();
@@ -576,7 +536,7 @@ impl Engine<'_> {
         }
     }
 
-    /// Puts the picture of `command` where its state already stands; false while it loads.
+    /// False while it loads.
     pub fn fetch(&mut self, command: &Command, time: Micros, pictures: &mut impl Pictures) -> bool {
         match command {
             Command::Layer {

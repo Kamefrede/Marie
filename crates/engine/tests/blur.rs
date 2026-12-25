@@ -1,7 +1,3 @@
-//! A `blur <n>` filter on the `<cg>` picture end to end: the blurred picture is a picture of its own name, which a
-//! set on the shown picture cuts to at once, loaded ahead by the lookahead; a `<cg>` under the blur shows its
-//! blurred copy; the clear cuts back; a save keeps it.
-
 mod common;
 
 use std::collections::BTreeMap;
@@ -41,13 +37,11 @@ fn picture(texture: TextureId) -> Layer {
     }
 }
 
-/// Pictures that turn resident the frame after their first request, unless `ready`; `requests` holds each name's
-/// first one: its frame and whether the lookahead made it.
+/// Pictures that turn resident the frame after their first request. `requests` holds each name's first frame and
+/// whether the lookahead asked.
 #[derive(Default)]
 struct Lazy {
-    /// Every picture resident at its first request.
     ready: bool,
-    /// A blurred picture the platform does not have.
     absent: Option<&'static str>,
     frame: u64,
     ahead: bool,
@@ -100,12 +94,10 @@ enum Step {
     Tag(&'static str),
     /// Message 190 (false) or 191 (true) with its string.
     Filter(bool, &'static str),
-    /// Message 221: a key wait, which compare mode passes on the next step.
+    /// Message 221.
     Pause,
 }
 
-/// `main`: a `<cg>`; a two-step blur ramp on it, then on to a key wait, then again; a `<cg>` under the blur; the blur
-/// cleared.
 const SCRIPT: [Step; 14] = [
     Step::Tag("<cg src='p' time='0'>"),
     Step::Pause,
@@ -138,8 +130,6 @@ fn exec() -> Exec {
     script.build()
 }
 
-/// Each picture texture the list draws on the display, in draw order: a `<cg>`'s first frame draws the old one too, into
-/// its capture.
 fn drawn(list: &DrawList) -> Vec<TextureId> {
     list.passes
         .iter()

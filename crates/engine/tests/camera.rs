@@ -1,6 +1,3 @@
-//! `<layercamera>` end to end: the stage seen through a zoom and a pan, each tween starting from the last target,
-//! the pan correction while a zoom runs, the `<cg>` reset, a turn, and a save and load keeping the camera.
-
 use engine::{Engine, MaskError, Pictures, frame_time};
 use format::exec::Exec;
 use gfx::TextureId;
@@ -8,7 +5,6 @@ use scene::{Content, Layer, Micros, Tile, Tween};
 use test_script::Script;
 use trace::{Event, Sink};
 
-/// A picture at display point (10, 20) of two 100x100 tiles: one at its corner, one over the display's centre.
 fn picture() -> Layer {
     let tile = |x, y| Tile {
         texture: TextureId(1),
@@ -49,12 +45,10 @@ impl Sink for Quiet {
     fn event(&mut self, _: &Event<'_>) {}
 }
 
-/// Each of `tags` in turn, then message 0's page.
 fn exec(tags: &[&str]) -> Exec {
     Script::new().text("Hi").tags(tags).page(0).build()
 }
 
-/// The engine once the script rests at its key wait, every tag applied.
 fn rested(exec: &Exec) -> Engine<'_> {
     let mut engine = Engine::new(exec, Vec::new(), TextureId(0)).unwrap();
     while engine.save().is_err() {
@@ -64,7 +58,6 @@ fn rested(exec: &Exec) -> Engine<'_> {
     engine
 }
 
-/// Where the first layer's display point `point` (as [`picture`] places it, unmoved by the camera) shows at `time`.
 fn shown(engine: &Engine<'_>, time: Micros, point: [f32; 2]) -> [f32; 2] {
     let scene = engine.scene_at(time, time, time);
     let first = &scene.layers[0];
@@ -76,14 +69,11 @@ fn shown(engine: &Engine<'_>, time: Micros, point: [f32; 2]) -> [f32; 2] {
     ]
 }
 
-/// The display point page point `page` shows at without a camera: the page fit to the display's width, centred in
-/// the picture area.
 fn display(page: [f32; 2]) -> [f32; 2] {
     let at_centre = shown_centre();
     [0, 1].map(|axis| (page[axis] - [400.0, 300.0][axis]).mul_add(1.2, at_centre[axis]))
 }
 
-/// The display point the page's centre shows at.
 const fn shown_centre() -> [f32; 2] {
     [480.0, scene::AREA_HEIGHT.mul_add(0.5, scene::AREA_TOP)]
 }
@@ -119,7 +109,6 @@ fn a_zoom_alone_scales_the_stage_about_the_display_centre() {
     );
 }
 
-/// A pan under a zoom runs straight on the display: the page point it ends on moves to the centre at a steady rate.
 #[test]
 fn a_pan_during_a_zoom_runs_straight_on_the_display() {
     let exec = exec(&[
@@ -143,8 +132,7 @@ fn a_pan_during_a_zoom_runs_straight_on_the_display() {
     }
 }
 
-/// The PC's view applies `RotationZ(-r)` (`0x656f2b`): `rotate='90'` turns the page counter-clockwise on the
-/// display, so the point right of the centre ends above it, and halfway along the tween it has turned 45 degrees.
+/// The PC applies `RotationZ(-r)` to its view, so the page turns counter-clockwise.
 #[test]
 fn a_turned_camera_turns_the_stage_counter_clockwise_about_the_display_centre() {
     let exec = exec(&[
@@ -175,8 +163,7 @@ fn a_turned_camera_turns_the_stage_counter_clockwise_about_the_display_centre() 
     );
 }
 
-/// A layer's world is `Translation(-center) * Scaling * RotationZ(rotate) * Translation(position)` (`0x6565c0`):
-/// `rotate='90'` turns it clockwise about its centre, after its scale, and the camera then turns the result.
+/// A layer turns clockwise after its scale, and the camera then turns the result.
 #[test]
 fn a_turned_layer_turns_clockwise_about_its_centre_under_the_camera() {
     let exec = exec(&[
@@ -217,9 +204,7 @@ fn a_second_tween_starts_from_the_old_target() {
     assert_eq!(engine.camera.zoom.duration, 1_000_000);
 }
 
-/// main-22 `a2` (`ka_9_ka_09_d`, clock 1, no skip): the PC's pan animator for `accel='1'` (curve 31) wrote x 385.8298
-/// and 383.37823 at 24 and 26 clock ms into its 200 ms run from 400 to -400, and 0 off `1 - cos(p pi/2)` over 20
-/// reads.
+/// The PC's `accel='1'` is `1 - cos(p pi/2)`.
 #[test]
 fn accel_1_pans_on_the_pcs_in_sine() {
     let exec = exec(&[
@@ -265,8 +250,6 @@ fn the_cg_macros_reset_string_is_taken() {
     assert_eq!(engine.camera, engine::Camera::default());
 }
 
-/// The 0.5 s tweens still run at the save: the load runs them on from their own starts (saves-5), so the loaded view
-/// matches the unbroken one frame by frame and both reach the targets.
 #[test]
 fn a_save_keeps_the_camera_running_to_its_targets() {
     let exec = exec(&[
@@ -323,8 +306,6 @@ fn a_zoom_of_eight_draws_only_the_tiles_on_the_display() {
     );
 }
 
-/// A `<shake>` moves the camera by `amp` page units, as the PC's view moves (layer-camera-3, PC frame 2399): 1.2
-/// display px per unit at zoom 1, twice that under a zoom of 2.
 #[test]
 fn a_shake_moves_the_camera_in_page_units() {
     for zoom in [1u8, 2] {
@@ -352,9 +333,6 @@ fn a_shake_moves_the_camera_in_page_units() {
     }
 }
 
-/// Under skip a `<shake>` never moves the stage: the PC's page records of `ka_13_13_l` 31231.0 to 31249.0, 2 to 3 of
-/// its passes apart with a 0.2 s shake on most, hold file `429b7b` at its rest throughout, where ours drew the
-/// shake's -27.7 display px 33 ms in (pages-9).
 #[test]
 fn skip_shows_no_shake() {
     let exec = exec(&[
@@ -380,9 +358,6 @@ fn skip_shows_no_shake() {
     assert!(furthest(true) < 0.01, "skipped, it does not");
 }
 
-/// Under skip a looping shake holds the stage at rest too, and runs on once the skip ends: the PC's tween update
-/// `0x642150` sets each tween's now to its end while the skip check `0x5096f0` holds, so each pass `shakeloop`
-/// adds ends on its first step (moving-5 hook `tweener`: under skip its time stayed 0 to 8 ms a run).
 #[test]
 fn a_skipped_looping_shake_holds_the_stage_at_rest() {
     let exec = exec(&[
@@ -414,8 +389,6 @@ fn a_skipped_looping_shake_holds_the_stage_at_rest() {
     );
 }
 
-/// The frames from the one a `<layercamera zoom='1' time='{ms}ms'>` after a jump to zoom 5 first shows to the first
-/// at zoom 1, with the zoom that first frame shows, played or skipped at `SkipSpeedHigh` `high`.
 fn zoom_frames(ms: u32, skip: bool, high: &str) -> (u64, f32) {
     let zoom = format!("<layercamera zoom='1' time='{ms}ms'>");
     let exec = exec(&[
@@ -442,10 +415,7 @@ fn zoom_frames(ms: u32, skip: bool, high: &str) -> (u64, f32) {
     panic!("the zoom of {ms} ms ends");
 }
 
-/// Under skip a `<layercamera>` tween runs on the PC's skip clock, twice the wall time a frame (`0x50ef10`), four
-/// times under `SkipSpeedHigh`, from its start on its first frame (moving-2). Row 118: `r_3_3_u`'s 5000 ms zoom still
-/// ran on the PC's page records 2,985 ms after its tag, where ours had ended it at once; `ka_13_13_l`'s 300 ms zoom
-/// ends within 150 ms.
+/// The PC's skip clock runs at twice the wall time, and at four times under `SkipSpeedHigh`.
 #[test]
 fn skip_runs_a_camera_tween_on_the_skip_clock() {
     assert_eq!(zoom_frames(300, false, "FALSE"), (9, 5.0), "played");
@@ -458,9 +428,7 @@ fn skip_runs_a_camera_tween_on_the_skip_clock() {
     );
 }
 
-/// A skipped `<wait>` moves the animators' clock to the wait's end (`0x50ef80` -> `0x50eee0`): on the PC,
-/// `ka_13_13_l`'s 300 ms zoom ends when a skipped wait after it moves that clock 508 ms within one frame, where
-/// `r_3_3_u`'s 5 s zoom, with no long wait in its way, runs 2,241 ms of wall time on the x2 clock (moving-4).
+/// On the PC a skipped `<wait>` moves the animators' clock to the wait's end.
 #[test]
 fn a_skipped_wait_ends_a_camera_tween() {
     let exec = exec(&[
@@ -482,9 +450,6 @@ fn a_skipped_wait_ends_a_camera_tween() {
     assert_eq!(shown.first(), Some(&1.0), "the next frame shows its end");
 }
 
-/// A `<layerwait>` waits for the camera's tween with the layers' (`0x65a160` takes the latest of their ends and the
-/// camera's, `0x657340`) through the `<wait>` call (`0x50ed50`), so skipped it moves the animators' clock to the
-/// camera's end: `r_2_2_i` 2883's PC page shows the camera at its end after two `<layerwait>`s (moving-6).
 #[test]
 fn a_skipped_layerwait_ends_a_camera_tween() {
     let exec = exec(&[
@@ -506,9 +471,7 @@ fn a_skipped_layerwait_ends_a_camera_tween() {
     assert_eq!(shown.first(), Some(&1.0), "the next frame shows its end");
 }
 
-/// A `<cg>` of black is the whole 800x600 page, as the PC's (moving-2: 1280x960 display px at zoom 1, 3200x2400 at
-/// zoom 2.5), so a zoom panned near the page's top shows no edge of it: `ma_13_13_r2` showed ours' top edge 53 px
-/// down the PC's black.
+/// A black `<cg>` covers the whole 800x600 page on the PC.
 #[test]
 fn a_zoom_near_the_page_top_shows_black_over_the_whole_display() {
     let exec = exec(&[

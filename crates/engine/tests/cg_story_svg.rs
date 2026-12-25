@@ -1,8 +1,3 @@
-//! A `<cg>` whose picture is a story SVG draws as a `<layer>` of it does: the image the filled template names draws
-//! through `story_picture` every frame, its group opacity animating from the time the picture showed, through a masked
-//! change and a plain one, the `<cg>` filter and the camera. The lookahead requests its image before the change, its
-//! `<a:audio>` plays a frame after it shows, once its clock passes `begin`, and a save at the key wait after it restores it by name.
-
 use std::sync::Arc;
 
 use engine::{Audio, Engine, Found, MaskError, Pictures, StoryPicture};
@@ -24,7 +19,6 @@ const SVG: &str = "<svg width='640px' height='360px'>
   <a:audio xlink:href='./{$id}.wav' begin='0.02'/>
 </svg>";
 
-/// The story pictures it is asked for while a lookahead runs.
 #[derive(Default)]
 struct Fixed {
     ahead: bool,
@@ -106,8 +100,6 @@ enum Step {
     Pause,
 }
 
-/// `main`: a masked `<cg>` of the story SVG, the `<cg>` filter and a zoom; a key wait; a black `<cg>`; a key wait; a
-/// plain `<cg>` of the story SVG; a key wait.
 const SCRIPT: [Step; 9] = [
     Step::Tag("<cg src='anim?id=7' mask='m' time='100ms'>"),
     Step::CgFilter("inv 100"),
@@ -135,7 +127,6 @@ fn exec() -> Exec {
     script.build()
 }
 
-/// The story picture's quad, in any pass: inside a change it draws into the change's capture.
 fn story(list: &DrawList) -> Option<&Quad> {
     list.passes
         .iter()

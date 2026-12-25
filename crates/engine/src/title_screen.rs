@@ -1,8 +1,5 @@
-//! The title dialog drawn from `data4`'s `screen/title/title.svg`: its pictures with each button in its state, placed
-//! in the display by architecture §2.5's logical space.
-//!
-//! A script with the side stories takes Story, Extra and End from
-//! `data3`'s title, which places them for seven buttons. Once the last route is cleared `data3`'s title shows whole.
+//! The title dialog. A script with the side stories takes Story, Extra and End from `data3`'s title, which has room
+//! for seven buttons.
 
 use gfx::Blend;
 use scene::screen::{Paint, Placed};
@@ -13,7 +10,7 @@ use crate::Pictures;
 use crate::dialog::{Buttons, Dialog, SCALE, TOP};
 
 const SVG: &str = "screen/title/title.svg";
-/// `data3`'s title, which `data4`'s hides on the PC (`res::AMANTES_TITLE_FOLDER`).
+/// `data4`'s title hides this one on the PC.
 const AMANTES_SVG: &str = "screen/title.aa/title.svg";
 const fn svg(edition: Edition) -> &'static str {
     match edition {
@@ -22,49 +19,35 @@ const fn svg(edition: Edition) -> &'static str {
     }
 }
 
-/// The page point the title dialog sits at.
 const ORIGIN: [f32; 2] = [0.0, 0.0];
 
-/// The PC's steps per second on a 60 Hz display: `malie_fabula.exe` presents with interval one (`0x517160`), so each
-/// step's `Present` waits for a vblank, and the next step's clock is the time after it (`0x517be0`). Nothing else
-/// paces a step (logo-fix-13).
+/// The PC presents at each vblank of a 60 Hz display, and nothing else paces a step.
 const PC_STEPS_PER_S: u64 = 60;
 
-/// The time of the PC step `steps` after one at `origin`.
 #[must_use]
 pub const fn pc_step(origin: Micros, steps: u64) -> Micros {
     origin + steps * 1_000_000 / PC_STEPS_PER_S
 }
 
-/// The steps from a phase's start to its end: the first PC step at or after its `ms`.
+/// Rounded up to the first step at or after `ms`.
 #[must_use]
 pub const fn pc_steps(ms: u32) -> u64 {
     (ms as u64 * PC_STEPS_PER_S).div_ceil(1000)
 }
 
-/// The title dialog from its opening through `showLogo`: `title.nut` shows the logo each time the dialog opens, on a
-/// black screen.
 pub struct Logo {
-    /// When the dialog opened, on the PC step that runs `setFocus`.
     start: Micros,
-    /// `showLogo` runs one PC step after the opening sweep's last.
+    /// One PC step after the opening sweep's last.
     show_step: u64,
-    /// The PC step where `showLogo` ends: the title shows, or the dialog closes into the scenario on the next step.
     end_step: u64,
-    /// When `showLogo` ends.
     pub end: Micros,
-    /// Whether the opening has been reported, as the PC logs `setFocus` on the dialog's first frame.
     opened: bool,
-    /// Whether `showLogo` has started.
     called: bool,
-    /// Whether the scenario follows (`g_pro` clear) rather than the title.
+    /// False when the title follows.
     pub scenario: bool,
     edition: Edition,
-    /// `title.svg`, once loaded.
     dialog: Option<Dialog>,
-    /// What failed to load, reported once each.
     reported: Vec<String>,
-    /// The layers last drawn, so their textures stay resident.
     pub layers: Vec<Layer>,
 }
 
@@ -92,24 +75,21 @@ impl Logo {
         }
     }
 
-    /// Whether `showLogo` runs: a return from a scenario opens the dialog straight into `showTitle`.
+    /// A return from a scenario shows no logo.
     #[must_use]
     pub const fn shows_logo(&self) -> bool {
         self.end_step > self.show_step
     }
 
-    /// Whether the dialog opens now: true once, on its first frame.
     pub const fn opens(&mut self) -> bool {
         !std::mem::replace(&mut self.opened, true)
     }
 
-    /// When the close into the scenario starts: the PC step after the logo's end.
     #[must_use]
     pub const fn close(&self) -> Micros {
         pc_step(self.start, self.end_step + 1)
     }
 
-    /// When `showLogo` starts, its PC step, once: on the first frame at or after that step.
     pub const fn calls_show_logo(&mut self, time: Micros) -> Option<Micros> {
         let step = pc_step(self.start, self.show_step);
         let due = time >= step;
@@ -118,8 +98,6 @@ impl Logo {
         if starts { Some(step) } else { None }
     }
 
-    /// `title.svg` with every button off at `time`, bottom first, each picture once resident: `brand_logo` in its
-    /// fade, everything else at [`title::HIDDEN`]. A failed load joins `missing` once.
     pub fn draw(
         &mut self,
         frame: u64,
@@ -165,7 +143,6 @@ impl Logo {
     }
 }
 
-/// Loads title SVG `path` into `dialog` once; a failure goes to `report`.
 fn load(
     dialog: &mut Option<Dialog>,
     path: &str,
@@ -181,7 +158,6 @@ fn load(
     }
 }
 
-/// Placed picture `placed` drawn at page rect `rect` with `opacity`.
 pub(crate) fn layer(
     placed: &Placed<'_>,
     [left, top, right, _]: [f32; 4],
@@ -208,8 +184,7 @@ const fn ms(ms: u32) -> Micros {
     ms as Micros * 1000
 }
 
-/// `brand_logo`'s alpha as a tween of the time, so a draw between frames still gets its own alpha: the fade-in until
-/// it has ended, then the fade-out, which holds the fade-in's end until it starts.
+/// A tween, so a draw between frames gets its own alpha.
 const fn logo_tween(show_logo: Micros, time: Micros) -> Tween {
     let fade_in = Tween {
         start: show_logo + ms(title::LOGO_IN_MS),
@@ -229,17 +204,16 @@ const fn logo_tween(show_logo: Micros, time: Micros) -> Tween {
     }
 }
 
-/// The title dialog's opening or closing mask sweep.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sweep {
-    /// Starts once its mask has loaded, at `at` or, without one, on the frame that finds it due. With no mask it is a
-    /// plain linear crossfade.
+    /// Starts once its mask has loaded: at `at`, or on the frame that finds it due. With no mask it is a linear
+    /// crossfade.
     Due {
         mask: Option<&'static str>,
         ms: u32,
         at: Option<Micros>,
     },
-    /// The script and input wait until `end`: the PC step after the one that draws the sweep's end.
+    /// The script and the input wait until `end`, one PC step after the sweep's last draw.
     Running { end: Micros },
 }
 
@@ -255,7 +229,6 @@ impl Sweep {
         at: None,
     };
 
-    /// The close after the logo, which starts on the PC step after the logo's end.
     #[must_use]
     pub const fn close_at(at: Micros) -> Self {
         Self::Due {
@@ -267,30 +240,22 @@ impl Sweep {
 }
 
 pub struct TitleScreen {
-    /// `title.svg`, parsed once: in `Vita3K` a parse took 544 us against 89 us for a frame's resolve.
+    /// Parsed once: a parse costs several times a frame's resolve.
     dialog: Option<Dialog>,
-    /// `data3`'s title, whose Story, Extra and End show in place of `data4`'s Extra and End while `dialog` is `data4`'s.
+    /// `data3`'s title, whose Story, Extra and End show in place of `data4`'s Extra and End.
     amantes: Option<Dialog>,
-    /// When `showTitle` ran: the entrance's times count from this PC step.
     start: Micros,
-    /// The focus, the pad's and Return's button from `onComplete`, and the pointer's button.
     buttons: Buttons<Button>,
-    /// The pictures the last frame asked for and got, by path, each as its picture's layer.
     resident: Vec<(String, Layer)>,
-    /// What failed to load, reported once each.
     reported: Vec<String>,
-    /// The layers last drawn, so their textures stay resident.
     pub layers: Vec<Layer>,
-    /// The script's flags as the title opened.
     unlocked: Unlocked,
-    /// `brand_logo`'s alpha: 0 after `showLogo`, `initItem`'s [`title::HIDDEN`] on a return from a scenario.
+    /// 0 after `showLogo`, [`title::HIDDEN`] on a return from a scenario.
     brand_logo: f32,
-    /// Whether `onComplete`'s first focus has played its sound.
     first_focus: bool,
 }
 
 impl TitleScreen {
-    /// Every place a tap takes: an id and its hit box in display pixels.
     #[must_use]
     pub fn tap_targets(&self) -> Vec<(String, [f32; 4])> {
         self.dialogs()
@@ -303,8 +268,6 @@ impl TitleScreen {
             .collect()
     }
 
-    /// The title as `showTitle` starts it at `start`, after `showLogo` when `logo`: New Game takes the focus at
-    /// `onComplete`.
     #[must_use]
     pub fn new(start: Micros, unlocked: Unlocked, logo: bool) -> Self {
         Self {
@@ -325,21 +288,17 @@ impl TitleScreen {
         }
     }
 
-    /// True once, at the first `time` the title is [`ready`](Self::ready): New Game takes the focus then.
     pub const fn take_first_focus(&mut self, time: Micros) -> bool {
         let first = !self.first_focus && self.ready(time);
         self.first_focus |= first;
         first
     }
 
-    /// Whether `onComplete` has run by `time`: hit boxes and the focus are live, and input is taken.
     #[must_use]
     pub const fn ready(&self, time: Micros) -> bool {
         time >= self.start + ms(self.unlocked.edition.complete_ms())
     }
 
-    /// Loads what `time` shows and keeps its layers. Pictures still loading are left out; failures join `missing`
-    /// once.
     pub fn draw(
         &mut self,
         frame: u64,
@@ -378,7 +337,7 @@ impl TitleScreen {
                 Paint::Fill(_) | Paint::Text { .. } => None,
             })
             .collect();
-        // Asked for every frame: an unasked picture may be freed, so no layer outlives the frame that asked for it.
+        // An unasked picture may be freed, so no layer outlives the frame that asked for it.
         self.resident.clear();
         for path in paths {
             if self.resident.iter().any(|(loaded, _)| *loaded == path) {
@@ -394,14 +353,11 @@ impl TitleScreen {
         &self.layers
     }
 
-    /// The title's files, bottom first, each with whether it is `data3`'s, joined to `data4`'s.
     fn dialogs(&self) -> impl Iterator<Item = (&Dialog, bool)> {
         let data4 = self.dialog.iter().map(|dialog| (dialog, false));
         data4.chain(self.amantes.iter().map(|dialog| (dialog, true)))
     }
 
-    /// Whether what `button` draws and takes comes from `data3`'s joined file (`amantes`) or from the title's own: with the side
-    /// stories Story, Extra and End are `data3`'s, and everything else is `data4`'s.
     fn takes(&self, amantes: bool, button: Option<&str>) -> bool {
         let below_config = matches!(
             button.and_then(Button::from_id),
@@ -410,12 +366,10 @@ impl TitleScreen {
         amantes == (below_config && self.joins_amantes())
     }
 
-    /// Whether `data4`'s title shows with `data3`'s buttons for the side stories.
     fn joins_amantes(&self) -> bool {
         self.unlocked.edition == Edition::Fabula && self.unlocked.story.is_some()
     }
 
-    /// What the title shows with each button in `state(button id)`, each picture with the file it is from.
     fn placed(&self, state: impl Fn(&str) -> (&'static str, f32)) -> Vec<(&Dialog, Placed<'_>)> {
         self.dialogs()
             .flat_map(|(dialog, amantes)| {
@@ -428,8 +382,6 @@ impl TitleScreen {
             .collect()
     }
 
-    /// The layers the title shows at `time`, top last, from the pictures already loaded: `showTitle`'s tweens, the
-    /// buttons' fade-ins and each button state's animates, all at `time` itself.
     #[must_use]
     pub fn layers_at(&self, time: Micros) -> Vec<Layer> {
         let tween = |from_ms: u32, length_ms: u32, from: f32, to: f32, ease: Ease| {
@@ -524,7 +476,6 @@ impl TitleScreen {
         layers
     }
 
-    /// Button `index`'s alpha at `time`: `initButtonEx`'s [`title::HIDDEN`] until `showButtons` fades it in.
     fn button_alpha(&self, button: Button, time: Micros) -> f32 {
         let index = index_of(button);
         let to = if button.enabled(self.unlocked) {
@@ -544,8 +495,6 @@ impl TitleScreen {
         .at(time)
     }
 
-    /// Button `id`'s state at `time`, with the seconds since it entered it. Before `onComplete` no button has the
-    /// focus.
     fn state(&self, id: &str, time: Micros) -> (&'static str, f32) {
         let Some(button) = Button::from_id(id) else {
             return ("off", 0.0);
@@ -554,7 +503,6 @@ impl TitleScreen {
         (name, to_f32(since) / 1_000_000.0)
     }
 
-    /// The enabled button at display point `x`, `y`; none before `title.svg` has loaded.
     #[must_use]
     pub fn at(&self, x: f32, y: f32) -> Option<Button> {
         self.dialogs()
@@ -567,31 +515,25 @@ impl TitleScreen {
             .find(|button| button.enabled(self.unlocked))
     }
 
-    /// The button the pad and Return act on.
     #[must_use]
     pub fn focus(&self) -> Button {
         self.buttons.focus().unwrap_or(title::FOCUSED)
     }
 
-    /// Puts the pointer at display point `x`, `y` at `time`; true when it entered a new button.
     pub fn hover(&mut self, time: Micros, x: f32, y: f32) -> bool {
         let over = self.at(x, y);
         self.buttons.hover(time, over)
     }
 
-    /// Focuses `button` at `time`, as a screen the title opened gives the focus back on its close.
     pub fn focus_on(&mut self, time: Micros, button: Button) {
         self.buttons.set(time, Some(button), self.buttons.over());
     }
 
-    /// Moves the focus one enabled tab stop at `time`; true when it moved.
     pub fn step_focus(&mut self, time: Micros, forward: bool) -> bool {
         let stops = self.tab_stops();
         self.buttons.step(time, &stops, forward)
     }
 
-    /// The enabled tab stops in `title.svg`'s order: the PC's arrows wrap at both ends (logo-fix-24 run 1: Up from
-    /// Prologue focuses End, Down from End focuses Prologue).
     #[must_use]
     pub fn tab_stops(&self) -> Vec<Button> {
         self.dialogs()
@@ -606,7 +548,6 @@ impl TitleScreen {
     }
 }
 
-/// `button`'s place in [`BUTTONS`], whose order `showButtons` staggers by.
 fn index_of(button: Button) -> usize {
     BUTTONS.iter().position(|each| *each == button).unwrap_or(0)
 }
@@ -620,7 +561,6 @@ const fn to_f32(value: u64) -> f32 {
 mod tests {
     use super::*;
 
-    /// `title.svg`'s New Game and Extra hit boxes under its root scale.
     const BUTTONS_SVG: &str = "<svg width='640px' height='360px'><g transform='scale(0.8)'>
         <ui:button tabstop='true' id='newgame_btn' x='527' y='410' width='226' height='41' off='#n'/>
         <ui:button tabstop='true' id='extra_btn' x='527' y='560' width='226' height='41' off='#e'/>
@@ -653,14 +593,13 @@ mod tests {
         title
     }
 
-    /// A point in the 1280x720 space `title.nut` lays out in, on the display.
     fn display(x: f32, y: f32) -> [f32; 2] {
         crate::dialog::to_display([x * 0.8, y * 0.8])
     }
 
     #[test]
     fn new_game_at_its_logged_centre_starts_the_story() {
-        // The reference logs each button's centre from `showButtons`: New Game at 640, 430.5.
+        // New Game's centre.
         let [x, y] = display(640.0, 430.5);
         assert_eq!(title(false).at(x, y), Some(Button::NewGame));
         assert_eq!(
@@ -682,7 +621,6 @@ mod tests {
 
     #[test]
     fn the_logo_follows_the_pcs_logged_alphas_between_whole_ms() {
-        // PC drawlist-3 run-2 logo window alphas, at ms since each tween's start (2,633.9 and 5,633.3 ms after `run`).
         let show_logo = 7_000_000;
         let alpha = |us: Micros| logo_tween(show_logo, show_logo + us).at(show_logo + us);
         let fade_in = [
@@ -702,7 +640,6 @@ mod tests {
         assert!((alpha(0) - title::HIDDEN).abs() < 1e-6);
         assert!((alpha(ms(3000)) - 1.0).abs() < 1e-6);
         assert!(alpha(ms(5000)).abs() < 1e-6);
-        // A frame drawn a third of a ms on gets its own alpha, not its whole ms's.
         assert!(alpha(ms(1100) + 333) > alpha(ms(1100)));
     }
 }

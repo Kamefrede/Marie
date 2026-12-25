@@ -1,5 +1,3 @@
-//! Checks shared by the flow tests.
-
 use engine::{Engine, Pictures};
 use format::exec::Exec;
 use gfx::TextureId;
@@ -14,8 +12,7 @@ impl Sink for Events {
     }
 }
 
-/// Loads `save` into `played`, an engine that ran on past it, and into a fresh one, then steps both `frames` times:
-/// they trace the same events, draw the same lists and play the same sounds, so nothing of the game left behind outlives the load.
+/// Loads `save` into `played`, an engine that ran on past it, and into a fresh one: both must run alike.
 pub fn a_load_starts_clean<'a>(
     exec: &'a Exec,
     mut played: Engine<'a>,
@@ -31,7 +28,6 @@ pub fn a_load_starts_clean<'a>(
     steps_alike(&mut played, &mut fresh, frames, pictures);
 }
 
-/// Steps `left` and `right` `frames` times: they trace the same events, draw the same lists and play the same sounds.
 pub fn steps_alike<'a>(
     left: &mut Engine<'a>,
     right: &mut Engine<'a>,

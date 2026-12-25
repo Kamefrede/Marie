@@ -1,6 +1,3 @@
-//! A choice whose pictures take frames to load, reached every way a player reaches one: its options show whole, plates
-//! and text from one frame, over the scene the choice belongs to and never over one a skip kept, nor under its window.
-
 use std::collections::BTreeMap;
 
 use engine::{Engine, Input, MaskError, Mode, Pictures};
@@ -15,7 +12,6 @@ const OPTIONS: usize = 2;
 const DELAY: u64 = 6;
 const PLATE: u32 = 90_000;
 const WINDOW: u32 = 80_000;
-/// The picture the choice stands over, or the film before it.
 const SCENE: u32 = 1 + PAGES;
 const FILM: u32 = 70_000;
 
@@ -39,7 +35,7 @@ impl Sink for Ignore {
     fn event(&mut self, _: &Event<'_>) {}
 }
 
-/// Pictures that come in one after another, each `delay` frames after the one before, as from the Vita's one worker.
+/// Each picture comes `delay` frames after the one before, as from the Vita's one worker.
 struct Slow {
     delay: u64,
     frame: u64,
@@ -117,8 +113,6 @@ impl Pictures for Slow {
     }
 }
 
-/// [`PAGES`] pages, each on its own background, then a choice on one more, whose `<cg>` hides the window.
-/// With `film`, a film the skip passes comes between.
 fn exec(film: bool) -> Exec {
     let mut script = Script::behind(|main| {
         main.send(157, 0, 0);
@@ -146,8 +140,7 @@ fn textures(layers: &[Layer]) -> Vec<u32> {
         .collect()
 }
 
-/// Steps `engine` to a choice that has stood `after` frames, checking each frame drawn, and returns how many frames the
-/// open choice waited for its options.
+/// Checks each frame drawn and returns how many frames the open choice waited for its options.
 fn to_choice(
     engine: &mut Engine<'_>,
     pictures: &mut Slow,
@@ -194,7 +187,6 @@ fn boot(exec: &Exec) -> Engine<'_> {
     engine
 }
 
-/// Reads on with a press every `every` frames.
 fn read(every: u64) -> impl FnMut(&mut Engine<'_>) {
     move |engine| {
         if engine.choice().is_none() && engine.frame.is_multiple_of(every) {
@@ -229,7 +221,6 @@ fn a_choice_a_skip_runs_into_shows_whole_over_its_own_scene() {
     }
 }
 
-/// The film's last picture stays up behind the choice, so it loads though the skip passed it.
 #[test]
 fn a_choice_right_after_a_film_a_skip_passed_shows() {
     let exec = exec(true);
@@ -280,8 +271,6 @@ fn a_choice_a_load_stands_on_shows_whole_over_its_own_scene() {
     }
 }
 
-/// A press before the options show is lost, as one before the PC's first frame with them is: a page not yet up holds
-/// its press, but a choice has no option the player could have aimed at.
 #[test]
 fn a_press_before_the_options_show_picks_nothing() {
     let exec = exec(false);

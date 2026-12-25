@@ -1,6 +1,3 @@
-//! Messages 230, 231 and 232 build a tag a piece at a time and run it, as the PC does (`0x64af30`): the script uses them
-//! for `<novel enable='false'>` and `<novel enable='true'>`, which change nothing on the PC's screen.
-
 use engine::{Engine, MaskError, Pictures};
 use format::exec::Exec;
 use gfx::TextureId;
@@ -35,7 +32,6 @@ impl Sink for Tags {
     }
 }
 
-/// `<novel enable='false'>`, `<novel enable='true'>`, then a page.
 fn exec() -> Exec {
     let mut script = Script::new();
     for value in ["false", "true"] {

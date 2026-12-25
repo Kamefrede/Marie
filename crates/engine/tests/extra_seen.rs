@@ -1,6 +1,3 @@
-//! The Extra gallery's marks end to end: a `<cg>`, a layer's picture and a `<scene caption>` the script runs are kept
-//! in the system file's `seen` and `scenes`, once each, and only names the gallery's lists hold.
-
 use engine::{Engine, MaskError, Pictures, extra};
 use format::exec::Exec;
 use gfx::TextureId;
@@ -27,12 +24,10 @@ impl Sink for Quiet {
     fn event(&mut self, _: &Event<'_>) {}
 }
 
-/// Each of `tags` in turn, then the end.
 fn exec(tags: &[&str]) -> Exec {
     Script::new().tags(tags).build()
 }
 
-/// [`exec`], with a page before the end.
 fn exec_waiting(tags: &[&str]) -> Exec {
     Script::new().tags(tags).page(0).build()
 }
@@ -80,7 +75,6 @@ fn the_pictures_and_scenes_the_script_shows_are_kept_once_in_the_system_file() {
     );
 }
 
-/// A new mark is in the file by the next page wait, so a player who leaves mid-chapter keeps it, and it is written once.
 #[test]
 fn a_new_mark_is_written_at_the_next_page_wait() {
     let exec = exec_waiting(&["<cg src='ev_a2' time='0'>"]);

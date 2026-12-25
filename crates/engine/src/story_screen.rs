@@ -1,8 +1,3 @@
-//! The Story screen, `story/story.svg`: the five Amantes amentes side stories over the title, as the PC's `dcsStory`
-//! runs it (`0x4f19f0` to `0x4f3dfd`; research/screens.md, "The Story screen").
-//!
-//! A locked story shows nothing in its column. The screen opens and closes silent of music: the title's track plays on.
-
 use scene::screen::Paint;
 use scene::{Ease, Layer, Micros, Tween};
 
@@ -13,35 +8,26 @@ use crate::{Input, Pictures, SystemSe};
 const SVG: &str = "screen/story/story.svg";
 const ORIGIN: [f32; 2] = [0.0, 0.0];
 const BACK: &str = "back_btn";
-/// The open and the close: `<effect class='overlap' mask='center1' time='0.5'>`, `center2` on the close (`0x4f24df`,
-/// `0x4f251a`).
 pub const MASK_MS: u32 = 500;
 
-/// `list`'s five `ui:item`s in the SVG's 1280x720 frame: the list's corner, an item's size and the step between two.
+/// In the SVG's 1280x720 frame.
 const LIST: [f32; 2] = [50.0, 86.0];
 const ITEM: [f32; 2] = [225.0, 564.0];
 const ITEM_STEP: f32 = 239.0;
-/// The SVG root's `scale(0.8)`, from its frame to the page's units.
 const TO_PAGE: f32 = 0.8;
 
-/// The focused story's glow rises over this (`0x4f29d0`, easeOutSine), then falls to [`PULSE_LOW`] and back, each half
-/// over [`PULSE_HALF`] (`0x4f2e90`, easeInOutSine). It fades over [`RISE`] too when the focus leaves (`0x4f2590`,
-/// easeInOutSine).
 const RISE: Micros = 250_000;
 const PULSE_HALF: Micros = 500_000;
 const PULSE_LOW: f32 = 0.5;
-/// The pointer's glow rises over [`RISE`] (`0x4f3a50`) and fades over this (`0x4f3810`).
 const LEAVE: Micros = 500_000;
 
-/// What an input asks of the screen's caller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
     Close,
-    /// The story of this row plays: the caller closes the screen and the title and starts the row's label.
+    /// A row of `story.csv`.
     Play(usize),
 }
 
-/// A story's glow: a tween, then the focus's pulse when it holds the focus.
 #[derive(Clone, Copy)]
 struct Glow {
     tween: Tween,
@@ -79,20 +65,16 @@ impl Glow {
 pub struct StoryScreen {
     dialog: Option<Dialog>,
     back: Buttons<()>,
-    /// Whether each `story.csv` row is unlocked.
+    /// By row of `story.csv`.
     open: Vec<bool>,
     glows: Vec<Glow>,
     focus: Option<usize>,
     over: Option<usize>,
-    /// What failed to load, reported once each.
     reported: Vec<String>,
-    /// The layers last drawn, so their textures stay resident.
     layers: Vec<Layer>,
 }
 
 impl StoryScreen {
-    /// The screen as it opens at `time`, `open` telling each row's lock: the first unlocked story takes the focus
-    /// (`0x4f2370`).
     #[must_use]
     pub fn new(time: Micros, open: Vec<bool>) -> Self {
         let mut screen = Self {
@@ -110,7 +92,6 @@ impl StoryScreen {
         screen
     }
 
-    /// Takes one input at `time`: the sound it plays and what it asks of the caller.
     pub fn input(&mut self, time: Micros, input: Input) -> (Option<SystemSe>, Option<Command>) {
         match input {
             Input::Hover { x, y } => {
@@ -139,7 +120,6 @@ impl StoryScreen {
         }
     }
 
-    /// Every place a tap takes: an id and its hit box in display pixels.
     #[must_use]
     pub fn tap_targets(&self) -> Vec<(String, [f32; 4])> {
         let stories = (0..self.open.len()).map(|row| (format!("story{row}"), item(row)));
@@ -151,8 +131,6 @@ impl StoryScreen {
             .collect()
     }
 
-    /// Loads what `time` shows and keeps its layers. Pictures still loading are left out; failures join `missing`
-    /// once.
     pub fn draw(
         &mut self,
         frame: u64,
@@ -181,7 +159,6 @@ impl StoryScreen {
                     continue;
                 };
                 let alpha = match self.story_of(dialog, placed.rect) {
-                    // The PC gives a locked story's picture alpha 0 (`0x4f2259`).
                     Some(row) if !self.is_open(row) => continue,
                     Some(row) if placed.add => self.glows[row].at(time),
                     _ => 1.0,
@@ -216,8 +193,7 @@ impl StoryScreen {
         self.open.get(row).is_some_and(|open| *open)
     }
 
-    /// A pick on story `row` (`0x4f1d30`): a locked one plays `error`; the caller plays an open one's `ok` as its label
-    /// starts.
+    /// The caller plays an open story's `ok`.
     fn pick(&mut self, time: Micros, row: usize) -> (Option<SystemSe>, Option<Command>) {
         if !self.is_open(row) {
             return (Some(SystemSe::Error), None);
@@ -226,8 +202,6 @@ impl StoryScreen {
         (None, Some(Command::Play(row)))
     }
 
-    /// The next unlocked story past the focused one, wrapping at the list's ends: the PC's list steps a horizontal row
-    /// modulo its count (`0x66e760`, `0x66e772`), as `align='horizontal'` clears its flags (`0x648d35`).
     fn beside_focus(&self, right: bool) -> Option<usize> {
         let focus = self.focus?;
         let open = |row: &usize| self.is_open(*row);
@@ -252,7 +226,7 @@ impl StoryScreen {
         }
     }
 
-    /// Puts the pointer on story `row`, or on none, at `time`; true when it entered another one.
+    /// True when it entered another story.
     fn hover_story(&mut self, time: Micros, row: Option<usize>) -> bool {
         if self.over == row {
             return false;
@@ -271,7 +245,6 @@ impl StoryScreen {
         row.is_some()
     }
 
-    /// Runs story `row`'s glow from where it stands to `to`. The focus's glow pulses on unless the pointer holds it.
     fn glow(&mut self, time: Micros, row: usize, to: f32, duration: Micros, ease: Ease) {
         let from = self.glows[row].at(time);
         self.glows[row] = Glow {
@@ -299,15 +272,13 @@ impl StoryScreen {
         })
     }
 
-    /// The story whose picture or glow sits at `rect`: `other<nn>_n` and `other<nn>_o` share a place, and the fifth's
-    /// glow is the first's picture.
+    /// The fifth story's glow is the first's picture, so only the place tells whose it is.
     fn story_of(&self, dialog: &Dialog, rect: [f32; 4]) -> Option<usize> {
         (0..self.open.len())
             .find(|row| dialog.rect(&format!("other{:02}_n", row + 1)) == Some(rect))
     }
 }
 
-/// Row `row`'s `ui:item` in display pixels.
 fn item(row: usize) -> [f32; 4] {
     let row = f32::from(u16::try_from(row).unwrap_or(u16::MAX));
     let [left, top] = to_display([ITEM_STEP.mul_add(row, LIST[0]) * TO_PAGE, LIST[1] * TO_PAGE]);

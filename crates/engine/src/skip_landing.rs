@@ -1,5 +1,4 @@
-//! The page a high skip shows next: the script runs on past it while its pictures load, so what it left on the stage is
-//! kept for that time. Once they are all in, its scene goes on screen whole, and the newest page's loads follow.
+//! The page a high skip shows next. The script runs on past it while its pictures load, so its stage is kept here.
 
 use std::collections::BTreeMap;
 use std::mem::swap;
@@ -15,7 +14,6 @@ use crate::{
     nested_textures,
 };
 
-/// The state the story's layers are staged from.
 struct Stage {
     back: Option<Back>,
     cg_filter: Option<gfx::Filter>,
@@ -29,22 +27,16 @@ struct Stage {
     shake: Option<Shake>,
 }
 
-/// A page a high skip passed, as it stood there.
 pub struct Landing {
     stage: Stage,
-    /// The commands whose pictures the page shows and the skip passed.
     passed: Vec<Command>,
     asked: Vec<Asked>,
-    /// The window it stood in; none while hidden.
     window: Option<Window>,
-    /// What it shows, its layers and its window's art still to come.
     shows: Frozen,
-    /// The segment of a page still to be split, once it shows.
     unsplit: Option<Range<usize>>,
 }
 
 impl Landing {
-    /// The textures of the pictures it had in when the skip passed it.
     pub fn textures(&self, textures: &mut Vec<gfx::TextureId>) {
         let stories = self.stage.stories.values().flat_map(|story| {
             let svg = story.svg.iter().flat_map(|svg| svg.pictures.values());
@@ -57,7 +49,6 @@ impl Landing {
 }
 
 impl Engine<'_> {
-    /// Keeps the page the script just reached, when a high skip runs and no page before it still loads.
     pub fn keep_page(&mut self) {
         if self.passing.landing.is_some()
             || self.passing.frozen.is_none()
@@ -71,7 +62,6 @@ impl Engine<'_> {
         let window =
             (self.message_window.shown() && !self.window.hidden).then(|| self.window.clone());
         let shown_to = if window.is_some() { self.reveal_to } else { 0 };
-        // What still shows covers the page's own text.
         let frozen = self.passing.frozen.take();
         let shows = Frozen {
             layers: Vec::new(),
@@ -102,7 +92,6 @@ impl Engine<'_> {
         });
     }
 
-    /// Whether the script rests at a page's wait with every command before it applied.
     pub fn stands_on_page(&self) -> bool {
         self.held.is_empty()
             && self.stopped.is_none()
@@ -110,7 +99,6 @@ impl Engine<'_> {
             && self.reader_wait == ReaderWait::Advance
     }
 
-    /// Shows the page a high skip has loading once every picture of it is in.
     pub fn land(&mut self, time: Micros, pictures: &mut impl Pictures) {
         if !self.flies() {
             self.passing.landing = None;
@@ -134,7 +122,6 @@ impl Engine<'_> {
         }
     }
 
-    /// Stands a page kept unsplit on its segment's first screen.
     fn split_landing(&mut self, landing: &mut Landing) {
         let (Some(segment), Some(fonts)) = (landing.unsplit.take(), &mut self.run.fonts) else {
             return;
@@ -148,7 +135,7 @@ impl Engine<'_> {
         }
     }
 
-    /// Stages the page of `landing`; false while a picture of it loads.
+    /// False while a picture of it loads.
     fn lay_out(
         &mut self,
         landing: &mut Landing,
@@ -172,7 +159,7 @@ impl Engine<'_> {
             };
             landing.shows.window = art;
         }
-        // The page a skip stops on reports its own missing pictures; one it flies over reports none.
+        // Only the page a skip stops on reports its missing pictures.
         let missing = self.run.missing.len();
         self.swap_stage(&mut landing.stage);
         for command in &landing.passed {
@@ -185,7 +172,7 @@ impl Engine<'_> {
         whole && self.copies_baked(&landing.shows.layers)
     }
 
-    /// The stage as the script has it, its running changes at their ends, as a skip shows them.
+    /// Running changes stand at their ends, as a skip shows them.
     fn stage_now(&self) -> Stage {
         let mut stories = self.stories.clone();
         stories.retain(|_, story| story.leave.is_none());

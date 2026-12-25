@@ -1,7 +1,3 @@
-//! Chapter 1's window, screen and sound tags end to end: `<wait>` holds the script for its time in seconds,
-//! `<sestop>` fades the sound effect out, `<msgframe visibility>` hides the page, `<message color>` and `<shake>` set
-//! the window's colour and the screen's shake (blocking the script for its time), and a centred `<layercamera>` is taken. None is counted as unknown.
-
 mod common;
 
 use engine::{Audio, Engine, Input, MaskError, Pictures, Shake, frame_time};
@@ -29,7 +25,6 @@ impl Sink for Quiet {
     fn event(&mut self, _: &Event<'_>) {}
 }
 
-/// Each of `tags` in turn, then message 0's page.
 fn exec(tags: &[&str]) -> Exec {
     Script::new().text("Hi").tags(tags).page(0).build()
 }
@@ -162,7 +157,6 @@ fn shake_holds_the_script_for_its_time_as_a_wait_does() {
     assert!(engine.natives.unknown.is_empty());
 }
 
-/// The PC's `hshake` branch (`0x55d2fb`) builds the shake and returns without the `<wait time>` `shake` runs.
 #[test]
 fn an_hshake_shakes_on_x_and_lets_the_script_go_on() {
     let exec = exec(&["<shake src='hshake?amp=8&time=0.2'>", "<se src='after'>"]);
@@ -194,8 +188,7 @@ fn a_shake_without_amplitude_or_time_neither_shakes_nor_waits() {
     assert!(engine.natives.unknown.is_empty());
 }
 
-/// `y` every 5 ms of `shake?amp=20&time=0.2` from `recorder-wine-10`'s `curve-amp20-time0.2.tsv`, the three tweens
-/// as read from `0x5605c0`.
+/// The PC's `y` every 5 ms of `shake?amp=20&time=0.2`.
 const CURVE_AMP20_TIME02: [f32; 41] = [
     -0.000, -3.129, -6.180, -9.080, -11.756, -14.142, -16.180, -17.820, -19.021, -19.754, -20.000,
     -19.754, -19.021, -17.820, -16.180, -14.142, -11.756, -9.080, -6.180, -3.129, -0.000, 3.129,
@@ -311,8 +304,7 @@ fn a_looping_shake_runs_the_same_period_again() {
     }
 }
 
-/// `(tween clock ms, stage view y)` on the PC's frames over `shakeloop?amp=5&time=0.5`'s first two periods
-/// (pictures-4, `r_6_6_i`, `scripts/shake_y.py`): the PC builds the second period's three tweens at 502 ms.
+/// The PC's (tween clock ms, stage view y) over the first two periods of `shakeloop?amp=5&time=0.5`.
 const PC_LOOP_AMP5_TIME05: [(u64, f32); 19] = [
     (5, -0.314),
     (91, -4.55),
@@ -382,12 +374,10 @@ fn the_next_segment_shows_a_window_hidden_by_msgframe_with_a_fade() {
     assert!(engine.natives.unknown.is_empty());
 }
 
-/// A page before [`exec`]'s tags, the save point a later load returns to.
 fn paged(tags: &[&str]) -> Exec {
     Script::new().text("Hi").page(0).tags(tags).page(0).build()
 }
 
-/// A single full-screen picture for `<cg src='p'>`, so a shake moves something drawn.
 struct OnePicture;
 
 impl Pictures for OnePicture {
@@ -418,7 +408,6 @@ impl Pictures for OnePicture {
     }
 }
 
-/// The first page's save loaded into an engine that went on into a shake.
 #[test]
 fn a_load_mid_shake_starts_as_in_a_fresh_engine() {
     let exec = paged(&[

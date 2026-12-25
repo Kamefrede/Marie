@@ -1,8 +1,3 @@
-//! The PC's `chara` layer class places characters by a slot table (`0x7bd488`). Messages 158 to 162 slide a character
-//! to a slot (`0x65d850`, `0x65dd90`): the character standing in that slot leaves over 0.35 s, the named one moves there
-//! through a `<layer parent='chara'>`, and the script waits for the move with `<layerwait parent='chara'>`. A `<char pl>`
-//! into a slot another character stands in clears that one and waits for the clear.
-
 use engine::{Engine, MaskError, Pictures};
 use format::exec::Exec;
 use gfx::{Source, TextureId};
@@ -80,7 +75,6 @@ impl Sink for Tags {
 
 enum Step<'a> {
     Tag(&'a str),
-    /// A message with its first word.
     Send(u32, Arg<'a>),
     Page,
 }
@@ -90,7 +84,6 @@ enum Arg<'a> {
     Text(&'a str),
 }
 
-/// `steps`, then the end.
 fn exec(steps: &[Step<'_>]) -> Exec {
     let mut script = Script::new();
     for step in steps {
@@ -107,7 +100,6 @@ fn exec(steps: &[Step<'_>]) -> Exec {
     script.build()
 }
 
-/// Every texture drawn, in any pass, with its left edge to the display pixel.
 fn drawn(list: &gfx::DrawList) -> Vec<(TextureId, f32)> {
     list.passes
         .iter()
@@ -119,14 +111,11 @@ fn drawn(list: &gfx::DrawList) -> Vec<(TextureId, f32)> {
         .collect()
 }
 
-/// Character a's left edge on the display when it stands at page x `x`: its picture's own 300, plus 1.2 display
-/// pixels a page unit from the centre 400.
+/// The picture's own 300, plus 1.2 display pixels a page unit from the centre 400.
 fn edge(x: f32) -> f32 {
     1.2f32.mul_add(x - 400.0, 300.0).round()
 }
 
-/// Character a stands in slot 1 (page x 200) and b in slot 2 (400). Messages 158 to 162 send a to slot 2 with accel 2
-/// over 1,000 ms: b leaves over 350 ms, a eases out from 200 to 400, and the script resumes when a arrives.
 #[test]
 fn message_162_slides_the_character_to_its_slot_and_moves_the_one_there_out() {
     let steps = [
@@ -178,7 +167,7 @@ fn message_162_slides_the_character_to_its_slot_and_moves_the_one_there_out() {
         edge(300.0)
     );
 
-    // 1,000 ms is frame 30: the script waits until then, and a stands at 400.
+    // 1,000 ms is frame 30.
     for frame in 16..30 {
         engine.step(&mut tags, &mut Fixed).unwrap();
         assert_eq!(tags.0.len(), 4, "frame {frame}");
@@ -188,7 +177,6 @@ fn message_162_slides_the_character_to_its_slot_and_moves_the_one_there_out() {
     assert_eq!(drawn(&arrived), [(A, edge(400.0))]);
 }
 
-/// Message 162 does nothing until message 158 names a character, as `0x65dd90` returns at once on -1.
 #[test]
 fn message_162_without_a_character_does_nothing() {
     let exec = exec(&[
@@ -204,8 +192,6 @@ fn message_162_without_a_character_does_nothing() {
     assert_eq!(drawn(&first), [(B, edge(400.0))]);
 }
 
-/// Character a stands in slot c; `<char pl='c' tm='350'>` places b there. The PC's `<char>` (`0x65eb30`-`0x65ebc9`)
-/// clears a over 350 ms as b fades in over the same 350 ms, and waits 350 ms: the next tag runs at frame 11.
 #[test]
 fn a_character_placed_where_another_stands_clears_it_and_waits_for_the_clear() {
     let exec = exec(&[
@@ -236,7 +222,6 @@ fn a_character_placed_where_another_stands_clears_it_and_waits_for_the_clear() {
     assert_eq!(drawn(&cleared), [(B, edge(400.0))]);
 }
 
-/// The same character moving to another slot clears nothing and waits for nothing.
 #[test]
 fn a_character_changing_its_own_slot_does_not_wait() {
     let exec = exec(&[
@@ -250,8 +235,7 @@ fn a_character_changing_its_own_slot_does_not_wait() {
     assert_eq!(tags.0.len(), 3);
 }
 
-/// The PC draws the `chara` layers by their world z, the deepest first (`0x620ee0`, `0x620b80`): slot r (z 4) behind
-/// slot l (z 2), whichever entered first, and a character changing its picture keeps its depth.
+/// Slot r is at z 4 and slot l at z 2. The PC draws the deepest first.
 #[test]
 fn characters_draw_by_their_slots_depth_not_the_order_they_entered() {
     let exec = exec(&[
@@ -279,8 +263,6 @@ fn characters_draw_by_their_slots_depth_not_the_order_they_entered() {
     );
 }
 
-/// At one depth the PC drew a leaving character under the one taking its slot (script-fixes-13 PC run 2, frames
-/// 1101-1103): b placed in slot l over a fades in above a's leave, which draws through its capture slot.
 #[test]
 fn a_character_leaving_a_slot_draws_under_the_one_placed_there() {
     let exec = exec(&[
@@ -307,9 +289,6 @@ fn a_character_leaving_a_slot_draws_under_the_one_placed_there() {
     assert_eq!(sources, ["capture", "texture 2"]);
 }
 
-/// A `<char>` without `pl` takes the character back to its own slot, the last a `pl` put it in (`0x65c6c0`), even after
-/// a `<charclear>`, and the one standing there leaves as for a `pl` into it: here over the 0.5 s default, the script
-/// waiting for it (PC run 1 of `ka_13_13_g`, seq 425022 and 437080).
 #[test]
 fn a_character_without_a_place_returns_to_its_own_slot_and_clears_the_one_there() {
     let exec = exec(&[
@@ -332,7 +311,6 @@ fn a_character_without_a_place_returns_to_its_own_slot_and_clears_the_one_there(
     assert_eq!(drawn(&cleared), [(A, edge(600.0))]);
 }
 
-/// A save keeps each character's own slot, as the PC's saves keep the character records (`0x65d570`).
 #[test]
 fn a_save_keeps_each_characters_own_slot() {
     let exec = exec(&[
@@ -361,8 +339,6 @@ fn a_save_keeps_each_characters_own_slot() {
     assert_eq!(drawn(&last.unwrap()), [(A, edge(600.0))]);
 }
 
-/// A `<char>` without `dr` wears the dress its record keeps, the last a `dr` named (`0x65c880`), even after a
-/// `<charclear>` took the character off the screen (`0x6517cc`).
 #[test]
 fn a_character_without_a_dress_wears_its_last_after_a_clear() {
     let exec = exec(&[
@@ -376,9 +352,6 @@ fn a_character_without_a_dress_wears_its_last_after_a_clear() {
     assert_eq!(drawn(&shown), [(A, edge(600.0))]);
 }
 
-/// A standing character whose new picture has no file stops being drawn at once and keeps its place: the PC's lookup
-/// (`0x65ce40`) finds nothing, its layer gets no picture, and the next `<char>` of it shows it again where it stood
-/// (script-fixes-18 PC run, `ma_8_8_d`: the character is gone from the frame of the tag to its next `<char>`).
 #[test]
 fn a_character_whose_picture_has_no_file_draws_nobody_until_its_next_char() {
     let exec = exec(&[
@@ -398,10 +371,6 @@ fn a_character_whose_picture_has_no_file_draws_nobody_until_its_next_char() {
     assert_eq!(shown, [(A, edge(600.0))]);
 }
 
-/// A `<char>` without `dr` whose record holds no dress draws nobody: the PC builds `char-src` from the record's empty
-/// dress (`0x65dc9d`), looks for the picture with no dress folder and finds no file (main-4 run `dress`, `re_8_8_q`
-/// page 20 pause 79: 13 failed opens, no picture loaded). A later `<char>` with `dr` shows the character, on the
-/// layer the first made: centred on the screen's 512, 112 page units left of its SVG's x (pages-11).
 #[test]
 fn a_character_whose_record_holds_no_dress_draws_nobody() {
     let exec = exec(&[
@@ -420,7 +389,6 @@ fn a_character_whose_record_holds_no_dress_draws_nobody() {
     assert_eq!(shown, [(A, edge(600.0 - 112.0))]);
 }
 
-/// A save keeps each character's dress, as the PC's saves keep the character records (`0x65d570`).
 #[test]
 fn a_save_keeps_each_characters_dress() {
     let exec = exec(&[
@@ -449,10 +417,7 @@ fn a_save_keeps_each_characters_dress() {
     assert_eq!(drawn(&last.unwrap()), [(A, edge(600.0))]);
 }
 
-/// The PC makes a character's layer centred on half its picture's size, or on half the screen's, 512 against the
-/// SVG's 400, when the first `<char>` finds no picture (no dress yet), and the layer keeps that centre: every later
-/// picture stands 112 page units left of its SVG's x (pages-11, PC run of `ma_11_11_g`: 3 of 3 layers made without a
-/// dress centred at 512, 11 of 11 made with one at 400). A cleared character's next layer is made anew.
+/// The PC centres such a layer on half the screen, 512, against the SVG's 400, so it stands 112 page units left.
 #[test]
 fn a_layer_made_without_a_picture_keeps_the_screens_centre() {
     let exec = exec(&[
@@ -478,9 +443,7 @@ fn a_layer_made_without_a_picture_keeps_the_screens_centre() {
     assert_eq!(again, [(A, edge(400.0))]);
 }
 
-/// A character's first `<char>` with a dress and no place stands at half the screen, 512, while its layer centres on
-/// its SVG's 400: the picture draws 112 page units right of the centre slot. Its later `<char>`s keep that place until
-/// one names a slot (pages-12, PC run of `r_1_1_i`: the first `<char>` made its layer at position 512, centre 400).
+/// It stands at 512 while its layer centres on 400, so it draws 112 page units right.
 #[test]
 fn a_first_character_without_a_place_stands_at_the_screens_centre() {
     let exec = exec(&[

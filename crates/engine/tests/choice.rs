@@ -1,6 +1,3 @@
-//! A choice end to end: the script holds at an open choice until the player's pick reaches [`Engine::answer`], then
-//! takes the picked branch. A disabled option or a pick with no choice open is refused.
-
 use engine::{Audio, Engine, Input, MaskError, Pictures, SystemSe};
 use format::exec::Exec;
 use gfx::TextureId;
@@ -57,7 +54,6 @@ impl Pictures for None_ {
     }
 }
 
-/// A made-up menu of its bar alone, `frame.png` as `menu.svg` places it.
 const MENU: &str = "<svg width='640px' height='360px'><g transform='scale(0.8)'>\
     <image id='frame' x='0' y='0' width='1282' height='79' xlink:href='./frame.png' opacity='1'/>\
     <ui:button tabstop='true' id='title_btn' x='1100' y='10' width='100' height='60'/></g></svg>";
@@ -66,8 +62,6 @@ const YES_NO: &str = "<svg width='640px' height='360px'><g transform='scale(0.8)
     <ui:button tabstop='true' id='no_btn' x='647' y='295' width='310' height='69'/></g></svg>";
 const MENU_BAR: TextureId = TextureId(50);
 
-/// A made-up option template with `select.svg`'s geometry: the root's size, the art's `scale(0.8)`, one tab-stop
-/// button and a white and a red text box.
 const SELECT: &str = "<svg width='749px' height='58px'><g transform='scale(0.8)'><defs>\
     <ui:richtext id='plain' x='2' y='10' width='931' height='69' fontsize='24' color='white'>a</ui:richtext>\
     <ui:richtext id='lit' x='2' y='10' width='931' height='69' fontsize='24 ' color='red'>b</ui:richtext></defs>\
@@ -88,8 +82,6 @@ impl Sink for Log {
     }
 }
 
-/// A three-option choice whose first option is disabled, then `<one>` when option 1 is picked and `<two>` when option
-/// 2 is.
 fn exec() -> Exec {
     // `main@title`'s title point, which a return to the title resumes after.
     let mut script = Script::behind(|main| {
@@ -169,9 +161,6 @@ fn a_disabled_option_or_no_open_choice_is_refused() {
     assert_eq!(log.0, ["choice 2 of 3", "tag two"]);
 }
 
-/// The choice's screen sounds as on the PC (choice-4 run 1, title-music run 1): focus on each key move, mouseover
-/// when the pointer enters an option, ok on a pick by click or Return. A move within an option or off them, Return
-/// with no option focused, and a restored pick play nothing.
 #[test]
 fn a_choice_plays_focus_on_a_move_mouseover_on_a_new_option_and_ok_on_a_pick() {
     let exec = exec();
@@ -184,7 +173,7 @@ fn a_choice_plays_focus_on_a_move_mouseover_on_a_new_option_and_ok_on_a_pick() {
     };
     let open = || {
         let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
-        // The options take input once their 0.5 s fade in has ended (leftovers-10 runs e2, e3).
+        // The options take input once their 0.5 s fade in has ended.
         for _ in 0..3 + 15 {
             engine.step(&mut Log::default(), &mut None_).unwrap();
         }
@@ -226,9 +215,6 @@ fn a_choice_plays_focus_on_a_move_mouseover_on_a_new_option_and_ok_on_a_pick() {
     assert_eq!(sounds(&mut engine), [], "a restored pick");
 }
 
-/// gaps-3's PC run at `r_1_1_b` with `g_ex` only (4 options, 1 and 3 enabled): the PC built two `select` buttons, the
-/// locked options neither drawn nor focusable. Down, Down, Down, Up each played `focus` (Down wraps from the last
-/// shown option to the first) and Return played `ok` and took the second shown option.
 #[test]
 fn a_locked_option_is_skipped_by_the_keys_and_down_wraps_over_the_shown_ones() {
     let exec = exec();
@@ -258,8 +244,6 @@ fn a_locked_option_is_skipped_by_the_keys_and_down_wraps_over_the_shown_ones() {
     assert_eq!(log.0, ["choice 2 of 3"]);
 }
 
-/// reader-5 `hide7`: H at a choice hid the window with `check` (`PSP_HIDE`), H brought it back with `check`, and a
-/// click while hidden brought it back with `check` and picked nothing (no script call followed).
 #[test]
 fn a_hide_at_a_choice_hides_the_options_and_a_click_brings_them_back_without_picking() {
     let exec = exec();
@@ -284,20 +268,17 @@ fn a_hide_at_a_choice_hides_the_options_and_a_click_brings_them_back_without_pic
         engine.step(&mut Log::default(), &mut None_).unwrap();
         layers.push(engine.scene.layers.len());
     }
-    // reader-6, `hide7`: the options stop drawing on the hide's frame and draw again when it ends.
+    // The options stop drawing on the hide's frame and draw again when it ends.
     assert!(layers[0] < layers[1], "{layers:?}");
     assert_eq!([layers[0], layers[1]], [layers[2], layers[3]]);
 }
 
-/// Message 0's page (4 glyphs), a one-option choice, then message 1's page (8 glyphs).
 fn page_choice_page_exec() -> Exec {
     let mut script = Script::new();
     script.text("xxxx").text("yyyyyyyy");
     script.page(0).choice(&[("a", true)]).page(1).build()
 }
 
-/// The reveal of the first segment after the pick, on the frame it starts, when the reader clicked `clicks` times at
-/// message 0's key wait before the choice opened.
 fn first_segment_after_the_pick(clicks: usize) -> scene::text::Reveal {
     let exec = page_choice_page_exec();
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
@@ -323,9 +304,6 @@ fn first_segment_after_the_pick(clicks: usize) -> scene::text::Reveal {
     engine.reveal()
 }
 
-/// reader-10 `pick` run 2: two clicks 82 ms apart on the page before a choice, the pick, and the first segment after
-/// it (8 letters) went from its reveal's start to whole in 0 ms. The second click is held across the pick. With one
-/// click the segment types.
 #[test]
 fn a_click_held_before_a_choice_shows_the_first_segment_after_the_pick_whole() {
     assert!(
@@ -336,7 +314,6 @@ fn a_click_held_before_a_choice_shows_the_first_segment_after_the_pick_whole() {
     assert_eq!((reveal.from, reveal.to, reveal.progress), (0, 8, 1.0));
 }
 
-/// `select.svg` still loading, so no option is drawn.
 struct Loading;
 
 impl Pictures for Loading {
@@ -357,9 +334,6 @@ impl Pictures for Loading {
     }
 }
 
-/// leftovers-8 run k: keys every 15 ms from message 117 did nothing until the first frame that drew the options
-/// (252 ms), and a Down after it focused option 0; run c2's clicks the same (that frame at 349 ms). Input before it is
-/// dropped, not kept for that frame.
 #[test]
 fn a_choice_drops_keys_until_its_options_are_drawn() {
     let exec = exec();
@@ -378,7 +352,7 @@ fn a_choice_drops_keys_until_its_options_are_drawn() {
         "no focus before the options show"
     );
 
-    // Run k held Ctrl, so its options showed whole; with no skip they take input once faded in.
+    // With no skip the options take input once faded in.
     for _ in 0..15 {
         engine.step(&mut Log::default(), &mut None_).unwrap();
     }
@@ -389,9 +363,7 @@ fn a_choice_drops_keys_until_its_options_are_drawn() {
     assert_eq!(engine.choice(), None, "keys pick once the options show");
 }
 
-/// The PC draws the options faded 17-33 ms after the press, on the pass that plays the select sound (main-1 choice2).
-/// A press reaches ours half a frame old on average, so the pick's frame draws the fade one PC pass in: alpha
-/// `1 - out_expo((1/60) / 0.5)`, about 0.794, and the next frame 33 ms further on.
+/// `1 - out_expo((1/60) / 0.5)` is about 0.794, and the next frame is 33 ms further on.
 #[test]
 fn the_picks_frame_draws_the_answer_fade_one_pc_pass_in() {
     let exec = exec();
@@ -424,9 +396,6 @@ fn the_picks_frame_draws_the_answer_fade_one_pc_pass_in() {
     }
 }
 
-/// The PC ends the over 2,054 ms after the pointer's last move and cuts it in one frame (main-8 run `touch`): its cursor
-/// hides after 2,000 ms still (`0x53d414`), and the next move brings the over back. Ours the same, from one place for
-/// every screen.
 #[test]
 fn a_still_pointer_ends_the_over_after_two_seconds_and_a_move_brings_it_back() {
     let exec = exec();
@@ -459,9 +428,6 @@ fn a_still_pointer_ends_the_over_after_two_seconds_and_a_move_brings_it_back() {
     );
 }
 
-/// PC main-14 runs at `r_3_3_f` (5 options, none focused): Up and Left as the first key each focused layer 204, and
-/// Return then gave result 4, the last option; Down as the first key gave result 0, the first. Ours the same, among the
-/// enabled options.
 #[test]
 fn a_first_key_up_or_left_focuses_the_last_option_and_down_or_right_the_first() {
     let exec = exec();
@@ -482,7 +448,6 @@ fn a_first_key_up_or_left_focuses_the_last_option_and_down_or_right_the_first() 
     }
 }
 
-/// PC main-14 `cescape` (`r_3_3_f`): Escape as an open choice's first key played `check` and opened the menu.
 #[test]
 fn escape_at_an_open_choice_opens_the_menu() {
     let exec = exec();
@@ -496,8 +461,6 @@ fn escape_at_an_open_choice_opens_the_menu() {
     assert_eq!(engine.audio, [Audio::System(SystemSe::Check)]);
 }
 
-/// The menu over an open choice gives the choice back when it closes: the choice still takes a pick, before a save and
-/// after its load.
 #[test]
 fn a_choice_under_the_menu_takes_a_pick_after_the_close_and_after_a_load() {
     let exec = exec();
@@ -530,9 +493,6 @@ fn a_choice_under_the_menu_takes_a_pick_after_the_close_and_after_a_load() {
     }
 }
 
-/// PC main-15 `fade` (`r_3_3_f`): Escape 104 ms after message 117, before the options' first frame, opened the menu
-/// (`setFocus 10000`); the options drew under the menu's bar and focus, fading in on their own clock as without it
-/// (0xf9 on their first frame, 0xff three frames on). Escape closed the menu, and a lone Return then picked nothing.
 #[test]
 fn escape_while_the_options_fade_in_opens_the_menu_over_them_and_a_lone_return_after_its_close_picks_nothing()
  {
@@ -579,8 +539,6 @@ fn escape_while_the_options_fade_in_opens_the_menu_over_them_and_a_lone_return_a
     assert_eq!(log.0, ["choice 1 of 3"]);
 }
 
-/// PC main-15 `buttons` (`r_3_3_f`): the menu's skip at an open choice closed the menu (`App_EndModal 1022`), and Escape
-/// then played `check` and opened no menu: it stopped the skip, as at a page. The menu's auto the same (1051).
 #[test]
 fn escape_at_a_choice_stops_a_running_skip_or_auto_with_check_and_opens_no_menu() {
     let exec = exec();
@@ -599,8 +557,6 @@ fn escape_at_a_choice_stops_a_running_skip_or_auto_with_check_and_opens_no_menu(
     }
 }
 
-/// The menu's Title and Yes at an open choice: the return clears the choice, as the PC's game reset does (`0x651ef0`
-/// from `0x61ea00`), so no key after it picks an option.
 #[test]
 fn the_menus_title_at_an_open_choice_clears_it() {
     let exec = exec();
@@ -646,7 +602,6 @@ fn the_menus_title_at_an_open_choice_clears_it() {
     assert!(log.0.is_empty(), "no pick during the return: {:?}", log.0);
 }
 
-/// Steps to the open choice's first drawn frame.
 fn open_choice(engine: &mut Engine<'_>) {
     while engine.choice_screen.texts.is_empty() {
         engine.step(&mut Log::default(), &mut None_).unwrap();
@@ -659,8 +614,6 @@ fn option_colours(engine: &Engine<'_>) -> Vec<[f32; 3]> {
     texts.map(|text| text.colour).collect()
 }
 
-/// Under Config's `EnableReadColor` an option picked in an earlier playthrough shows in the read colour at rest, and
-/// in the art's own red focused. Loading a save made before the pick leaves the mark.
 #[test]
 fn an_option_picked_before_is_marked_in_a_new_game_and_after_a_load() {
     const WHITE: [f32; 3] = [1.0; 3];
@@ -694,7 +647,6 @@ fn an_option_picked_before_is_marked_in_a_new_game_and_after_a_load() {
     assert_eq!(option_colours(&next), [WHITE, WHITE], "off");
 }
 
-/// Skip and auto stop at a choice, so neither picks nor marks an option.
 #[test]
 fn a_skip_or_auto_at_a_choice_marks_nothing() {
     let exec = exec();
@@ -721,7 +673,6 @@ fn a_skip_or_auto_at_a_choice_marks_nothing() {
     }
 }
 
-/// The pictures the lookahead asks for, none of them there.
 #[derive(Default)]
 struct Asked {
     ahead: bool,
@@ -749,7 +700,6 @@ impl Pictures for Asked {
     }
 }
 
-/// A load at an open choice asks for the first picture and page of every option, as the page before the choice did.
 #[test]
 fn a_load_at_a_choice_looks_ahead_down_every_option() {
     let mut script = Script::new();

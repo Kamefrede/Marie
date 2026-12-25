@@ -1,8 +1,3 @@
-//! The message frame's `close_btn` (both `screen/messageframe` SVGs: 1016,679, 70x41 in their `scale(0.8)` group, its
-//! `close_o` image at 1024,692, 56x28, as the `.dzi` is). A
-//! move onto it plays `mouseover` and fades `close_o` in; a click on it at the page wait turns the page and hides the
-//! window at the next `_ms_out` with `check` (reader-4 `hide4`).
-
 use std::sync::Arc;
 
 use engine::{Audio, Engine, Input, MaskError, Mode, Pictures, SystemSe};
@@ -14,7 +9,7 @@ use trace::{Event, Sink};
 
 const CLOSE_N: u32 = 1;
 const CLOSE_O: u32 = 2;
-/// The button's middle in display px: 1051,699.5 SVG px at 0.8 and 960/1024, 2 px down.
+/// 1051,699.5 SVG px at 0.8 and 960/1024, 2 px down.
 const ON_CLOSE: Input = Input::Tap {
     x: 788.25,
     y: 526.6,
@@ -86,17 +81,14 @@ impl Sink for Ignore {
     fn event(&mut self, _: &Event<'_>) {}
 }
 
-/// `main`: message 0 joins the page, `_ms_out`, a click pause, `_ms_out` again, a click pause, the end.
 fn exec() -> Exec {
     exec_of("Hi")
 }
 
-/// [`exec`] with `text` as its message.
 fn exec_of(text: &str) -> Exec {
     Script::new().text(text).segments(0, 2).build()
 }
 
-/// `close_o`'s opacity in the drawn frame, `None` while it is not drawn.
 fn close_o(engine: &Engine<'_>) -> Option<f32> {
     engine
         .scene
@@ -110,7 +102,7 @@ fn close_o(engine: &Engine<'_>) -> Option<f32> {
         })
 }
 
-/// `close_o`'s drawn rect in display px: left, top, width, height.
+/// Left, top, width, height in display px.
 fn close_o_rect(engine: &Engine<'_>) -> Option<[f32; 4]> {
     engine
         .scene
@@ -192,7 +184,6 @@ fn a_click_on_the_close_button_turns_the_page_and_hides_at_the_next_segment() {
     assert!(!engine.message_window.shown(), "hidden");
 }
 
-/// At a cut inside a segment the button turns to the page's next screen, which it hides: the script stands.
 #[test]
 fn a_click_on_the_close_button_at_a_screens_cut_hides_the_next_screen() {
     let exec = exec_of(&"The jolly fjord keeps going by. ".repeat(12));
@@ -219,7 +210,6 @@ fn a_click_on_the_close_button_at_a_screens_cut_hides_the_next_screen() {
     assert_eq!(engine.screen(), Some(second), "on the same screen");
 }
 
-/// Any press stops a running skip and does nothing more, the close button's click too.
 #[test]
 fn a_click_on_the_close_button_under_skip_only_stops_the_skip() {
     let exec = exec();
@@ -232,8 +222,6 @@ fn a_click_on_the_close_button_under_skip_only_stops_the_skip() {
     assert!(engine.message_window.shown(), "no hide was held");
 }
 
-/// `close_o` draws where the PC's draw list has it (reader-4 `hide4`, frame 4138: the quad 1024,692 to 1080,720 on the
-/// 1280x720 back buffer), at 0.75 to the display and 2 px down: 0 px apart.
 #[test]
 fn close_o_draws_at_the_pcs_place() {
     let exec = exec();
