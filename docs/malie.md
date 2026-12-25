@@ -1,7 +1,7 @@
 # Reading light's Malie games
 
-The facts here are those of the English PC release of Dies irae: `data1.dat` to `data3.dat` (Amantes amentes) and the 18+ patch's
-`data4.dat` (Acta est Fabula). Other Malie titles share the design and differ in container, cipher, keys and text encoding.
+Malie is the engine of light's visual novels. This page describes the English PC release of Dies irae:
+`data1.dat` to `data3.dat` (Amantes amentes) and the 18+ patch's `data4.dat` (Acta est Fabula). Other Malie titles share the design and differ in container, cipher, keys and text encoding.
 All integers are little-endian.
 
 ## Archives
@@ -22,10 +22,10 @@ A `LIBP` archive is:
 
 A record is a name of `0x16` bytes padded with NUL, `u16` flags at `0x16`, and two `u32` at `0x18` and `0x1C`.
 Flags 0 is a directory: the index of its first child, then the child count. Any other value is a file: an index into the
-offsets, then the size in bytes. A file starts at `data start + (offset << 10)`. Record 0 is the root. A name can fill 21 bytes.
+offsets, then the size in bytes. A file starts at `data start + (offset << 10)`. Record 0 is the root.
 
-The archives are encrypted in 16-byte blocks with the CFI cipher, keyed by the block's offset in the archive file. A 32-byte key is
-shared by every English archive. A key of four words differs: one opens `data1` to `data3`, another opens `data4`. Older Japanese releases use Camellia
+The archives are encrypted in 16-byte blocks with a cipher called CFI, keyed by the block's offset in the archive file. Every English archive
+shares a 32-byte key. A second key, of four `u32`, differs: one opens `data1` to `data3`, another opens `data4`. Older Japanese releases use Camellia
 instead. The cipher and its keys are in `crates/format/src/cfi.rs`.
 
 | Path | Holds |
@@ -86,14 +86,15 @@ The stack grows down and holds 32-bit values. Division and ordered comparisons a
 ### The shape of a story
 
 `main` opens the title. New Game sets the variable `f` to 1, Prologue to 0, and both start the label `maliescenario` with an empty stack.
-A scenario ends with message 1000, which never returns: `main` goes on after its last message 157, and `System_GetResult` gives it 1.
+A scenario ends with native message 1000 (see Natives), which never returns: `main` goes on after its last message 157, and
+`System_GetResult` gives it 1.
 
-A page is one message: `_ms_message`, then `_ms_out` and `_ms_pause` for each segment, `_ms_page` in place of the last pause, and `_ms_clear`.
+A page is one text message, from section 8: `_ms_message`, then `_ms_out` and `_ms_pause` for each segment, `_ms_page` in place of the last pause, and `_ms_clear`.
 These are script functions, so a page waits inside a call. Labels named `$L` are the compiler's own.
 
 ## Natives
 
-Nearly everything goes through two of them: `tag`, which takes a tag string, and `FrameLayer_SendMessage`, which takes a layer, a code
+Nearly everything goes through `tag`, which takes a tag string, and `FrameLayer_SendMessage`, which takes a layer, a message number
 and two arguments. `System_GetResult` returns a choice's pick. `qj_flag` returns its argument: the PC records each value
 to replay the same branches in a quick jump.
 
@@ -130,7 +131,7 @@ A track that already plays goes on when message 140 names it again. Voices start
 | `imgblk` | none. The changes up to `</imgblk>` show as one crossfade |
 | `ef`, `shake` | `src` |
 | `se`, `sestop`, `sound` | `src`, `volume`, `loop`, `time`, `fade-time` |
-| `wait`, `movie`, `msgframe`, `message`, `scene` | `time`, `src`, `src` and `visibility`, `color`, `caption` |
+| `wait`, `movie`, `msgframe`, `message`, `scene` | in that order: `time`, `src`, `src` and `visibility`, `color`, `caption` |
 
 - `tm` is in milliseconds. A `time` without a unit is in seconds, and `ms` or `s` may follow it.
 - `cg` without a time takes 1 s, and `charclear` 0.5 s.
@@ -144,7 +145,6 @@ The story's page is 800x600 units. A 16:9 screen shows its middle 450 rows. The 
 - A character's picture is `picture/chara/<na>/<dr>/<ex>`. An empty `dr` or `pl` keeps the last one. Places are x -400, 200, 400, 600 and 1200
   for `lo`, `l`, `c`, `r` and `ro`, at y 600.
 - A character's change is a crossfade of the whole area: the scene with the old picture fades into the scene with the new one.
-  No picture is drawn half transparent over the background.
 - A change that starts during another ends the first at once.
 - The camera's default is `position='400,300' zoom='1'`. It shows an 800/zoom wide window of the page. A turn above 0 is counter-clockwise.
 - A camera move starts from the last move's target, even when that move still runs.
@@ -192,7 +192,7 @@ Filters change a picture's stored colour bytes and leave its alpha:
 Music is 44.1 kHz stereo, voices and effects 44.1 kHz mono. The keys of `[SYSTEMSE]` in `malie.ini` name the screens' sounds. A key without a file is silent.
 
 Movies are WebM with VP8 at 30 frames a second, 800x600 or 800x450, and some have no sound track. A movie named by `cg` loops. One from message 240 plays once.
-A click does not end it: only a skip that may pass it does.
+A click does not end it: only skip does, where it is allowed.
 
 ## PC files that shape behaviour
 
@@ -201,7 +201,7 @@ A click does not end it: only a skip that may pass it does.
 - `cgmode.dat` holds the pictures and movies seen: a `u32` code, a `u32` count, then each name and a `u32` 0 or 1.
 - `read.dat` holds one page count for each label, so a page of a branch not taken can count as read.
 - A slot file starts with `RGMH`, a version and the offset and length of its state. Its thumbnail is a 213x160 BMP at the end.
-- Settings are strings in the registry. Marie keeps their names and values in its own system file.
+- Settings are strings in the registry.
 
-Without a voice, auto mode waits `15 * letters + 10 * (3 * (100 - speed) + 100)` ms from the page wait. With one, the page turns when the voice ends.
+Without a voice, auto mode waits `15 * letters + 10 * (3 * (100 - speed) + 100)` ms from the page wait, with `speed` the auto speed setting. With one, the page turns when the voice ends.
 The backlog keeps 32 pages.

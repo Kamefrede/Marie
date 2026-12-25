@@ -1,6 +1,7 @@
 # Contributing to Marie
 
-[docs/engine.md](docs/engine.md) says how Marie is built, [docs/malie.md](docs/malie.md) how light's games store their data.
+[docs/engine.md](docs/engine.md) says how Marie is built, [docs/malie.md](docs/malie.md) how the games of light, the
+maker of Dies irae, store their data.
 
 ## Rules
 
@@ -17,12 +18,12 @@ pkg-config and ALSA's headers (`libasound2-dev` on Debian and Ubuntu). For the V
 
 ## On a PC
 
-GAME is a game folder with `data1.dat` to `data4.dat`.
+GAME is the game's folder, with `data1.dat` to `data4.dat`.
 
     cargo run -p platform-desktop -- --window GAME          play in a window
-    cargo run -p platform-desktop -- GAME/data4.dat OUT 600 run 600 frames without a window, trace and pictures in OUT
+    cargo run -p platform-desktop -- GAME/data4.dat OUT 600 run 600 frames without a window, log and pictures in OUT
 
-`marie --help` lists the other options. The head of `crates/platform-desktop/src/main.rs` explains them.
+The head of `crates/platform-desktop/src/main.rs` explains the other options.
 
 ## Tests and lints
 
@@ -30,8 +31,8 @@ GAME is a game folder with `data1.dat` to `data4.dat`.
     cargo test -p res
     cargo clippy -p res
 
-Name each crate you changed. Before a pull request, run both without `-p`. Every lint is an error.
-Some text tests skip themselves unless `MARIE_GLYPH_FONT` names the game's font:
+Name each crate you changed. Before a pull request, run the tests and clippy without `-p`. Every lint is an error.
+Some text tests skip themselves unless `MARIE_GLYPH_FONT` holds the full path of the game's font:
 
     cargo run -p tools -- extract GAME data/font/anticcezannepro.otf font.otf
 
@@ -45,26 +46,26 @@ Tests marked `ignored` need game files and name the variable to set. The Vita's 
     tools/vita-package.sh --vpk        out/lang-check.vpk, a debug build with its own title id
     tools/vita-package.sh --release    out/MARIE0001.vpk, the build players get
 
-[Vita3K](https://vita3k.org) needs a build with `PROFILE=vita3k`. Never ship that build. The run needs Xvfb and unzip:
+The emulator [Vita3K](https://vita3k.org) needs a build with `PROFILE=vita3k`. Never ship that build. The run needs Xvfb and unzip:
 
     PROFILE=vita3k tools/vita-package.sh --release
     MARIE_VITA3K_PLAYER=1 VITA3K_APPRUN=VITA3K MARIE_VITA3K_SEED=SEED \
       tools/vita3k-run.sh RUN out/MARIE0001.vpk MARIE0001 DATA 120
 
-VITA3K is the emulator's program. SEED holds the firmware in `pref/os0`, `pref/vs0` and `pref/sa0`. DATA holds the converter's
+VITA3K is its program. SEED holds the firmware Vita3K installed, in `pref/os0`, `pref/vs0` and `pref/sa0`. DATA holds the converter's
 `manifest.sha256` and links to its `game.dat` and `packs.dat`. RUN is a new folder for the log and saves. Outside WSL, set
 `MARIE_VITA3K_GALLIUM=llvmpipe`. Measure speed on a Vita only.
 
 ## Shaders and the font
 
-The Cg sources are in `crates/vita-app/shaders`, with the compiled files beside them. Compile a source again when you change it.
+The Cg sources are in `crates/vita-app/shaders`, the compiled files in two folders there.
 
 - `quad_v` and `quad_f`: `tools/build-shaders.sh` builds [open-shacccg](https://github.com/frangarcj/open-shacccg) and compiles
   them. It needs CMake and Ninja. `--check` compares with the files in the repository.
 - `gfx_*` and `mips_*`: open-shacccg refuses these. `MARIE_LIBSHACCCG=FILE tools/build-shaders-vita3k.sh NAME...` compiles them
   in Vita3K with `libshacccg.suprx` from your own Vita. Set `VITA3K_APPRUN` and `MARIE_VITA3K_SEED` as above.
 
-`crates/glyph/fonts` holds Literata 3.103 from Google Fonts, cut to weight 400 and the optical size of 24 pixels at 220 per inch:
+`crates/glyph/fonts` holds Literata 3.103 from Google Fonts, at weight 400, for 24 pixels at 220 per inch:
 
     fonttools varLib.instancer Literata.ttf opsz=7.8545 wght=400 --static -o Literata-24.ttf
     fonttools varLib.instancer Literata-Italic.ttf opsz=7.8545 wght=400 --static -o Literata-Italic-24.ttf
