@@ -1,4 +1,4 @@
-//! Gives the stub a version resource, so `GetFileVersionInfoSizeW` on itself returns a size, not an error.
+//! Without a version resource, `GetFileVersionInfoSizeW` on the stub itself returns an error.
 
 use std::path::PathBuf;
 use std::process::Command;

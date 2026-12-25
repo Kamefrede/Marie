@@ -1,50 +1,35 @@
 #!/usr/bin/env bash
 # Runs the reference malie_fabula.exe once under the proxy version.dll and prints trace.jsonl's event counts.
-# Usage: run-reference.sh [seconds]   (default 60; the run is killed by PID after that)
-# MARIE_RECORDER_HOOKS=0 runs without the inline hooks (no thread suspension); the import hooks stay.
-# MARIE_RECORDER_DLL=<path> runs another proxy build, such as the minimal-export control (MARIE_PROXY_EXPORTS=minimal).
-# MARIE_RECORDER_INPUT_PLAN=<path> copies that file into the game folder as input-plan.txt: the proxy posts its clicks and
-# key presses, at times or on engine events (format in recorder/proxy/src/input.rs). Without it, any earlier input-plan.txt is removed.
-# MARIE_RECORDER_ENGINE_LOG=0 leaves the debug log off and its lock alone. With HOOKS=0 and MARIE_RECORDER_CLOCK_SCALE=1
-# as well, the proxy writes no engine memory: the exe starts as retail does, and only the import hooks log.
-# MARIE_RECORDER_SAVES=<name> runs on a separate save tree, $dest/saves-<name>: the proxy answers the exe's AppData and
-# Documents lookups with folders inside it, so the player's own save is neither read nor written. A new tree gets a
-# global.dat with g_ex = 1; with MARIE_RECORDER_G_PRO=1 also g_pro = 1, which makes title.nut show the title instead of
-# the first-boot prologue. The file goes into both the malie.ini title's save folder and the Acta est Fabula one. An existing tree is kept, so saves made in it carry over to the next run.
-# MARIE_RECORDER_BOOT_SAVE=<file> copies a save slot file into $dest/boot/ and passes it as the exe's argument: the exe
-# loads it before its main loop starts (0x53eb70 -> loadgame 0x638610), as the load screen would.
-# MARIE_RECORDER_TEXT_TIMING=<names> installs only those text-timing hooks: a comma-separated subset of range, fade and
-# frame (unset: all three; empty: none). The trace's text_timing event names the pick.
-# MARIE_RECORDER_LABEL=<label> plays that script label where title.nut first plays `maliescenario` (after the logo, or
-# New Game), through the exe's own playLabel entry (recorder/proxy/src/label.rs).
-# MARIE_RECORDER_DRAWLIST=1 (Wine runs) logs the draw list: every Direct3D draw call, every sprite quad and a
-# per-Present summary.
-# Each run's trace is copied to $MARIE_EVIDENCE (default: this script's directory) as run-<n>-trace.jsonl, and the
-# proxy's glyph dumps (game folder glyphs/) as glyphs-<n>/.
+# Usage: run-reference.sh [seconds]   (default 60)
 #
-# MARIE_RECORDER_WINE=1 runs under Wine instead, on an Xvfb screen that never shows: the prefix is
-# $MARIE_RECORDER_WINE_ROOT/prefix (made on first use), the game folder $MARIE_RECORDER_WINE_ROOT/fabula (symlinks into
-# the Steam install and r18, real files for what the run writes), and WINEDLLOVERRIDES loads the proxy. The root
-# defaults to ~/.cache/marie/wine; two runs at once need two roots, since each holds its run's wineserver and trace. Wine draws and times
-# frames its own way, so not every Wine trace matches the Windows one.
+# MARIE_RECORDER_SAVES=<name>        required: the run's own save tree, kept between runs
+# MARIE_RECORDER_G_PRO=1             a new save tree starts at the title, not the first-boot prologue
+# MARIE_RECORDER_BOOT_SAVE=<file>    boots from a save slot file
+# MARIE_RECORDER_LABEL=<label>       starts the story at a script label
+# MARIE_RECORDER_INPUT_PLAN=<path>   scripted input, in the format of recorder/proxy/src/input.rs
+# MARIE_RECORDER_TEXT_TIMING=<names> text-timing hooks: a subset of range,fade,frame (default all)
+# MARIE_RECORDER_DRAWLIST=1          logs every Direct3D draw call (Wine only)
+# MARIE_RECORDER_HOOKS=0             no inline hooks
+# MARIE_RECORDER_ENGINE_LOG=0        leaves the engine's debug log off
+# MARIE_RECORDER_DLL=<path>          another build of the proxy
+# MARIE_RECORDER_WINE=1              runs under Wine on a hidden screen
+# MARIE_RECORDER_WINE_ROOT=<folder>  the Wine prefix and game folder. Two runs at once need two roots.
+# MARIE_EVIDENCE=<folder>            receives the traces and glyph dumps
 #
-# Run it from a WSL shell that can launch Windows exes. The exe starts through WMI (Win32_Process Create), outside the
-# WSL process tree: a WSL-launched exe never loads DLLs from its own folder, so the proxy would not load.
-# Inputs: version.dll and tools (the host `tools` binary) next to this script, else the repo's build outputs.
-# The game files never enter git: they are copied from the Steam install and ~/.cache/marie/game/r18.
+# Without Wine, run it from a WSL shell. The exe starts through WMI, because an exe launched from WSL does not load
+# DLLs from its own folder.
 set -euo pipefail
 
 seconds=${1:-60}
 here=$(cd "$(dirname "$0")" && pwd)
 evidence=${MARIE_EVIDENCE:-$here}
-# A non-login WSL shell may lack the Windows PATH entries; powershell.exe, cmd.exe and taskkill.exe live here.
+# A non-login WSL shell may lack the Windows PATH entries.
 export PATH="$PATH:/mnt/c/Windows/System32:/mnt/c/Windows/System32/WindowsPowerShell/v1.0"
 steam="/mnt/d/Steam/steamapps/common/Dies irae ~Amantes amentes~"
 r18="$HOME/.cache/marie/game/r18"
 wine=${MARIE_RECORDER_WINE:-0}
 if [[ "$wine" == 1 ]]; then
-  # Ubuntu's wineserver frees the string secure_getenv("TMPDIR") returns, so with TMPDIR set it aborts at start
-  # ("free(): invalid pointer"); unset, it falls back to /tmp.
+  # Ubuntu's wineserver frees the string secure_getenv("TMPDIR") returns, so it aborts at start with TMPDIR set.
   unset TMPDIR
   wine_root=${MARIE_RECORDER_WINE_ROOT:-$HOME/.cache/marie/wine}
   export WINEPREFIX="$wine_root/prefix" WINEDEBUG=${WINEDEBUG:--all}
@@ -73,7 +58,7 @@ done
 echo "== copying the install to $dest"
 mkdir -p "$dest"
 if [[ "$wine" == 1 ]]; then
-  # Symlinks: the run only reads the 4.5 GB of game files, and writes its own files next to them.
+  # Symlinks save copying the game's 4.5 GB, which the run only reads.
   cp -rsfu "$steam/." "$dest/"
   ln -sf "$r18/malie_fabula.exe" "$r18/data4.dat" "$dest/"
 else
@@ -86,17 +71,14 @@ if [[ -n "${MARIE_RECORDER_INPUT_PLAN:-}" ]]; then
 else
   rm -f "$dest/input-plan.txt"
 fi
-# malie_fabula.exe imports no steam_api.dll, so it needs no steam_appid.txt.
 
-# The route-clear gate builds %APPDATA%\<BRAND>\<TITLE>\save\global.dat. It reads BRAND and
-# TITLE from malie.ini [SYSTEM] with GetPrivateProfileStringW, which decodes the CP932 file through the system ANSI
-# code page; so the save folder's name depends on that code page. Windows itself resolves the path here.
+# The exe decodes the CP932 malie.ini through the system's ANSI code page, so the save folder's name depends on that
+# code page.
 if [[ "$wine" == 1 ]]; then
   [[ -f "$WINEPREFIX/system.reg" ]] || { echo "== creating the Wine prefix $WINEPREFIX"; xvfb-run -a wineboot -i > /dev/null 2>&1; }
-  # The exe faults when it finds no sound device, and a run must never play on the PC's speakers: Wine gets only
-  # ALSA, whose default device discards what it is sent. ALSA's own `type null` takes samples about 3.7 times faster
-  # than real time, so voices ended early; alsa-clock discards them at the stream's rate. dlopen expands $PLATFORM to
-  # the loading process's architecture (i686 for the 32-bit winealsa, x86_64 for a 64-bit one), so both are built.
+  # The exe faults without a sound device. ALSA's `type null` takes samples faster than real time and cuts voices
+  # short, so alsa-clock discards them at the stream's rate. dlopen expands $PLATFORM to the process's architecture, so
+  # both are built.
   clock_src="$here/alsa-clock/pcm_clock.c" clock_dir="$wine_root/alsa-clock"
   mkdir -p "$clock_dir"
   libasound64=/usr/lib/x86_64-linux-gnu/libasound.so.2
@@ -112,8 +94,7 @@ if [[ "$wine" == 1 ]]; then
   acp=$(wine reg query 'HKLM\System\CurrentControlSet\Control\Nls\CodePage' /v ACP | tr -d '\r' | awk '$1 == "ACP" { print $3 }')
   mapfile -t fields < <(python3 -I - "$dest/malie.ini" "cp$acp" <<'PY'
 import codecs, configparser, sys
-# Windows' MultiByteToWideChar maps the code page's five unassigned bytes (0x81, 0x8d, 0x8f, 0x90, 0x9d in 1252) to the
-# code points of the same value.
+# MultiByteToWideChar maps a code page's unassigned bytes to the code points of the same value.
 codecs.register_error('same', lambda e: (''.join(map(chr, e.object[e.start:e.end])), e.end))
 ini = configparser.ConfigParser(interpolation=None, strict=False)
 ini.read_string(open(sys.argv[1], 'rb').read().decode(sys.argv[2], 'same'))
@@ -148,7 +129,7 @@ fi
 echo "== ANSI code page $acp; BRAND and TITLE decoded through it"
 [[ "$acp" == 932 ]] || echo "NOTE: code page $acp is not 932, so the save folder's name is not the full-width-tilde one"
 saves=${MARIE_RECORDER_SAVES:-}
-# A run on the player's own save tree writes read flags and gallery unlocks into it (it happened once, in a skip-mode run).
+# A run writes read flags and gallery unlocks into its save tree.
 [[ -n "$saves" ]] || { echo "FAIL: set MARIE_RECORDER_SAVES=<name>: reference runs never use the player's own save"; exit 1; }
 g_pro=${MARIE_RECORDER_G_PRO:-0}
 save_root_line=
@@ -188,8 +169,8 @@ else
   mkdir -p "$(dirname "$save")"
   "$tools" global-save "${flags[@]}" "$save"
 fi
-# malie_fabula.exe first loads the global.dat under its own built-in title (a UTF-16 literal in the exe), and only
-# then the malie.ini one; without this copy the run plays the first-boot prologue even with g_pro set.
+# The exe loads the global.dat under its built-in title before the malie.ini one. Without this copy the first-boot
+# prologue plays.
 fabula_save="$appdata/$brand/Dies irae ~Acta est Fabula~/save/global.dat"
 if [[ ! -e "$fabula_save" ]]; then
   echo "== copying the flags to $fabula_save"
@@ -201,7 +182,7 @@ boot_arg=
 rm -rf "$dest/boot"
 if [[ -n "${MARIE_RECORDER_BOOT_SAVE:-}" ]]; then
   boot_name=$(basename "$MARIE_RECORDER_BOOT_SAVE")
-  # 0x53eac0 skips -mce and any argument whose extension is cfg; it copies the rest into a MAX_PATH buffer unchecked.
+  # The exe ignores an argument whose extension is cfg, and copies any other into a MAX_PATH buffer unchecked.
   [[ "${boot_name##*.}" != cfg && "$boot_name" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "FAIL: boot save name '$boot_name' must be plain ASCII and not end in .cfg"; exit 1; }
   [[ -f "$MARIE_RECORDER_BOOT_SAVE" ]] || { echo "FAIL: missing $MARIE_RECORDER_BOOT_SAVE"; exit 1; }
   mkdir -p "$dest/boot"
@@ -213,7 +194,7 @@ fi
 timing_line=
 if [[ -n "${MARIE_RECORDER_TEXT_TIMING+set}" ]]; then
   [[ "$MARIE_RECORDER_TEXT_TIMING" =~ ^[a-z,]*$ ]] || { echo "FAIL: MARIE_RECORDER_TEXT_TIMING is a comma-separated subset of range, fade and frame"; exit 1; }
-  # cmd's `set NAME=` with nothing after it deletes the variable, so an empty pick is passed as a lone comma.
+  # cmd's `set NAME=` deletes the variable, so an empty pick is passed as a lone comma.
   timing_line="set MARIE_RECORDER_TEXT_TIMING=${MARIE_RECORDER_TEXT_TIMING:-,}"$'\r\n'
   echo "== text-timing hooks: ${MARIE_RECORDER_TEXT_TIMING:-none}"
 fi
@@ -231,9 +212,8 @@ rm -f "$dest/trace.jsonl"
 rm -rf "$dest/glyphs"
 
 if [[ "$wine" == 1 ]]; then
-  # The exe's single-instance lock (named semaphore LIGHT_TAP) lives in this prefix's wineserver, so ending the
-  # server also ends any earlier run's copy.
-  # A wineserver left by the code-page query above has a desktop without a display, so the game's windows would fail.
+  # Ending the wineserver releases the exe's single-instance lock. One left by the code-page query has no display, so
+  # the game's windows would fail.
   "$wineserver" -k 2> /dev/null || true
   "$wineserver" -w
   echo "== launching under Wine on an Xvfb screen for $seconds s"
@@ -251,7 +231,7 @@ if [[ "$wine" == 1 ]]; then
   echo "== wine.log: last 5 lines"
   tail -n 5 "$dest/wine.log"
 else
-# The exe's single-instance lock (named semaphore LIGHT_TAP) makes a second copy exit silently at start.
+# The exe's single-instance lock makes a second copy exit silently.
 running=$(tasklist.exe /FO CSV /NH | tr -d '\r' | grep -iE '^"malie[^"]*\.exe"' || true)
 if [[ -n "$running" ]]; then
   echo "FAIL: a Malie exe is already running and holds the single-instance lock; close it first:"

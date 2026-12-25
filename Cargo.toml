@@ -18,35 +18,31 @@ nursery = { level = "deny", priority = -1 }
 missing_errors_doc = "allow"
 missing_panics_doc = "allow"
 
-# Line tables keep backtraces readable at a third of full debuginfo's link and vita-elf-create cost.
+# Line tables keep backtraces readable at a third of full debuginfo's link cost.
 [profile.dev]
 panic = "abort"
 debug = "line-tables-only"
 
-# Dependencies (wgpu, and std under -Zbuild-std) rebuild only when they change, so optimising them costs no turnaround.
+# Dependencies rebuild only when they change, so optimising them costs no turnaround.
 [profile.dev.package."*"]
 opt-level = 2
 debug = false
 
-# codec's sampling loops run about 18x slower unoptimised: its seam test took 32.6 s at opt-level 0, 2.7 s at 2. Overflow checks
-# and debug assertions stay on.
+# Unoptimised, the sampling loops run about 18x slower.
 [profile.dev.package.codec]
 opt-level = 2
 
-# The same for the converter's palettes: 1.2 million texels, each against 256 colours.
 [profile.dev.package.converter]
 opt-level = 2
 
 [profile.release]
 panic = "abort"
 
-# For Vita3K runs only: `PROFILE=vita3k tools/vita-package.sh` adds the flags its CPU recompiler needs. The product builds
-# `release`.
+# For Vita3K, whose CPU recompiler needs the flags `PROFILE=vita3k tools/vita-package.sh` adds.
 [profile.vita3k]
 inherits = "release"
 
-# `tools engine-sweep` catches a label's panic and goes on to the next label, so it needs unwinding; debug assertions and
-# overflow checks stay on so the sweep finds what a debug run would.
+# `tools engine-sweep` catches a label's panic and goes on, so it needs unwinding.
 [profile.sweep]
 inherits = "release"
 panic = "unwind"

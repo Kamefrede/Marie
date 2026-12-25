@@ -1,12 +1,5 @@
-//! The engine's debug-log lines as trace events. Each line then goes to the input plan's `on-log` and `on-tag`
-//! triggers, repeats included.
-//!
-//! - `tag`, `"source":"log"`: a line of the form `<name ...>`. The engine logs every tag it runs, whichever way it came:
-//!   the `tag` native, or the script's `FrameLayer_SendMessage` (run 8: 14 tags, all this way, none by the native).
-//! - `log`: any other line, the first time it appears in the current one-second window.
-//! - `log_repeat`: per line, how many more times it appeared in that window. The engine logs a cycle of 6 lookup
-//!   errors every frame (run 8: 80,964 of 86,352 trace lines), so its consecutive lines never match; a window does.
-//!   The counts come out when the first line after the window arrives, so a killed run loses at most its last window.
+//! The engine's debug-log lines as trace events. Repeats within a one-second window are counted in `log_repeat`: the
+//! engine logs the same lookup errors every frame.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
@@ -30,7 +23,6 @@ fn is_tag(line: &str) -> bool {
         && line.ends_with('>')
 }
 
-/// A tag line's kind: `layerwait` for `<layerwait id='bg'>`.
 fn tag_kind(tag: &str) -> &str {
     let inner = &tag[1..tag.len() - 1];
     let end = inner
@@ -64,8 +56,6 @@ pub fn line(text: &str) {
     input::on_log(text, None);
 }
 
-/// Counts `text` in the current window. Returns the repeat counts of a window that has just ended, and whether
-/// `text` is new in the current one.
 fn count(text: &str) -> (Vec<(String, u64)>, bool) {
     let mut guard = REPEATS.lock().unwrap_or_else(PoisonError::into_inner);
     let now = Instant::now();

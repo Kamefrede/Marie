@@ -1,28 +1,7 @@
-//! Text layout and glyph draws, so two runs at different back buffers can be compared (`tools text-diff`).
+//! Text layout and glyph draws, so two runs at different back buffers can be compared.
 //!
-//! Static reading in `~/.cache/marie/evidence/text-size/report.md`; every hooked function is cdecl with an
-//! `push ebp; mov ebp,esp` prologue, and each call site cleans its own arguments.
-//!
-//! - `0x62dd30` (`RichString_Format`, one argument: the widget) lays a page out. After it returns, the widget's text
-//!   object (`[widget+0x1c]`) holds the rect at `+0x64`, `count` 0x38-byte records at `+0x84`, count at `+0x88`. A
-//!   `text_page` event lists every record: code point, pen box, ink box, unscaled size. It is logged once per widget
-//!   until the records change, so a page re-formatted with the same layout logs once.
-//!   In skip mode the engine re-formats the page every frame. So the `text_font`, `text_wrap` and `text_tex` events of a
-//!   format are held until it returns and dropped when the page is unchanged; the next `text_page` of that object counts the
-//!   dropped formats in `reformats`.
-//! - `0x671290` (wrap, `(text, ?, width)`) runs inside a format: `text_wrap` gives the width it breaks at.
-//! - `0x671030` (layout font, `(?, size)`) creates the font at `trunc(size × [0x7bd678])`: `text_font` on every call inside a
-//!   format, outside one on each change.
-//! - `0x533c00` (`TextTex` factory, `(code point*, size, font, flags)`): `text_tex` with the bitmap size, tagged with the
-//!   page when a format is running; outside a format, once per code point and size.
-//! - `0x62eb80` (one glyph draw, `(record*, texture, …)`) sets the record for `0x515720` (quad draw, `(dest*, src*,
-//!   texture, flags)`), whose only caller it is. `dest` is the ink box as floats, `src` is `0, 0, texture w, texture
-//!   h`. Text is drawn every frame, so `text_quad` is logged once per record address until its quad, texture size or
-//!   world matrix changes. The view, projection and viewport go in a `text_camera` event when they change.
-//! - `0x515720` hands `0x513c20` the colours `[0x7e59b4]` and `[0x7e59b8]` (both set by `0x5157e0`: the fill) and
-//!   `[0x7e59bc]` (set by `0x515800`: the edge), with the flags whose low nibble picks the edge copies
-//!   (research/system-screens.md, "Text edge"). `text_color` logs them per page whenever they change, with the frame
-//!   and the engine clock, so a fade carried in the colour's alpha shows frame by frame.
+//! In skip mode the engine re-formats the page every frame, so a format's events are held until it returns and dropped
+//! when the page is unchanged.
 #![allow(unsafe_code)]
 
 use std::cell::{Cell, RefCell};
@@ -43,14 +22,13 @@ const QUAD_DRAW: usize = 0x0051_5720;
 const FILL_COLOR: usize = 0x007e_59b4;
 const FILL_COLOR_2: usize = 0x007e_59b8;
 const EDGE_COLOR: usize = 0x007e_59bc;
-/// The layout scale `0x6710b0` writes before a format; the layout font is `trunc(size × scale)`.
+/// The layout font's size is `trunc(size * scale)`.
 const LAYOUT_SCALE: usize = 0x007b_d678;
-/// The `IDirect3DDevice9` the display setup stores.
 const DEVICE: usize = 0x0091_42f4;
 const RECORD_SIZE: usize = 0x38;
-/// A page longer than this is logged truncated; message pages hold a few hundred records.
+/// A longer page is logged truncated.
 const MAX_RECORDS: usize = 4096;
-/// `IDirect3DDevice9` vtable byte offsets: `GetTransform` (slot 45), `GetViewport` (slot 48).
+/// `IDirect3DDevice9` vtable byte offsets.
 const GET_TRANSFORM: usize = 0xb4;
 const GET_VIEWPORT: usize = 0xc0;
 const D3DTS_VIEW: u32 = 2;
@@ -79,14 +57,14 @@ struct State {
     pages: u32,
     /// Per text object, the signature of the records last logged and the formats dropped since.
     page_of_object: HashMap<usize, (u64, u32)>,
-    /// Per record address, its page and index, so a draw names the glyph it draws.
+    /// Per record address, its page and index.
     record_page: HashMap<usize, (u32, usize, u16)>,
     /// Per record address, the signature of the quad last logged.
     quad_of_record: HashMap<usize, u64>,
     /// Per page, the fill colours, edge colour and flags last logged.
     color_of_page: HashMap<u32, [u32; 4]>,
     font: Option<(i32, u32)>,
-    /// `(code point, size)` pairs made outside a format, logged once each: those callers' rate is unknown.
+    /// `(code point, size)` pairs made outside a format.
     loose_textures: HashSet<(u16, i32)>,
     camera: u64,
 }
@@ -97,11 +75,10 @@ thread_local! {
     /// The page a running format will get, or 0 outside a format.
     static FORMATTING: Cell<u32> = const { Cell::new(0) };
     static DRAWING: Cell<usize> = const { Cell::new(0) };
-    /// The running format's `text_font`, `text_wrap` and `text_tex` events, logged only when its page is new.
+    /// The running format's events, logged only when its page is new.
     static HELD: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Logs an event, or holds it while a format runs.
 fn event_in_format(page: u32, fields: String) {
     if page == 0 {
         trace::event(&fields);
@@ -123,10 +100,8 @@ fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
     f(guard.get_or_insert_with(State::default))
 }
 
-/// Reads a `T` at `address`.
-///
 /// # Safety
-/// The bytes there must be a live, readable `T`.
+/// `address` must hold a live, readable `T`.
 const unsafe fn read<T: Copy>(address: usize) -> T {
     // SAFETY: the caller's contract.
     unsafe { core::ptr::with_exposed_provenance::<T>(address).read_unaligned() }
@@ -136,7 +111,7 @@ fn at(va: usize) -> usize {
     AT.get().expect("detours stores the mapping")(va)
 }
 
-/// FNV-1a over 32-bit words: a change signature, not a security hash.
+/// FNV-1a over 32-bit words.
 fn signature(words: impl IntoIterator<Item = u32>) -> u64 {
     words.into_iter().fold(0xcbf2_9ce4_8422_2325, |hash, word| {
         (hash ^ u64::from(word)).wrapping_mul(0x0100_0000_01b3)
@@ -152,14 +127,11 @@ type Detours = (
     &'static TypedDetour<QuadDraw>,
 );
 
-/// The six detours, for `reference::install` to enable in its transaction. `at` maps a VA to its address.
-///
 /// # Safety
-/// `at` must map into the allow-listed exe, whose functions sit at these VAs with these signatures.
+/// `at_va` must map into the allow-listed exe, whose functions sit at these VAs with these signatures.
 pub unsafe fn detours(at_va: fn(usize) -> usize) -> Result<Detours, detour::Error> {
     AT.get_or_init(|| at_va);
-    // SAFETY: each VA is the entry of a cdecl function taking these arguments (call sites `0x62e5be`, `0x670e42`,
-    // `0x670e4d`, `0x62df77`, `0x62e423`, `0x62ec60` push them); each prologue is `push ebp; mov ebp,esp`.
+    // SAFETY: each VA is the entry of a cdecl function taking these arguments, and each prologue relocates.
     let targets = unsafe {
         (
             core::mem::transmute::<usize, Format>(at_va(FORMAT)),
@@ -207,8 +179,7 @@ extern "C" fn format_hook(widget: usize) {
     release_held(logged);
 }
 
-/// Logs the page a format produced unless its object already shows the same records; returns whether the format's
-/// held events are logged too.
+/// Returns whether the format's held events are logged too.
 fn log_page(widget: usize, page: u32) -> bool {
     if widget == 0 {
         return true;
@@ -218,7 +189,7 @@ fn log_page(widget: usize, page: u32) -> bool {
     if object == 0 {
         return true;
     }
-    // SAFETY: the text object's rect at `+0x64` (RECT), records at `+0x84`, count at `+0x88`, as `0x62dd30` writes them.
+    // SAFETY: the text object holds its RECT at `+0x64`, its records at `+0x84` and their count at `+0x88`.
     let (rect, records, count) = unsafe {
         (
             [0, 4, 8, 12].map(|offset| read::<i32>(object + 0x64 + offset)),
@@ -284,8 +255,7 @@ fn log_page(widget: usize, page: u32) -> bool {
     true
 }
 
-/// `None` when `sig` repeats the object's last logged page, counting the repeat; else records `sig` as logged and
-/// returns the repeats dropped since the last one.
+/// `None` when `sig` repeats the object's last logged page. Otherwise the repeats dropped since that page.
 fn changed_page(pages: &mut HashMap<usize, (u64, u32)>, object: usize, sig: u64) -> Option<u32> {
     match pages.get_mut(&object) {
         Some((logged, reformats)) if *logged == sig => {
@@ -340,7 +310,7 @@ extern "C" fn text_tex_hook(text: *const u16, size: i32, font: usize, flags: usi
     let code = if text.is_null() {
         0
     } else {
-        // SAFETY: the factory itself reads the first unit (`cmp word [eax],0`).
+        // SAFETY: the factory itself reads the first unit.
         unsafe { text.read_unaligned() }
     };
     let texture = detour.original().call(text, size, font, flags);
@@ -381,7 +351,6 @@ extern "C" fn glyph_draw_hook(
     DRAWING.with(|drawing| drawing.set(0));
 }
 
-/// The device's matrix for `state`, or `None` without a device or on failure.
 fn transform(device: usize, state: u32) -> Option<[f32; 16]> {
     let mut matrix = [0f32; 16];
     // SAFETY: a COM object's first word is its vtable; slot 45 is `GetTransform(this, state, D3DMATRIX*)`.
@@ -430,9 +399,8 @@ extern "C" fn quad_draw_hook(dest: *const f32, src: *const f32, texture: usize, 
     drawlist::quad_end();
 }
 
-/// The fill, second fill and edge colours `0x515720` hands on.
 fn colors() -> [u32; 3] {
-    // SAFETY: three colour words in the exe's `.data`, read on the drawing thread as `0x515720` reads them.
+    // SAFETY: three colour words in the exe's `.data`, read on the drawing thread.
     unsafe { [FILL_COLOR, FILL_COLOR_2, EDGE_COLOR].map(|va| read(at(va))) }
 }
 
@@ -455,7 +423,7 @@ fn log_color(record: usize, flags: u32) {
 }
 
 fn log_quad(record: usize, dest: *const f32, src: *const f32) {
-    // SAFETY: `0x62eb80` passes two four-float rects on its stack.
+    // SAFETY: the glyph draw passes two four-float rects on its stack.
     let (dest, src) = unsafe {
         (
             core::slice::from_raw_parts(dest, 4).to_vec(),

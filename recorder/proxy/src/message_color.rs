@@ -1,12 +1,4 @@
-//! What colour a `<message color=...>` tag applies, so the engine's message colour rests on the exe's own state.
-//!
-//! Static reading (`objdump` on the reference exe): the tag table sends `message` (`0x71ea48`, compared at `0x64bec2`)
-//! to `0x64c9d0(tag)`. It reads `color` (`0x71b1a8`). Empty: nothing changes. `user` (`0x71bab0`): `0x65fec0(1)` sets
-//! `[0x8912c4]` = 1, the player's own colour. Anything else: `0x65f050` parses it, `0x660020` stores it in
-//! `[0x7bd634]`, and `0x65fec0(0)` clears `[0x8912c4]`.
-//!
-//! The detour logs `message_color` after the handler returns: the stored colour and the use-the-player's-colour flag,
-//! with the engine clock.
+//! Logs the colour each `<message color=...>` tag applies.
 #![allow(unsafe_code)]
 
 use std::sync::OnceLock;
@@ -30,8 +22,6 @@ fn global(va: usize) -> u32 {
     unsafe { core::ptr::with_exposed_provenance::<u32>(at(va)).read_unaligned() }
 }
 
-/// Adds the handler's detour to `reference::install`'s transaction. `at` maps a VA to its address.
-///
 /// # Safety
 /// `at` must map into the allow-listed exe, whose function sits at this VA with this signature.
 pub unsafe fn enable(
@@ -39,7 +29,7 @@ pub unsafe fn enable(
     transaction: &mut Transaction<'static>,
 ) -> Result<(), detour::Error> {
     AT.get_or_init(|| at);
-    // SAFETY: cdecl with a `push ebp; mov ebp,esp; push ecx; push esi` prologue; `0x64bed4` pushes the tag.
+    // SAFETY: the function there is cdecl and takes the tag.
     let target = unsafe { core::mem::transmute::<usize, Handler>(at(HANDLER)) };
     // SAFETY: target and hook share the signature.
     let detour = unsafe { TypedDetour::new(target, handler_hook as Handler) }?;

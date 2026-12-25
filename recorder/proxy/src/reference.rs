@@ -1,11 +1,4 @@
-//! Hooks for the reference `malie_fabula.exe` (SHA-256 `7f8dd402…32cf1`). Every address below is a VA at the exe's
-//! image base; `research/pc-reference-hooks.md` gives each one's string anchor so the next build can re-find it.
-//!
-//! - Both engine logs are switched on (unless `MARIE_RECORDER_ENGINE_LOG=0`), and their `OutputDebugStringW` lines
-//!   become events through `engine_log.rs`.
-//! - The native dispatcher logs each native's id, name and argument words, and for `tag` the formatted tag string;
-//!   after the native returns, its return value (`System_GetResult`'s is the choice picked).
-//! - The VM step logs each opcode `0x2D` script-function call by index and name.
+//! Hooks for the reference `malie_fabula.exe`. Every address in the hook modules is a VA at the exe's image base.
 #![allow(unsafe_code)]
 
 use std::sync::OnceLock;
@@ -19,40 +12,37 @@ use crate::{
 };
 
 pub const IMAGE_BASE: usize = 0x0040_0000;
-/// The exe's `.text` section (`objdump -h`): RVA and virtual size.
 pub const TEXT_RVA: usize = 0x1000;
 pub const TEXT_SIZE: usize = 0x0031_6b32;
-/// The debug log's on flag. Nothing in the exe writes it, so it is always off in retail.
+/// Nothing in the exe writes it, so the debug log is always off in retail.
 const DEBUG_LOG_ON: usize = 0x007c_3b64;
-/// The `CRITICAL_SECTION` the debug log enters and leaves around each line (`0x500969`, `0x500b6b`). Those are its only
-/// two references in the exe: retail never turns the log on, so it ships no code that initialises the lock.
+/// Retail never turns the debug log on, so the exe has no code that initialises this lock.
 const DEBUG_LOG_LOCK: usize = 0x007c_3b7c;
-/// The second log's on flag: 1 in `.data`, cleared once by startup through `SECOND_LOG_SET`.
+/// Startup clears it once.
 const SECOND_LOG_ON: usize = 0x007b_e13c;
 const SECOND_LOG_SET: usize = 0x0069_92c0;
 const NATIVE_DISPATCH: usize = 0x0068_52e0;
 const FUNCTION_LOOKUP: usize = 0x0069_91e0;
 const VM_STEP: usize = 0x0068_43a0;
-/// The VM's state flags. The step runs an opcode only when bit 0 is set and bit 1 is clear; otherwise it returns 0
-/// without reading `code[ip]`, which may then be stale.
+/// The step runs an opcode only when bit 0 is set and bit 1 is clear. Otherwise `code[ip]` may be stale.
 const VM_STATE: usize = 0x008a_f97c;
 const VM_STATE_RUNNING: u32 = 1;
 const VM_STATE_HALTED: u32 = 2;
 const VM_IP: usize = 0x008a_f974;
 const VM_CODE: usize = 0x008a_f984;
 const VM_FUNCTIONS: usize = 0x008a_f998;
-/// The CRT's `_vsnwprintf(buffer, count, format, args)`, the formatter `tag` itself uses.
+/// The CRT's `_vsnwprintf(buffer, count, format, args)`.
 const FORMAT: usize = 0x006a_b6fa;
 const TAG_NATIVE: usize = 0x0064_e060;
 const SEND_MESSAGE: &str = "FrameLayer_SendMessage";
-/// `FrameLayer_SendMessage`'s code from `_ms_message`; its fourth word is the message index.
+/// The code of `_ms_message`. Its fourth word is the message index.
 const MESSAGE_START: u32 = 224;
 
 const OPCODE_CALL: u8 = 0x2d;
 const ENTRY_NAME_WORD: usize = 2;
-/// `tag` formats into 0x200 UTF-16 units, the same as the engine.
+/// In UTF-16 units, as the engine's own buffer.
 const TAG_TEXT_UNITS: usize = 0x200;
-/// Longest name or log line read from engine memory, in UTF-16 units: the debug log's own buffer size.
+/// In UTF-16 units, as the engine's own buffer.
 const MAX_TEXT_UNITS: usize = 0x400;
 
 type SetFlag = extern "C" fn(u32) -> u32;
@@ -71,13 +61,11 @@ fn at(va: usize) -> usize {
     BASE.get().expect("BASE is set before any hook is enabled") + (va - IMAGE_BASE)
 }
 
-/// Runs in `DllMain`: when `engine_log` is set, switches the debug log on; either way routes `OutputDebugStringW` to the
-/// trace. Returns whether the import patch went in.
+/// Returns whether the import patch went in.
 pub fn attach(base: usize, engine_log: bool) -> bool {
     BASE.get_or_init(|| base);
     if engine_log {
-        // SAFETY: the allow-listed exe maps `.data` (VA 0x7ae000, virtual size 0x168aa8) read-write. The lock and the
-        // flag lie in its zero-filled tail, and no host code runs yet, so nothing can enter the lock before it is set up.
+        // SAFETY: the allow-listed exe maps `.data` read-write, and no host code runs yet that could enter the lock.
         unsafe {
             InitializeCriticalSection(core::ptr::with_exposed_provenance_mut::<CRITICAL_SECTION>(
                 at(DEBUG_LOG_LOCK),
@@ -95,7 +83,7 @@ pub fn attach(base: usize, engine_log: bool) -> bool {
     true
 }
 
-/// Reads a NUL-terminated UTF-16 string from engine memory, at most `MAX_TEXT_UNITS` long.
+/// Reads at most `MAX_TEXT_UNITS`.
 ///
 /// # Safety
 /// `text` must be null or point to a readable NUL-terminated UTF-16 string.
@@ -131,8 +119,6 @@ extern "C" fn set_second_log_hook(_on: u32) -> u32 {
     detour.original().call(1)
 }
 
-/// A function-table entry, built at `0x6851e0`: `[0]` its own table index, `[4]` the kind (1 cdecl native, 2 stdcall
-/// native), `[8]` the UTF-16 name, `[0xc]` the native's address or the script function's code offset.
 fn entry_name(entry: *const u32) -> String {
     if entry.is_null() {
         return String::new();
@@ -214,7 +200,7 @@ extern "C" fn dispatch_hook(functions: u32, id: u32, args: *const u32, count: u3
     let detour = DISPATCH
         .get()
         .expect("the detour is stored before it is enabled");
-    // `0x685150` returns the native's own `eax` for both calling conventions.
+    // The dispatcher returns the native's own `eax` for both calling conventions.
     let value = detour.original().call(functions, id, args, count);
     trace::event(&format!(
         "\"ev\":\"native_ret\",\"id\":{id},\"value\":{value}"
@@ -262,11 +248,10 @@ extern "C" fn step_hook() -> u32 {
     detour.original().call()
 }
 
-/// Runs on the recorder's own thread: installs the inline hooks, then turns the second log back on in case startup
-/// cleared it before the setter hook went in.
+/// Turns the second log back on last, in case startup cleared it before the setter hook went in.
 pub fn install() -> Result<(), detour::Error> {
-    // SAFETY: each address is the entry of a non-inlined function with this signature in the allow-listed exe;
-    // the prologues were read: `push ebp; mov ebp,esp` (setter, dispatcher) and `mov eax,[abs]` (step) relocate.
+    // SAFETY: each address is the entry of a function with this signature in the allow-listed exe, and each prologue
+    // relocates.
     let (set_target, dispatch_target, step_target) = unsafe {
         (
             core::mem::transmute::<usize, SetFlag>(at(SECOND_LOG_SET)),

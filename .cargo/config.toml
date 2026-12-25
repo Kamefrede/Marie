@@ -1,16 +1,14 @@
-# lld links the Vita binary about 5x faster than the SDK's ld.bfd. The -Wl flags make lld lay the ELF out as the
-# SDK's ld does: one RX and one RW segment at 0x81000000, no separate read-only or RELRO segment.
+# lld links faster than the SDK's ld.bfd. The -Wl flags give its segment layout: one RX and one RW segment at
+# 0x81000000, with no separate read-only or RELRO segment.
 [target.armv7-sony-vita-newlibeabihf]
 rustflags = [
     "-Clink-arg=-fuse-ld=lld",
     "-Clink-arg=-Wl,--no-rosegment,-znorelro,--image-base=0x81000000,-zmax-page-size=0x1000",
 ]
 
-# vitasdk-sys's build script needs VITASDK; a VITASDK already in the environment wins.
 [env]
 VITASDK = "/usr/local/vitasdk"
-# freetype-sys finds VitaSDK's stock libfreetype through the SDK's pkg-config files. The target suffix keeps these off
-# desktop builds, whose pkg-config lookups (ALSA for cpal) must see the host's files.
+# The target suffix keeps the SDK's pkg-config files away from desktop builds, which need the host's.
 PKG_CONFIG_ALLOW_CROSS_armv7_sony_vita_newlibeabihf = "1"
 PKG_CONFIG_LIBDIR_armv7_sony_vita_newlibeabihf = "/usr/local/vitasdk/arm-vita-eabi/lib/pkgconfig"
 PKG_CONFIG_SYSROOT_DIR_armv7_sony_vita_newlibeabihf = "/"

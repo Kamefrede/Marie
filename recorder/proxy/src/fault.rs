@@ -1,6 +1,3 @@
-//! The `fault` event and the stack scan it shares with the startup hooks. A fault names the module that holds the
-//! faulting address, the faulting thread and its registers, and the return addresses into the exe's code found on
-//! that thread's stack: the call chain that led into a system DLL.
 #![allow(unsafe_code)]
 
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -14,13 +11,12 @@ use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 
 use crate::{iat, reference, trace};
 
-/// `EXCEPTION_CONTINUE_SEARCH`: the fault handler only watches.
 const CONTINUE_SEARCH: i32 = 0;
 const FATAL_CODES: [u32; 3] = [0xC000_0005, 0xC000_001D, 0xC000_00FD];
-/// First-chance faults the engine may handle itself; past this many the handler stops logging.
+/// First-chance faults the engine may handle itself, so logging stops past this many.
 const MAX_FAULTS: u32 = 16;
 pub const MAX_RETURNS: usize = 32;
-/// Stack words scanned at most, so a corrupt stack pointer cannot keep the handler walking.
+/// Bounds the scan when the stack pointer is corrupt.
 const MAX_STACK_WORDS: usize = 0x4000;
 const PATH_UNITS: u32 = 260;
 
@@ -28,7 +24,7 @@ static FAULTS: AtomicU32 = AtomicU32::new(0);
 static MAIN_THREAD: AtomicU32 = AtomicU32::new(0);
 static HOOKS_THREAD: AtomicU32 = AtomicU32::new(0);
 
-/// Records the calling thread as the host's main thread: `DllMain` runs on the thread that loads the exe.
+/// `DllMain` runs on the thread that loads the exe.
 pub fn mark_main_thread() {
     MAIN_THREAD.store(current_thread(), Ordering::Relaxed);
 }
@@ -42,7 +38,6 @@ fn current_thread() -> u32 {
     unsafe { GetCurrentThreadId() }
 }
 
-/// `"tid":…,"thread":"main"|"hooks"|"other"` for the calling thread.
 pub fn thread_fields() -> String {
     let id = current_thread();
     let role = if id == MAIN_THREAD.load(Ordering::Relaxed) {
@@ -66,7 +61,6 @@ pub fn install() -> bool {
     !handler.is_null()
 }
 
-/// `"module":…,"module_base":…,"offset":…` for the module that maps `address`, or a null module.
 pub fn module_fields(address: usize) -> String {
     let mut module = core::ptr::null_mut();
     // SAFETY: FROM_ADDRESS takes any address and fails cleanly when no module maps it; UNCHANGED_REFCOUNT leaves the
@@ -94,8 +88,7 @@ pub fn module_fields(address: usize) -> String {
     )
 }
 
-/// Values on the stack from `stack` up to the thread's stack base that fall inside the exe's `.text`, as image VAs,
-/// first `limit` only. Each is a likely return address; a stale one can show up too.
+/// Values on the stack inside the exe's `.text`, as image VAs. A stale return address can show up too.
 ///
 /// # Safety
 /// Must run on the thread that owns `stack`, and `stack` must be within that thread's stack.
@@ -124,7 +117,6 @@ pub unsafe fn exe_returns(stack: usize, limit: usize) -> Vec<usize> {
     found
 }
 
-/// The calling thread's stack pointer, for scans from inside a hook.
 pub fn stack_pointer() -> usize {
     let esp: usize;
     // SAFETY: reads a register.

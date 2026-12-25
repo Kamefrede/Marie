@@ -2,9 +2,7 @@
 # Runs the recorder smoke test from WSL: the stub exe loads the proxy version.dll through Windows interop.
 # Usage: run-smoke.sh [dir with version.dll and smoke-stub.exe]   (default: next to this script, else the build output)
 #
-# Pass 1 runs ungated: the hooks go in from the proxy's own thread while the stub's main already runs. When pass 1
-# misses a hooked call, pass 2 reruns with MARIE_RECORDER_GATE=1, which holds the stub's first timeGetTime call until
-# the hooks are in. PASS means pass 1 met every criterion, or pass 2 did (then the game needs the gate).
+# When the hooks go in too late in pass 1, pass 2 holds the stub's first timeGetTime call until they are in.
 set -uo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)

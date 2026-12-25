@@ -1,16 +1,4 @@
-//! The volume each sound is played at, so marie's mixer rests on the exe's own numbers.
-//!
-//! Static reading (`objdump` on the reference exe):
-//! - `0x64a970(res, kind, a3, volume, a5, a6)` starts a sound; `0x64aab0` passes volume 100.
-//! - Each tick `0x64a7d0(entry)` moves the play volume `[+0xc]` from `[+0x14]` to `[+0x18]` over `[+0x20]` ms, then
-//!   calls `0x535a40(sound, play volume × kind volume / 100)`; the kind volume is the callback `[0x88f6e4](kind)`,
-//!   the kind `[+0x24]`.
-//! - `0x535a40(sound, v)` passes 10000 - (100 - v)² to `0x696c50`, which calls `IDirectSoundBuffer::SetVolume`.
-//!   `0x632b30` calls `0x535a40` too, with config volumes.
-//!
-//! The detours log `sound_play` (every start), `sound_tick` (an entry's fields, when they change) and
-//! `sound_volume` (v, the caller's entry or none, and what `GetVolume` reads back after the call, in hundredths of a
-//! dB; logged when v changes for that sound).
+//! Logs the volume each sound is played at.
 #![allow(unsafe_code)]
 
 use std::cell::Cell;
@@ -21,13 +9,12 @@ use detour::{Transaction, TypedDetour};
 
 use crate::{clock, reveal, trace};
 
-/// A voice's kind, its low half; the high half is the character (script-fixes-34 `voice.py`).
+/// The low half of a voice's kind. The high half is the character.
 const VOICE_KIND: i32 = 9;
 const PLAY: usize = 0x0064_a970;
 const TICK: usize = 0x0064_a7d0;
 const SET: usize = 0x0053_5a40;
 const KIND_VOLUME: usize = 0x0088_f6e4;
-/// `0x629770(i)`: config int `i`, as `0x626ac0` reads the kind volumes' factors.
 const CONFIG: usize = 0x0062_9770;
 
 type Play = extern "C" fn(usize, i32, i32, i32, i32, i32) -> usize;
@@ -57,8 +44,6 @@ const unsafe fn read<T: Copy>(address: usize) -> T {
     unsafe { core::ptr::with_exposed_provenance::<T>(address).read_unaligned() }
 }
 
-/// Adds the three detours to `reference::install`'s transaction. `at` maps a VA to its address.
-///
 /// # Safety
 /// `at` must map into the allow-listed exe, whose functions sit at these VAs with these signatures.
 pub unsafe fn enable(
@@ -66,7 +51,7 @@ pub unsafe fn enable(
     transaction: &mut Transaction<'static>,
 ) -> Result<(), detour::Error> {
     AT.get_or_init(|| at);
-    // SAFETY: cdecl with `push ebp; mov ebp,esp` prologues, the argument counts their callers push.
+    // SAFETY: the functions there are cdecl with these signatures.
     let (play, tick, set) = unsafe {
         (
             core::mem::transmute::<usize, Play>(at(PLAY)),
@@ -113,7 +98,7 @@ extern "C" fn play_hook(res: usize, kind: i32, a3: i32, volume: i32, a5: i32, a6
 
 fn kind_volume(kind: i32) -> i32 {
     let at = AT.get().expect("enable sets AT before any hook runs");
-    // SAFETY: the exe's static callback pointer, set before any sound plays, cdecl `(kind) -> volume` as `0x64a854` calls it.
+    // SAFETY: the exe's static callback pointer, cdecl `(kind) -> volume`, is set before any sound plays.
     let callback: KindVolume = unsafe { core::mem::transmute(read::<usize>(at(KIND_VOLUME))) };
     callback(kind)
 }
@@ -130,7 +115,7 @@ extern "C" fn tick_hook(entry: usize) -> i32 {
         return result;
     }
     CONFIG_LOGGED.call_once(log_config);
-    // SAFETY: a live play-list entry, read at the offsets `0x64a7d0` reads.
+    // SAFETY: a live play-list entry, read at the offsets the exe's own tick reads.
     let fields: [i32; 6] =
         unsafe { [0x0c, 0x10, 0x14, 0x18, 0x20, 0x24].map(|offset| read::<i32>(entry + offset)) };
     let mut last = LAST_TICK.lock().unwrap_or_else(PoisonError::into_inner);
@@ -148,10 +133,9 @@ extern "C" fn tick_hook(entry: usize) -> i32 {
     result
 }
 
-/// Config ints 0..=16 once, from the first tick: the values behind the kind volumes (cfg 2 voice, 6, 8 master).
 fn log_config() {
     let at = AT.get().expect("enable sets AT before any hook runs");
-    // SAFETY: cdecl `(i) -> int`, as `0x626ac0` calls it; the config table is loaded before any sound plays.
+    // SAFETY: cdecl `(i) -> int`. The config table is loaded before any sound plays.
     let config: Config = unsafe { core::mem::transmute(at(CONFIG)) };
     let values: Vec<String> = (0..=16).map(|i| config(i).to_string()).collect();
     trace::event(&format!(
@@ -161,12 +145,11 @@ fn log_config() {
     ));
 }
 
-/// What dsound holds for the sound's buffer, read back as `0x535a40` -> `0x696c50` reach it.
 fn buffer_volume(sound: usize) -> Option<i32> {
     if sound == 0 {
         return None;
     }
-    // SAFETY: `0x535a6e` reads `[[sound + 0x14]]`; `0x696c8c` reads `[that + 0xb0]`, a COM object.
+    // SAFETY: the exe follows the same pointers from a live sound to its COM buffer.
     unsafe {
         let holder = read::<usize>(read::<usize>(sound + 0x14));
         if holder == 0 {

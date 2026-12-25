@@ -1,5 +1,4 @@
-//! A 32-bit exe that exercises every mechanism of the recorder's proxy `version.dll` once, and prints what it saw.
-//! `run-smoke.sh` compares this output and the proxy's `trace.jsonl` against the expected values.
+//! A 32-bit exe that exercises each mechanism of the recorder's proxy once, for `run-smoke.sh`.
 
 mod abi;
 
@@ -10,7 +9,7 @@ use std::time::Duration;
 const SLEEP_MS: u32 = 100;
 
 fn main() -> ExitCode {
-    // The first imported call: when MARIE_RECORDER_GATE is set, the proxy holds it until its hooks are in.
+    // With `MARIE_RECORDER_GATE` set, the proxy holds the first imported call until its hooks are in.
     let started = abi::time_get_time();
     let Ok(exe) = std::env::current_exe() else {
         eprintln!("current_exe failed");
@@ -18,7 +17,7 @@ fn main() -> ExitCode {
     };
     println!("version_info_size {}", abi::file_version_info_size(&exe));
 
-    // Called through `black_box`ed pointers so every call reaches the symbol the proxy hooks.
+    // `black_box` keeps every call going through the symbol the proxy hooks.
     let cdecl: extern "cdecl" fn(u32) -> u32 = black_box(abi::smoke_target_cdecl);
     let stdcall: extern "stdcall" fn(u32, u32) -> u32 = black_box(abi::smoke_target_stdcall);
     for x in [10, 20, 30, 40, 50] {

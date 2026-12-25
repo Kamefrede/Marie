@@ -1,11 +1,4 @@
-//! The mask transitions' progress, so a fit of the sweep rests on the exe's own clock and start.
-//!
-//! Static reading (`objdump` on the reference exe): `EFFECT_overlap` and `EFFECT_wipe` share the update `0x546b30`
-//! (cdecl `(effect, task)`, returns 0). It takes t = (clock - `task[+0x10]`) / 1000, where clock is `0x6492d0` =
-//! `[0x88f6a0]`, the engine's millisecond clock; it caps t at the effect's `time` (`[effect[+0x1c]]+8`, seconds) or on
-//! skip, and stores the progress t / time at `[effect[+0x1c]]+0xc`. `mask_tick` logs each call: the clock, the task's
-//! start and state (`task[+4]`, 1 = running), the time and the progress the call stored.
-//! `engine_clock` hands `[0x88f6a0]` to `dl_frame`, so every frame carries the clock the progress was taken on.
+//! Logs the progress of the mask transitions on the engine's own clock.
 #![allow(unsafe_code)]
 
 use std::sync::OnceLock;
@@ -24,8 +17,6 @@ type Update = extern "C" fn(usize, usize) -> u32;
 static AT: OnceLock<fn(usize) -> usize> = OnceLock::new();
 static UPDATE_DETOUR: OnceLock<TypedDetour<Update>> = OnceLock::new();
 
-/// Adds the update's detour to `reference::install`'s transaction. `at` maps a VA to its address.
-///
 /// # Safety
 /// `at` must map into the allow-listed exe, whose function sits at this VA with this signature.
 pub unsafe fn enable(
@@ -33,8 +24,7 @@ pub unsafe fn enable(
     transaction: &mut Transaction<'static>,
 ) -> Result<(), detour::Error> {
     AT.get_or_init(|| at);
-    // SAFETY: cdecl `(effect, task)` returning in eax; the prologue `push ebp; mov ebp,esp; push edi; call rel32`
-    // relocates (the call is re-encoded for the trampoline).
+    // SAFETY: the function there is cdecl `(effect, task)`, and its prologue relocates.
     let target = unsafe { core::mem::transmute::<usize, Update>(at(UPDATE)) };
     // SAFETY: target and hook share the signature.
     let detour = unsafe { TypedDetour::new(target, update_hook as Update) }?;
@@ -42,18 +32,17 @@ pub unsafe fn enable(
     Ok(())
 }
 
-/// `[0x88f6a0]` now; 0 before `enable`.
+/// Milliseconds, 0 before `enable`.
 pub fn engine_clock() -> u32 {
     AT.get().map_or(0, |_| read(ENGINE_CLOCK))
 }
 
-/// `[0x7e56fc]` now, the clock a frame's text reveal reads (`0x650150`) and a script call after the `Present` still
-/// sees (window-fade-10: a segment's start is the frame before's value); 0 before `enable`.
+/// The clock a frame's text reveal reads. A script call after the `Present` still sees the last frame's value.
 pub fn reveal_clock() -> u32 {
     AT.get().map_or(0, |_| read(REVEAL_CLOCK))
 }
 
-/// `[0x88f384]` now, the time the frame loop's tween pass (`0x641630`) last stepped the tweens on; 0 before `enable`.
+/// 0 before `enable`.
 pub fn tween_time() -> f32 {
     AT.get().map_or(0.0, |_| f32::from_bits(read(TWEEN_TIME)))
 }

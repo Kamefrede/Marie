@@ -1,12 +1,11 @@
-//! Single-frame back-buffer readback, so a pixel prediction can be checked against one known Present.
+//! Writes chosen back buffers as `frame-<n>.ppm` under `MARIE_RECORDER_GRAB_DIR`. `MARIE_RECORDER_GRAB` picks the
+//! frames:
 //!
-//! `MARIE_RECORDER_GRAB` picks the Presents: `mask` grabs every frame in which the mask update (`mask.rs`) ran, and
-//! `<first>-<last>` grabs that range of frame numbers (Presents so far, as every event's `frame`), and `filter:<n>` grabs
-//! `n` frames from the first load of a filtered picture (`name.dzi@filter`, `drawlist/texture.rs`), whose frame number
-//! moves from run to run, and `shade:<n>` grabs `n` frames from the first `<cg wipe='shade'>` tag, and `clicks:<n>` grabs `n` frames from each click
-//! posted once a right click was (the menu's screens, not the story's page clicks). Each grab copies the
-//! back buffer before `Present` (`GetRenderTargetData` into one system-memory surface) and writes it as a binary PPM
-//! `frame-<n>.ppm` under `MARIE_RECORDER_GRAB_DIR`, then logs a `grab` event with its result.
+//! - `mask`: every frame in which the mask update ran.
+//! - `<first>-<last>`: a range of frame numbers.
+//! - `filter:<n>`: `n` frames from the first load of a filtered picture.
+//! - `shade:<n>`: `n` frames from the first `<cg wipe='shade'>` tag.
+//! - `clicks:<n>`: `n` frames from each click after the first right click.
 #![allow(unsafe_code)]
 
 use core::ffi::c_void;
@@ -39,7 +38,6 @@ type CreateOffscreenPlainSurface =
 type GetDesc = extern "system" fn(*mut c_void, *mut [u32; DESC_DWORDS]) -> i32;
 type LockRect = extern "system" fn(*mut c_void, *mut LockedRect, *const c_void, u32) -> i32;
 
-/// `D3DLOCKED_RECT`.
 #[repr(C)]
 struct LockedRect {
     pitch: i32,
@@ -57,17 +55,14 @@ enum Pick {
 
 static PICK: OnceLock<Option<Pick>> = OnceLock::new();
 static DIR: OnceLock<String> = OnceLock::new();
-/// The mask update ran since the last Present.
 static MASK_TICKED: AtomicBool = AtomicBool::new(false);
-/// The system-memory copy, made at the first grab and kept for the device's life.
 static SURFACE: AtomicUsize = AtomicUsize::new(0);
-/// The frame of the first filtered picture's load, 0 before it.
+/// 0 until a filtered picture loads.
 static FILTERED_FROM: AtomicU32 = AtomicU32::new(0);
-/// The frame of the first shade tag, 0 before it.
+/// 0 until a shade tag runs.
 static SHADE_FROM: AtomicU32 = AtomicU32::new(0);
-/// A right click was posted.
 static RIGHT_CLICKED: AtomicBool = AtomicBool::new(false);
-/// The frame of the last click since a right click, 0 before it.
+/// 0 until a click follows a right click.
 static CLICKED_AT: AtomicU32 = AtomicU32::new(0);
 
 fn pick() -> Option<&'static Pick> {
@@ -91,24 +86,20 @@ fn pick() -> Option<&'static Pick> {
     .as_ref()
 }
 
-/// The mask update ran this frame.
 pub fn mask_ticked() {
     MASK_TICKED.store(true, Ordering::Relaxed);
 }
 
-/// A picture named `name.dzi@filter` loaded in `frame`.
 pub fn filtered_loaded(frame: u32) {
     let _ = FILTERED_FROM.compare_exchange(0, frame.max(1), Ordering::Relaxed, Ordering::Relaxed);
 }
 
-/// The script ran tag `text` in `frame`.
 pub fn tag_ran(text: &str, frame: u32) {
     if text.contains("wipe='shade'") {
         let _ = SHADE_FROM.compare_exchange(0, frame.max(1), Ordering::Relaxed, Ordering::Relaxed);
     }
 }
 
-/// The input plan posted a click in `frame`, `right` for the right button.
 pub fn clicked(right: bool, frame: u32) {
     if right {
         RIGHT_CLICKED.store(true, Ordering::Relaxed);
@@ -118,7 +109,6 @@ pub fn clicked(right: bool, frame: u32) {
     }
 }
 
-/// Before `Present` on `device`: grabs the back buffer when this frame is picked.
 pub fn before_present(device: *mut c_void) {
     let ticked = MASK_TICKED.swap(false, Ordering::Relaxed);
     let frame = reveal::frames();
@@ -149,8 +139,6 @@ pub fn before_present(device: *mut c_void) {
     ));
 }
 
-/// The device's method at `slot`, typed as `F`.
-///
 /// # Safety
 /// `object` must be a live COM object and `F` the signature of its method `slot`.
 const unsafe fn method<F: Copy>(object: *mut c_void, slot: usize) -> F {
@@ -195,7 +183,6 @@ fn grab(device: *mut c_void, frame: u32) -> Result<String, String> {
     Ok(format!("{width}x{height}"))
 }
 
-/// Copies render target `back` into the system-memory surface and reads it as RGB rows.
 fn copy(device: *mut c_void, back: *mut c_void) -> Result<(u32, u32, Vec<u8>), String> {
     let mut desc = [0_u32; DESC_DWORDS];
     // SAFETY: slot 12 is the surface's GetDesc; the buffer is a whole D3DSURFACE_DESC.

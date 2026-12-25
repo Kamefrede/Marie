@@ -1,2 +1,2 @@
-# Proper nouns clippy would otherwise want in backticks in doc comments. ".." keeps clippy's defaults.
+# ".." keeps clippy's defaults.
 doc-valid-idents = ["FreeType", "AnticCezanne", ".."]

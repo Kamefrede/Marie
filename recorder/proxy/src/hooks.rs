@@ -1,4 +1,3 @@
-//! Inline hooks with `detour`: each target's prologue is patched to jump to a logging hook that calls the original.
 #![allow(unsafe_code)]
 
 use std::sync::OnceLock;
@@ -13,7 +12,6 @@ type Stdcall = extern "stdcall" fn(u32, u32) -> u32;
 static CDECL: OnceLock<TypedDetour<Cdecl>> = OnceLock::new();
 static STDCALL: OnceLock<TypedDetour<Stdcall>> = OnceLock::new();
 
-/// Where the smoke stub's two targets sit, relative to the exe's base. Read from its symbol table at build time.
 #[derive(Clone, Copy)]
 pub struct SmokeTargets {
     pub cdecl_rva: u32,

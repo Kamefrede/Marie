@@ -1,26 +1,7 @@
-//! When each glyph of a page first becomes visible, so the engine's text speed and waits can be diffed (`tools
-//! text-timeline`).
+//! Logs when each glyph of a page first becomes visible.
 //!
-//! Static reading of the glyph loop in `0x62e030` (the text widget's draw): a text object (`[widget+0x1c]`) shows
-//! records below `+0xa4` at full alpha, hides records at or past `+0xa8`, and fades the records between by the
-//! progress float `+0xa0` (0 to 1). Only a record with a non-zero alpha and a texture reaches the glyph draw
-//! `0x62eb80`, so a record's first draw is its first visible frame.
-//!
-//! - `0x62e4b0` (`(widget, from, to)`, writes `+0xa4` and `+0xa8`): `text_range` on every call. The message window
-//!   calls it once per segment (`0x522884`: the previous wait's end to the next one's) and to show a page whole
-//!   (`0x523763`: 0 to the segment end, progress 1).
-//! - `0x62e830` (`(widget, progress)`, writes `+0xa0`): called every frame while a segment fades, so `text_fade` is
-//!   logged only at 0, at the first moving value after 0, and at 1. At 1 with `to` at or past the page's record count,
-//!   `text_complete` marks the page complete.
-//! - The glyph draw marks its record; at each `Present` (`direct3d.rs`) one `text_reveal` per page whose drawn set grew
-//!   that frame: the frame, the count drawn so far and the highest index reached.
-//!
-//! Every event carries `frame` (Presents so far) and `ms` (the engine's scaled `timeGetTime`). `present_result` logs
-//! `Present`'s HRESULT whenever it differs from the previous frame's, so a lost device or an occluded window shows.
-//!
-//! `MARIE_RECORDER_TEXT_TIMING` picks the hooks: a comma-separated subset of `range`, `fade` and `frame` (the `Present`
-//! detour); unset means all three, empty means none. `text_timing` logs the pick, so one failed run is bisected in one
-//! or two more.
+//! `MARIE_RECORDER_TEXT_TIMING` picks the hooks: a comma-separated subset of `range`, `fade` and `frame`. Unset means
+//! all three, empty means none.
 #![allow(unsafe_code)]
 
 use std::collections::HashMap;
@@ -45,7 +26,6 @@ static FRAME: AtomicU32 = AtomicU32::new(0);
 static PRESENT_RESULT: AtomicI32 = AtomicI32::new(0);
 static TIMING: OnceLock<Timing> = OnceLock::new();
 
-/// Which reveal hooks go in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Timing {
     pub range: bool,
@@ -53,7 +33,6 @@ pub struct Timing {
     pub frame: bool,
 }
 
-/// Reads `MARIE_RECORDER_TEXT_TIMING` once; the hooks thread and `CreateDevice` both ask.
 pub fn timing() -> Timing {
     *TIMING.get_or_init(|| {
         let value = std::env::var("MARIE_RECORDER_TEXT_TIMING").ok();
@@ -70,7 +49,6 @@ pub fn timing() -> Timing {
     })
 }
 
-/// The hooks a `MARIE_RECORDER_TEXT_TIMING` value names, and the names it has that are none of them.
 fn parse_timing(value: Option<&str>) -> (Timing, Vec<&str>) {
     let Some(value) = value else {
         let all = Timing {
@@ -101,7 +79,6 @@ fn parse_timing(value: Option<&str>) -> (Timing, Vec<&str>) {
     (timing, unknown)
 }
 
-/// A page as `text.rs` logged it, and how much of it the player has seen.
 struct Shown {
     page: u32,
     records: usize,
@@ -109,7 +86,7 @@ struct Shown {
     drawn: Vec<bool>,
     drawn_count: usize,
     highest: Option<usize>,
-    /// Records first drawn since the last Present.
+    /// Records first drawn since the last `Present`.
     fresh: usize,
     range: (i32, i32),
     fade: Option<f32>,
@@ -119,10 +96,8 @@ struct Shown {
 #[derive(Default)]
 struct State {
     objects: HashMap<usize, Shown>,
-    /// The object whose page started last.
     latest: usize,
-    /// The object whose segment was set last: the message text. The name plate's page gets no segment (recorder-wine
-    /// 14: `MALIE_NAME` starts its page right after the message's, and no `text_range` or `text_fade` follows on it).
+    /// The object whose segment was set last, which is the message text: the name plate's page gets no segment.
     segment: usize,
 }
 
@@ -149,17 +124,13 @@ fn stamp() -> String {
     )
 }
 
-/// Reads a `T` at `address`.
-///
 /// # Safety
-/// The bytes there must be a live, readable `T`.
+/// `address` must hold a live, readable `T`.
 const unsafe fn read<T: Copy>(address: usize) -> T {
     // SAFETY: the caller's contract.
     unsafe { core::ptr::with_exposed_provenance::<T>(address).read_unaligned() }
 }
 
-/// Adds the range and fade detours `timing` picks to `reference::install`'s transaction. `at` maps a VA to its address.
-///
 /// # Safety
 /// `at` must map into the allow-listed exe, whose functions sit at these VAs with these signatures.
 pub unsafe fn enable(
@@ -168,14 +139,14 @@ pub unsafe fn enable(
 ) -> Result<(), detour::Error> {
     let timing = timing();
     if timing.range {
-        // SAFETY: cdecl with a `push ebp; mov ebp,esp` prologue; `0x522884` pushes (widget, from, to).
+        // SAFETY: the function there is cdecl and takes (widget, from, to).
         let target = unsafe { core::mem::transmute::<usize, Range>(at(RANGE)) };
         // SAFETY: target and hook share the signature, and every caller passes all arguments.
         let detour = unsafe { TypedDetour::new(target, range_hook as Range) }?;
         transaction.enable(RANGE_DETOUR.get_or_init(|| detour));
     }
     if timing.fade {
-        // SAFETY: cdecl with a `push ebp; mov ebp,esp` prologue; `0x522894` pushes (widget, f32).
+        // SAFETY: the function there is cdecl and takes (widget, f32).
         let target = unsafe { core::mem::transmute::<usize, Fade>(at(FADE)) };
         // SAFETY: as above.
         let detour = unsafe { TypedDetour::new(target, fade_hook as Fade) }?;
@@ -184,7 +155,6 @@ pub unsafe fn enable(
     Ok(())
 }
 
-/// `text.rs` logged a new page on `object`: its reveal starts over.
 pub fn page(object: usize, page: u32, records: usize, count: usize) {
     input::on_page();
     with_state(|state| {
@@ -211,7 +181,7 @@ pub fn page(object: usize, page: u32, records: usize, count: usize) {
     });
 }
 
-/// `text.rs` re-formatted `object` with an unchanged layout; its records may have moved.
+/// The records may have moved even when the layout is unchanged.
 pub fn reformatted(object: usize, records: usize) {
     with_state(|state| {
         if let Some(shown) = state.objects.get_mut(&object) {
@@ -220,7 +190,6 @@ pub fn reformatted(object: usize, records: usize) {
     });
 }
 
-/// The glyph draw reached `record`.
 pub fn drawn(record: usize) {
     with_state(|state| {
         let Some(shown) = state.objects.values_mut().find(|shown| {
@@ -238,7 +207,6 @@ pub fn drawn(record: usize) {
     });
 }
 
-/// The last started page's `"page"`, `"revealed"` and `"glyphs"` fields, for the once-a-second `watch`.
 pub fn progress() -> String {
     with_state(|state| {
         state.objects.get(&state.latest).map_or_else(
@@ -253,19 +221,15 @@ pub fn progress() -> String {
     })
 }
 
-/// Whether the current segment of the last segmented page has finished fading in: its `text_fade` reached 1. True with
-/// no segment yet, as nothing can be cut short. A new page on that object waits for its own segment.
+/// True with no segment yet, as no reveal can be cut short.
 pub fn segment_shown() -> bool {
     with_state(|state| state.segment_shown())
 }
 
-/// Presents so far.
 pub fn frames() -> u32 {
     FRAME.load(Ordering::Relaxed)
 }
 
-/// A `Present` returned `result`: logs a changed result and the pages whose drawn set grew this frame, then counts
-/// the frame.
 pub fn frame_end(result: i32) {
     let mut lines = Vec::new();
     if PRESENT_RESULT.swap(result, Ordering::Relaxed) != result {
@@ -301,12 +265,11 @@ pub fn frame_end(result: i32) {
     FRAME.fetch_add(1, Ordering::Relaxed);
 }
 
-/// The text object of `widget`, or 0.
 const fn object_of(widget: usize) -> usize {
     if widget == 0 {
         return 0;
     }
-    // SAFETY: a live widget; `+0x1c` is its text object, as both setters read it.
+    // SAFETY: a live widget holds its text object at `+0x1c`.
     unsafe { read(widget + 0x1c) }
 }
 
@@ -333,7 +296,6 @@ extern "C" fn range_hook(widget: usize, from: i32, to: i32) {
     ));
 }
 
-/// Which `text_fade` values are logged: the start, the first step after it and the end.
 fn fade_worth_logging(last: Option<f32>, progress: f32) -> bool {
     match last {
         None => true,

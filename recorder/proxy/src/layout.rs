@@ -1,9 +1,7 @@
-//! With `MARIE_RECORDER_LAYOUT=1`, the text layout's own records at the entry of its justify pass `0x672430` (reader-6, row 21).
+//! With `MARIE_RECORDER_LAYOUT=1`, logs the text layout's line, item and glyph records at the entry of its justify
+//! pass.
 //!
-//! Static reading (`objdump` on the reference exe): `0x670e72` calls `0x672430(text, 0, box_width, a4, a5)`, cdecl. It walks
-//! `[0x8a76c4]` lines of 0x20 bytes from `0x8a76c8` (`+0` the line's item end, `+4` the mode, `& 0xf`); items are 24 bytes from
-//! `0x8a0ab8` (`+0` and `+4` the glyph range); glyph records are 28 bytes from `0x892ab0` (`+0` the code). Every dword is logged
-//! raw; `layout_dump` lines carry no text beyond the codes, which stay in the trace and never leave it.
+//! The records hold game text as character codes, so the trace must stay private.
 #![allow(unsafe_code)]
 
 use std::fmt::Write as _;
@@ -50,16 +48,14 @@ fn records(out: &mut String, name: &str, base: usize, size: usize, count: usize)
     out.push(']');
 }
 
-/// Adds the detour to `reference::install`'s transaction. `at` maps a VA to its address.
-///
 /// # Safety
-/// `at` must map into the allow-listed exe, whose `0x672430` is cdecl with five dword arguments.
+/// `at` must map into the allow-listed exe, whose function at this VA is cdecl with five dword arguments.
 pub unsafe fn enable(
     at: fn(usize) -> usize,
     transaction: &mut Transaction<'static>,
 ) -> Result<(), detour::Error> {
     AT.get_or_init(|| at);
-    // SAFETY: cdecl with a `push ebp; mov ebp,esp` prologue; `0x670e72` pushes five dwords and `0x670e7d` cleans them.
+    // SAFETY: the function there is cdecl with five dword arguments.
     let target = unsafe { core::mem::transmute::<usize, Justify>(at(JUSTIFY)) };
     // SAFETY: target and hook share the signature.
     let detour = unsafe { TypedDetour::new(target, justify_hook as Justify) }?;

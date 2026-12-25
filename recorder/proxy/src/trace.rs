@@ -1,4 +1,4 @@
-//! `trace.jsonl`: one hand-formatted JSON object per line, flushed per line so a killed host loses nothing.
+//! One JSON object per line, flushed per line so a killed host loses nothing.
 
 use std::fmt::Write as _;
 use std::fs::File;
@@ -25,7 +25,7 @@ pub fn open(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Microseconds since the trace opened, as each line's `t_us`; 0 before it opens.
+/// 0 before the trace opens.
 pub fn now_us() -> u128 {
     TRACE
         .lock()
@@ -34,7 +34,7 @@ pub fn now_us() -> u128 {
         .map_or(0, |trace| trace.opened.elapsed().as_micros())
 }
 
-/// Writes `fields`, a comma-separated list of JSON members, after the line's `seq` and `t_us`.
+/// `fields` is a comma-separated list of JSON members.
 pub fn event(fields: &str) {
     let mut guard = TRACE.lock().unwrap_or_else(PoisonError::into_inner);
     let Some(trace) = guard.as_mut() else { return };
@@ -44,7 +44,7 @@ pub fn event(fields: &str) {
         trace.opened.elapsed().as_micros()
     );
     trace.seq += 1;
-    // A lost line must not take the host down; the run script counts lines and reports the gap.
+    // A lost line must not take the host down.
     let _ = trace.file.write_all(line.as_bytes());
     drop(guard);
 }
@@ -61,7 +61,6 @@ pub fn call(function: &str, args: &[u32], result: u32) {
     ));
 }
 
-/// Quotes and escapes `text` as a JSON string.
 pub fn string(text: &str) -> String {
     let mut quoted = String::with_capacity(text.len() + 2);
     quoted.push('"');

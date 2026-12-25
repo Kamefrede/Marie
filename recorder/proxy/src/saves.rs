@@ -1,7 +1,5 @@
-//! A separate save tree for a run: with `MARIE_RECORDER_SAVE_ROOT=<Windows folder>`, the exe's `SHGetFolderPathW`
-//! import answers `CSIDL_APPDATA` (0x1a) with `<root>\appdata` and `CSIDL_PERSONAL` (5) with `<root>\documents`. The
-//! route-clear gate (`0x53f232`) and the save paths (`0x63ad56`, `0x63adaf`) are its only callers, so the run reads
-//! and writes no file of the player's own save. Each answered call is a `save_folder` event.
+//! With `MARIE_RECORDER_SAVE_ROOT=<Windows folder>`, the exe finds its AppData and Documents folders there, so a run
+//! never touches the player's own save.
 #![allow(unsafe_code)]
 
 use core::ffi::c_void;
@@ -11,9 +9,8 @@ use crate::{iat, trace};
 
 const CSIDL_PERSONAL: i32 = 0x05;
 const CSIDL_APPDATA: i32 = 0x1a;
-/// The low byte is the folder; the high bits are flags such as `CSIDL_FLAG_CREATE`.
+/// The high bits are flags such as `CSIDL_FLAG_CREATE`.
 const CSIDL_FOLDER_MASK: i32 = 0xff;
-/// `SHGetFolderPathW`'s buffer holds `MAX_PATH` units.
 const MAX_PATH: usize = 260;
 const S_OK: i32 = 0;
 const E_FAIL: i32 = 0x8000_4005_u32.cast_signed();
@@ -23,7 +20,6 @@ type GetFolderPath = extern "system" fn(*mut c_void, i32, *mut c_void, u32, *mut
 static ORIGINAL: OnceLock<GetFolderPath> = OnceLock::new();
 static ROOT: OnceLock<String> = OnceLock::new();
 
-/// Runs in `DllMain`. Without the variable, nothing is patched and no event is written.
 pub fn attach() {
     let Ok(root) = std::env::var("MARIE_RECORDER_SAVE_ROOT") else {
         return;

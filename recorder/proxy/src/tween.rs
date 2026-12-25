@@ -1,27 +1,4 @@
-//! The tween system's 0.3 s tweens and their easing, so the name plate's fade curve rests on the exe's own values.
-//!
-//! Static reading (`objdump` on the reference exe): `0x63d070(target, params)` builds every script tween. It reads
-//! `time` and `delay`, then looks the lower-cased `transition` up in the curve map `[0x88f360]`; an absent key finds no
-//! curve, and the builder falls back to `easeoutexpo` (`0x7683f0`). It then constructs the tween with
-//! `0x63c650` (thiscall `(tween, target, start ms, end ms, curve)`, `ret 0x10`): start = now + delay * 1000 / `[0x7bd3c8]`
-//! (1.0), end = start + time * 1000 / the same. The curves are cdecl `(t, b, c, d) -> float` in Caurina's form, registered
-//! by name around `0x640e00`-`0x641100`: `easeoutexpo` is `0x63f860` (`t == d ? b + c : c * 1.001 * (1 - 2^(-10 t / d)) + b`)
-//! and `easeoutsine` is `0x640080`.
-//!
-//! `tween_build` logs each construction whose length is near 0.3 s, with the target, the curve, and the window's and the
-//! plate's targets (`[0x891308]`, `[0x89130c]`) at that point. `tween_ease` logs each call of the two curves with a `d`
-//! near 300 ms: `t`, `b`, `c`, `d` and the result, with the frame and the engine clock.
-//!
-//! Where the two alphas land: the window's per-frame update `0x6505c0` reads the window's alpha `0x661a10()` (W) and the
-//! plate's `0x661920()` (P, the `alpha` slot of the table `[0x89130c]`), then sets frame elements through
-//! `0x637a20(frame, element, alpha)`: 4 gets W times `0x6201c0()`, 5 gets W, 6 and 7 get P (not multiplied by W).
-//! `frame_alpha` logs each `0x637a20` call to elements 4-7 whose alpha differs from that element's last one.
-//!
-//! The tween clock: the main loop runs the tween tick `0x641630` once per pass. It sets now = `timeGetTime()` - base
-//! (`[0x88f384]` float ms, base `[0x88f388]`, pass count `[0x88f38c]`; the base is taken when the first tween starts and
-//! all three go back to 0 once no tween is left), then `0x642390` evaluates every tween at that now. In draw-list runs,
-//! `tween_tick` logs each `0x642390` call with the base and now, so base + now is the update time on the same scaled
-//! clock as `dl_frame`'s `ms`, and `tween_build` logs every tween, not only the 0.3 s ones.
+//! Logs the script tweens, their easing and the alphas they give the message frame's elements.
 #![allow(unsafe_code)]
 
 use std::sync::OnceLock;
@@ -54,11 +31,9 @@ static EXPO_DETOUR: OnceLock<TypedDetour<Ease>> = OnceLock::new();
 static SINE_DETOUR: OnceLock<TypedDetour<Ease>> = OnceLock::new();
 static ELEMENT_DETOUR: OnceLock<TypedDetour<SetElementAlpha>> = OnceLock::new();
 static RUN_DETOUR: OnceLock<TypedDetour<RunTweens>> = OnceLock::new();
-/// The last alpha bits logged for elements 4-7; `u32::MAX` is no float `0x637a20` is handed.
+/// `u32::MAX` is a NaN, which the exe never passes as an alpha.
 static LAST_ALPHA: [AtomicU32; 4] = [const { AtomicU32::new(u32::MAX) }; 4];
 
-/// Adds the four detours (five in draw-list runs) to `reference::install`'s transaction. `at` maps a VA to its address.
-///
 /// # Safety
 /// `at` must map into the allow-listed exe, whose functions sit at these VAs with these signatures.
 pub unsafe fn enable(
@@ -66,14 +41,13 @@ pub unsafe fn enable(
     transaction: &mut Transaction<'static>,
 ) -> Result<(), detour::Error> {
     AT.get_or_init(|| at);
-    // SAFETY: thiscall with four stack arguments (`ret 0x10`); the prologue `push ebp; mov ebp,esp; push -1` relocates.
+    // SAFETY: the function there is thiscall with four stack arguments, and its prologue relocates.
     let build = unsafe { core::mem::transmute::<usize, Build>(at(BUILD)) };
-    // SAFETY: cdecl leaf functions of four floats returning in st0; `push ebp; mov ebp,esp; movss xmm,[ebp+8]` relocates.
+    // SAFETY: the function there is a cdecl leaf of four floats that returns in st0, and its prologue relocates.
     let expo = unsafe { core::mem::transmute::<usize, Ease>(at(EASE_OUT_EXPO)) };
     // SAFETY: as above.
     let sine = unsafe { core::mem::transmute::<usize, Ease>(at(EASE_OUT_SINE)) };
-    // SAFETY: cdecl `(frame, element, alpha)` with no return its callers read; `push ebp; mov ebp,esp; mov eax,[ebp+8]`
-    // relocates.
+    // SAFETY: the function there is cdecl `(frame, element, alpha)`. No caller reads its return.
     let element = unsafe { core::mem::transmute::<usize, SetElementAlpha>(at(SET_ELEMENT_ALPHA)) };
     // SAFETY: each target and hook share the signature.
     let build = unsafe { TypedDetour::new(build, build_hook as Build) }?;
@@ -89,7 +63,7 @@ pub unsafe fn enable(
         .enable(EXPO_DETOUR.get_or_init(|| expo))
         .enable(SINE_DETOUR.get_or_init(|| sine));
     if drawlist::enabled() {
-        // SAFETY: cdecl, no arguments, returns in al; `push edi; mov edi,[abs]` relocates.
+        // SAFETY: the function there is cdecl with no arguments and returns in al.
         let run = unsafe { core::mem::transmute::<usize, RunTweens>(at(RUN_TWEENS)) };
         // SAFETY: target and hook share the signature.
         let run = unsafe { TypedDetour::new(run, run_hook as RunTweens) }?;

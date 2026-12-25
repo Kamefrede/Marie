@@ -1,20 +1,4 @@
-//! The text speed the exe reveals a segment at, so the engine's ms per glyph rests on the exe's own numbers.
-//!
-//! Static reading (`objdump` on the reference exe):
-//!
-//! - `0x65f8a0` returns `[0x8912a0]` when the flag `[0x89129c]` is set; otherwise `0x629570` returns
-//!   `[0x7bd39c + 4 × [0x88bfc8]]`: the speed table indexed by the config's `MessageSpeed`.
-//! - `0x650150` (cdecl `(widget, timer) -> 0`, reached from the timer dispatch `0x650120` for timer 0xe) is a revealing
-//!   segment's frame update: elapsed = `[0x7e56fc]` (the clock `0x50ee10` returns) minus `[timer+0x10]`; n =
-//!   `[obj+0x274] - [obj+0x270]` with obj = `[widget+0x1c]`; softness s = `[0x8912bc]` when `[0x8912a8]` is set, else
-//!   0.5 (`0x6600e0`); duration = trunc(speed × (1 + (1 - s) × (n - 1))) in f32; progress = elapsed / duration, or 1
-//!   when speed is 0. It passes progress on to `0x650790`. The look-alike `0x5221c0` (speed × n) never ran in a Wine
-//!   run on page 2-40.
-//!
-//! At the first `_ms_out` script call, `text_speed_config` logs the index, the flag, the override and the table. The
-//! detour on `0x650150` logs `text_speed` for the first few frames of each segment (a segment is a widget and timer
-//! start), and for its first frame whose progress reaches 1: the inputs it reads and the duration and progress it
-//! computes from them.
+//! Logs the speed setting and the first frames of each text segment's reveal.
 #![allow(unsafe_code)]
 
 use std::collections::HashMap;
@@ -35,7 +19,6 @@ const OVERRIDE: usize = 0x0089_12a0;
 const SOFTNESS_ON: usize = 0x0089_12a8;
 const SOFTNESS: usize = 0x0089_12bc;
 const DEFAULT_SOFTNESS: f32 = 0.5;
-/// Frames logged from each segment's start.
 const FRAMES_PER_SEGMENT: u32 = 3;
 
 type Update = extern "C" fn(usize, usize) -> i32;
@@ -44,29 +27,25 @@ static UPDATE_DETOUR: OnceLock<TypedDetour<Update>> = OnceLock::new();
 static AT: OnceLock<fn(usize) -> usize> = OnceLock::new();
 static CONFIG_LOGGED: AtomicBool = AtomicBool::new(false);
 
-/// A segment: its widget and its timer's start.
+/// The widget and its timer's start.
 type Segment = (usize, u32);
 
 /// Per segment: frames logged, and whether the frame reaching 1 was logged.
 static SEGMENTS: Mutex<Option<HashMap<Segment, (u32, bool)>>> = Mutex::new(None);
 
-/// Reads a `T` at the exe VA `va`.
 fn global<T: Copy>(va: usize) -> T {
     let at = AT.get().expect("enable sets AT before any hook runs");
     // SAFETY: a static in the allow-listed exe's image, read as the exe reads it.
     unsafe { core::ptr::with_exposed_provenance::<T>(at(va)).read_unaligned() }
 }
 
-/// Reads a `T` at `address`.
-///
 /// # Safety
-/// The bytes there must be a live, readable `T`.
+/// `address` must hold a live, readable `T`.
 const unsafe fn read<T: Copy>(address: usize) -> T {
     // SAFETY: the caller's contract.
     unsafe { core::ptr::with_exposed_provenance::<T>(address).read_unaligned() }
 }
 
-/// What `0x65f8a0` would return now, and the index and flag it decided by.
 struct Speed {
     index: u32,
     table_ms: u32,
@@ -104,8 +83,6 @@ fn speed_fields(speed: &Speed) -> String {
     )
 }
 
-/// Adds the frame update's detour to `reference::install`'s transaction. `at` maps a VA to its address.
-///
 /// # Safety
 /// `at` must map into the allow-listed exe, whose function sits at this VA with this signature.
 pub unsafe fn enable(
@@ -113,7 +90,7 @@ pub unsafe fn enable(
     transaction: &mut Transaction<'static>,
 ) -> Result<(), detour::Error> {
     AT.get_or_init(|| at);
-    // SAFETY: cdecl with a `push ebp; mov ebp,esp; mov eax,[ebp+8]` prologue; `0x650120` tail-jumps in with (widget, timer).
+    // SAFETY: the function there is cdecl and takes (widget, timer).
     let target = unsafe { core::mem::transmute::<usize, Update>(at(UPDATE)) };
     // SAFETY: target and hook share the signature, and its one entry passes both arguments.
     let detour = unsafe { TypedDetour::new(target, update_hook as Update) }?;
@@ -121,7 +98,6 @@ pub unsafe fn enable(
     Ok(())
 }
 
-/// A script call ran: at the first `_ms_out`, logs the speed setting.
 pub fn on_call(name: &str) {
     if name != "_ms_out" || AT.get().is_none() || CONFIG_LOGGED.swap(true, Ordering::Relaxed) {
         return;
@@ -138,7 +114,6 @@ pub fn on_call(name: &str) {
     ));
 }
 
-/// Counts a frame of the segment `key`: whether it is one of its first frames or its first at progress 1.
 fn worth_logging(key: Segment, progress: f64) -> bool {
     let mut guard = SEGMENTS.lock().unwrap_or_else(PoisonError::into_inner);
     let (frames, ended) = guard
@@ -158,10 +133,10 @@ extern "C" fn update_hook(widget: usize, timer: usize) -> i32 {
     let object: usize = if widget == 0 {
         0
     } else {
-        // SAFETY: a live widget; `+0x1c` is its text object, as `0x650159` reads it.
+        // SAFETY: a live widget holds its text object at `+0x1c`.
         unsafe { read(widget + 0x1c) }
     };
-    // SAFETY: the exe reads `[timer+0x10]`, `[object+0x270]` and `[object+0x274]` the same way in this call.
+    // SAFETY: the exe reads the same fields of these live objects in this call.
     let (start, from, to) = unsafe {
         (
             if timer == 0 {

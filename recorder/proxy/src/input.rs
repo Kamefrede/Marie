@@ -1,96 +1,36 @@
-//! Scripted input for the reference exe: `input-plan.txt` next to the exe lists mouse clicks and key presses, each at
-//! a time on the engine's scaled clock or on an engine event. A thread of the proxy's own posts them to the named
-//! window with `PostMessageW` and logs each as an `input` event. No plan file, no input.
-//!
-//! Plan lines, `#` starts a comment:
+//! Scripted input: `input-plan.txt` next to the exe lists mouse and key inputs, each at a time or on an engine event.
+//! Without the file there is no input.
 //!
 //! ```text
-//! <scaled ms> click <window class> <x> <y>   x, y in the engine's 1024x600 logical screen
-//!                                                `rclick` in its place presses the right button
-//! <scaled ms> move <window class> <x> <y>    the pointer moves there, no button
-//! <scaled ms> drag <window class> <x0> <y0> <x1> <y1>   the left button pressed at the first point, released at the second
+//! <scaled ms> click <window class> <x> <y>   (rclick for the right button)
+//! <scaled ms> move <window class> <x> <y>
+//! <scaled ms> drag <window class> <x0> <y0> <x1> <y1>
+//! <scaled ms> press <window class> <x> <y>   (left button down, until a release line)
+//! <scaled ms> release <window class> <x> <y>
+//! <scaled ms> wheel <window class> <x> <y> <notches>
+//! <scaled ms> close <window class>
 //! <scaled ms> key <window class> <key>[+<key>...] [hold real ms]
 //! <scaled ms> chars <window class> <text>
 //! <scaled ms> command <window class> <menu command id>
-//! every <period scaled ms> <first scaled ms> <last scaled ms> <click or key line without its time>
-//! on-log "<engine log line>" [options] <click or key line without its time>
-//! on-tag <tag kind> [options] <click or key line without its time>
-//! on-call <script function> [options] <click or key line without its time>
-//! on-message <code> [options] <click or key line without its time>
-//! on-hook <hook event> [options] <click or key line without its time>
+//! every <period scaled ms> <first scaled ms> <last scaled ms> <input without its time>
+//! on-log "<engine log line>" [options] <input without its time>
+//! on-tag <tag kind> [options] <input without its time>
+//! on-call <script function> [options] <input without its time>
+//! on-message <code> [options] <input without its time>
+//! on-hook <hook event> [options] <input without its time>
 //! ```
 //!
-//! `every` repeats one input from the first time to the last at the period. `command` posts the `WM_COMMAND` a menu
-//! item sends, such as quick save (40040, `research/pc-reference-hooks.md`, "Booting from a save"). Quick load (40039)
-//! opens the confirm box `screen/messagebox/mb_yesno.svg` and waits there: click Yes at `384 273` (its art box
-//! 324,292 312x72 is in 1280x720 screen pixels, centre 480,328) about 2 s later (recorder-wine-11). The quick save
-//! slots live in the save tree's `documents/My Games/light/<title>/save/`, not under `appdata`.
+//! Points are in the engine's 1024x600 logical screen. Options of the `on-` lines:
 //!
-//! The `on-` lines fire each time their event happens, so they follow the engine whatever its startup time (run 10
-//! logged "enable cancel" at 2.7 s real, run 12 at 7.3 s). `on-log` matches a whole debug-log line exactly, `on-tag`
-//! a logged tag's kind (`layerwait` for `<layerwait ...>`), `on-call` a script function the VM calls, `on-message` a `FrameLayer_SendMessage` the script sends, by its code
-//! (the second argument: `117` shows a choice), `on-hook` an event the proxy's own hooks log, by its `ev` name
-//! (`wait_start`, `wait_cancel`, `wait_end`, `sestop_slot`, `sestop_kind`, `shake_build`, `message_color`, `msgframe_visible`, `msgframe_show`, `name_show`, `play_label`, `voice_play` (a `sound_play` of a voice), `dl_movie` with the draw list on): in-story
-//! `wait`, `shake` and `sestop` tags never reach the debug log (recorder-wine-8), so `on-tag` cannot see them. Options:
-//! - `after <real ms>`: the delay from the event to the input (default 0).
-//! - `max <n>`: ignore every event after the nth.
-//! - `from <n>`: ignore the events before the nth. Both count events, not firings: `from 2 max 2` fires on the second
-//!   event only, and a `max` below `from`, which could never fire, is refused.
-//! - `until "<engine log line>" [<n>]` or `until-call <function> [<n>]`: a key input stays held until that line is
-//!   logged, or the VM calls that script function, the nth time since the input fired (default 1), its hold time being
-//!   the cap. Under skip each `_ms_page` is still called, so `until-call _ms_page 48` releases skip at the 48th page.
-//! - `repeat <real ms>`: a click repeats at that period until the script moves on, a `_ms_*` call or a new page. A
-//!   message wait ignores a click for an unknown time after it starts (recorder 20: 1.5 s ignored, 2.5 s taken), so
-//!   the plan clicks until one lands. Each click is an `input` event with its `repeat` number; a click due after the
-//!   script moved on is not sent.
-//! - `revealed`: each click (each repeat too) first waits until the message text's current segment has faded in whole
-//!   (`reveal.rs`: its `text_fade` reached 1), so no click ends a reveal early. The `input` event's `revealed_ms` is
-//!   that wait. Recorder runs logged every `_ms_pause` and `_ms_page` call after its segment's fade reached 1, and the
-//!   click that ends a wait is followed by an `_ms_out` call before the next segment's range, so a click gated on the
-//!   segment's fade on the step that fired it lands inside the wait.
-//! - `stall <real ms>`: a click that repeats only after that long without the script moving on (no `_ms_*` call and
-//!   no new page; a new segment's reveal always follows `_ms_out`). Each repeat is first logged as an `input_stall`
-//!   event. Under Wine the window stays active, so a click is never ignored, only taken 80-760 ms late (recorder-wine
-//!   3, 4); a short `repeat` queues a second click that shows the next segment whole, and `stall 5000` does not.
-//!   Excludes `repeat`.
+//! - `after <real ms>`: the delay from the event to the input.
+//! - `from <n>`, `max <n>`: the first and last event that fire. Both count events.
+//! - `until "<engine log line>" [<n>]`, `until-call <function> [<n>]`: release the key early, at the nth such event.
+//! - `repeat <real ms>`: repeat the click until the script moves on.
+//! - `stall <real ms>`: repeat the click only after the script has stood still that long.
+//! - `revealed`: click only once the current text segment has faded in, so no click cuts a reveal short.
 //!
-//! Each event an `on-` line matches is an `input_trigger` event, `"fires":false` once past `max`.
-//!
-//! Message waits are the script calls `_ms_pause` (mid-page) and `_ms_page` (page end). Run 11a called them in a
-//! fixed pattern, `_ms_message`, then `_ms_out` before each `_ms_pause` and the closing `_ms_page`, then `_ms_clear`.
-//! The engine's own "pause time" log line carries a changing number, so `on-log` cannot match it.
-//!
-//! Holding Shift+Ctrl runs the skip check (`0x5096f0`) through every message wait it meets (run 11a: 643 tags in 3 s),
-//! so the chord suits movie waits only: `on-log "enable cancel" ... until "disable cancel"`.
-//!
-//! A choice takes keys: the text screen's accelerator table (`0x7aff90`, set at `0x53d25e`) maps Up/Left to `0x1f40`
-//! and Down/Right to `0x1f41` (move the choice cursor) and Return/Z to `0x3f1` (confirm the focused choice). Its
-//! entries carry no modifier flags and the exe reads no modifier for them, so they work with Shift+Ctrl held.
-//!
-//! Keys: `return`, `escape`, `space`, `up`, `down`, `left`, `right`, `shift`, `control`. A `+` chord holds its keys
-//! together, pressed in order and released in reverse, for the hold time (default `HOLD`).
-//!
-//! The movie `layerwait` with cancel enabled (`0x65a160`) ends only when the movie stops or the skip check `0x5096f0`
-//! passes, and that check reads held keys alone: Ctrl, with Shift held or the skip-unread setting on. Clicks and
-//! Return never end it (`research/pc-reference-hooks.md`, "What ends the movie wait"), so `shift+control` does.
-//!
-//! The window is the process's top-level `APP` window, or a child of it with that class (`ImageWnd` covers its client
-//! area, so a real click lands there). Logical coordinates are scaled to the target's client size at post time.
-//!
-//! Posted messages alone do not reach every reader (`research/pc-reference-hooks.md`, "How the exe reads input"):
-//! - The `APP` window's procedure (`0x4ff543`) forwards a button message to `ImageWnd` with the position from
-//!   `GetCursorPos`, not the message's lParam.
-//! - Held-button and held-key checks go through `GetAsyncKeyState` (wrappers `0x509570`, `0x5095f0`). Both return 0
-//!   unless `GetActiveWindow()` is the `APP` window (`0x53ebd0`), so a background window reads nothing held.
-//!
-//! So with a plan, the proxy also patches the exe's `USER32` imports: `GetAsyncKeyState` ORs in the plan's held
-//! buttons and keys, `GetCursorPos` returns the plan's last click point, and `GetActiveWindow` returns the `APP`
-//! window unless the real answer is `APP` or one of its own windows (parent `APP`, such as a dialog). Real input
-//! passes through. Each injected change is an `input_state` event, each change of the real answer an `active_real`.
-//!
-//! The engine also paces frames on `GetActiveWindow`: its tick `0x53e200` renders at 15 fps instead of the `FPS`
-//! setting unless `0x53e540` (active is `APP` or a child of it) holds. Recorder 18 ran at 15 fps from 4 s on, with the
-//! old null-only override, so the real answer was another window; the trace now names it.
+//! The exe reads held keys and the pointer through `USER32`, and only while its window is active. Posted messages do
+//! not reach those reads, so the proxy also patches `GetAsyncKeyState`, `GetCursorPos` and `GetActiveWindow`.
 #![allow(unsafe_code)]
 
 use core::ffi::CStr;
@@ -119,17 +59,14 @@ const PLAN_FILE: &str = "input-plan.txt";
 const TOP_CLASS: &str = "APP";
 const LOGICAL_WIDTH: i32 = 1024;
 const LOGICAL_HEIGHT: i32 = 600;
-/// `WM_KEYUP`'s lParam high-word flags: previous key state down (bit 30) and transition up (bit 31).
+/// `WM_KEYUP`'s lParam high word: previous key state down (bit 30) and transition up (bit 31).
 const KEY_UP_FLAGS: u16 = 0xc000;
 const VK_LBUTTON: u16 = 0x01;
 const VK_RBUTTON: u16 = 0x02;
-/// How long a click's button or a key stays held: several engine frames at any clock scale.
+/// Several engine frames at any clock scale.
 const HOLD: Duration = Duration::from_millis(100);
-/// Pointer moves between a drag's press and release, one each `HOLD`.
 const DRAG_STEPS: i32 = 8;
-/// How often a hold with `until` checks for its log line: well under one engine frame.
 const UNTIL_POLL: Duration = Duration::from_millis(1);
-/// `GetAsyncKeyState`'s "down now" bit.
 const KEY_DOWN_BIT: i16 = i16::MIN;
 
 type GetAsyncKeyState = extern "system" fn(i32) -> i16;
@@ -139,40 +76,34 @@ type GetActiveWindow = extern "system" fn() -> HWND;
 static GET_ASYNC_KEY_STATE: OnceLock<GetAsyncKeyState> = OnceLock::new();
 static GET_CURSOR_POS: OnceLock<GetCursorPos> = OnceLock::new();
 static GET_ACTIVE_WINDOW: OnceLock<GetActiveWindow> = OnceLock::new();
-/// Per virtual key, how many of the plan's inputs hold it down now. A count, not a bit: holds overlap (a short movie-skip
-/// chord inside a long skip hold), and the first release must not end the other hold (recorder-wine-12's skip stopped so).
+/// A count per virtual key: holds overlap, and the first release must not end the other hold.
 static HELD: [AtomicU32; 256] = [const { AtomicU32::new(0) }; 256];
 static CURSOR_SET: AtomicBool = AtomicBool::new(false);
 static CURSOR_X: AtomicI32 = AtomicI32::new(0);
 static CURSOR_Y: AtomicI32 = AtomicI32::new(0);
-/// The `APP` window once found, as an address; 0 until then.
 static APP_WINDOW: AtomicUsize = AtomicUsize::new(0);
 static ACTIVE_OVERRIDES: AtomicU32 = AtomicU32::new(0);
-/// The last real `GetActiveWindow` answer, as an address.
 static ACTIVE_REAL: AtomicUsize = AtomicUsize::new(0);
-/// Counts the script's steps past a wait: `_ms_*` calls and new pages. A `repeat` click stops when it changes.
+/// Counts `_ms_*` calls and new pages.
 static SCRIPT_STEP: AtomicU32 = AtomicU32::new(0);
 
 enum Action {
     Click {
         x: i32,
         y: i32,
-        /// `rclick`: at a page wait it opens the menu.
+        /// At a page wait the right button opens the menu.
         right: bool,
     },
-    /// The left button pressed at the first point, moved in steps to the second, released there: a slider's knob.
     Drag {
         from: (i32, i32),
         to: (i32, i32),
     },
-    /// `press` or `release`: the left button goes down (`down`) or up there alone, so a plan holds it across
-    /// events, such as a load.
+    /// The left button goes down or up alone, so a plan can hold it across events.
     Button {
         x: i32,
         y: i32,
         down: bool,
     },
-    /// The pointer moves there with no button pressed: the title's buttons show their hover state.
     Move {
         x: i32,
         y: i32,
@@ -183,11 +114,8 @@ enum Action {
         hold: Duration,
     },
     Command(u16),
-    /// `WM_CLOSE`, the window's close box: the exe's own exit path.
     Close,
-    /// `WM_CHAR` for each character, as `TranslateMessage` makes them from typed letters.
     Chars(String),
-    /// The pointer moves there, then `WM_MOUSEWHEEL` turns the wheel by `notches` (positive away from the user).
     Wheel {
         x: i32,
         y: i32,
@@ -201,7 +129,7 @@ struct Input {
     action: Action,
 }
 
-/// Virtual-key code and set-1 scan code per key name.
+/// Virtual-key code and set-1 scan code.
 fn key(name: &str) -> Option<(u16, u16)> {
     Some(match name {
         "return" => (0x0d, 0x1c),
@@ -330,7 +258,6 @@ fn parse_line(line: &str) -> Result<Input, String> {
     })
 }
 
-/// One plan line: a single input, or an `every` line's repeats.
 fn parse_entry(line: &str) -> Result<Vec<Input>, String> {
     let Some(rest) = line.strip_prefix("every ") else {
         return parse_line(line).map(|input| vec![input]);
@@ -354,47 +281,33 @@ fn parse_entry(line: &str) -> Result<Vec<Input>, String> {
         .collect()
 }
 
-/// What starts a trigger line's input.
 #[derive(Debug, PartialEq, Eq)]
 enum On {
-    /// An engine debug-log line, whole and exact.
     Log(String),
-    /// A tag the engine logs, by its kind: `layerwait` for `<layerwait ...>`.
     Tag(String),
-    /// A script function the VM calls, by name: `_ms_pause`.
     Call(String),
-    /// A `FrameLayer_SendMessage` the script sends, by its code.
     Message(u32),
-    /// An event a proxy hook logs, by its `ev` name: `wait_start`.
     Hook(String),
 }
 
-/// The nth log line or script call that ends a key hold.
 #[derive(Debug, PartialEq)]
 struct Until {
-    /// `On::Log` or `On::Call`.
     on: On,
     count: u32,
 }
 
-/// A plan line that fires on an engine event instead of at a time.
 struct Trigger {
     line: usize,
     on: On,
     /// Real time from the event to the input.
     after: Duration,
     max: Option<u32>,
-    /// The first event count that fires.
     from: u32,
-    /// The event that ends a key hold early; the key's hold time is then its cap.
+    /// The key's hold time is then its cap.
     until: Option<Until>,
-    /// `until` events seen since the trigger last fired.
     until_seen: AtomicU32,
-    /// A click's period while the script stays on the step that fired it.
     repeat: Option<Duration>,
-    /// Each click waits for the current segment to finish fading in.
     revealed: bool,
-    /// `repeat` came from `stall`: each repeat is a stall, logged as one.
     stall: bool,
     window: String,
     action: Action,
@@ -408,7 +321,6 @@ struct Plan {
     triggers: Vec<Trigger>,
 }
 
-/// Splits a line into words, a `"..."` run being one word without its quotes.
 fn words(line: &str) -> Result<Vec<String>, String> {
     let mut words = Vec::new();
     let mut rest = line.trim_start();
@@ -426,7 +338,6 @@ fn words(line: &str) -> Result<Vec<String>, String> {
     Ok(words)
 }
 
-/// `until "<log line>" [<n>]` or `until-call <function> [<n>]`, and the words after it.
 fn parse_until<'a>(
     option: &str,
     value: &str,
@@ -553,7 +464,7 @@ fn parse_trigger(line: usize, text: &str) -> Result<Trigger, String> {
     })
 }
 
-/// The whole plan, or the first bad line: a plan that half runs would make the trace lie about what was sent.
+/// One bad line refuses the whole plan.
 fn parse(text: &str) -> Result<Plan, String> {
     let mut plan = Plan::default();
     for (number, line) in (1..).zip(text.lines()) {
@@ -574,9 +485,7 @@ fn parse(text: &str) -> Result<Plan, String> {
 
 static TRIGGERS: OnceLock<Vec<Trigger>> = OnceLock::new();
 
-/// An unattended run must not idle the display off: recorder 17b's engine stopped taking clicks 25 s in, when its
-/// render loop jumped from 60 to about 500 ticks a second, the pattern of a lost or occluded device. The flags hold
-/// while the calling thread, the exe's main thread, lives; `display_on` logs whether the call took.
+/// The engine stops taking clicks when the display idles off. The flags hold while the calling thread lives.
 fn keep_display_on() {
     // SAFETY: SetThreadExecutionState takes flags only.
     let previous = unsafe {
@@ -585,8 +494,6 @@ fn keep_display_on() {
     trace::event(&format!("\"ev\":\"display_on\",\"ok\":{}", previous != 0));
 }
 
-/// Runs in `DllMain`: reads the plan, arms its triggers and starts the thread that posts its timed inputs. `start` is
-/// when the clock scaling began.
 pub fn attach(exe: &Path, start: Instant, scale: u32) {
     let path = exe.with_file_name(PLAN_FILE);
     let Ok(text) = std::fs::read_to_string(&path) else {
@@ -600,7 +507,7 @@ pub fn attach(exe: &Path, start: Instant, scale: u32) {
                 "\"ev\":\"input_plan\",\"found\":true,\"error\":{}",
                 trace::string(&error)
             ));
-            // A run without its inputs shows nothing: end it now. From a thread, as this one holds the loader's lock.
+            // Exits from a thread, as this one holds the loader's lock.
             spawn(|| std::process::exit(2));
             return;
         }
@@ -634,7 +541,6 @@ fn spawn(work: impl FnOnce() + Send + 'static) {
     }
 }
 
-/// An engine debug-log line: fires `on-log` triggers, `on-tag` triggers when the line is a tag, and ends `until` holds.
 pub fn on_log(text: &str, tag_kind: Option<&str>) {
     let Some(triggers) = TRIGGERS.get() else {
         return;
@@ -654,8 +560,7 @@ pub fn on_log(text: &str, tag_kind: Option<&str>) {
     }
 }
 
-/// A script function call the VM is about to run: fires `on-call` triggers. A `_ms_*` call ends `repeat` clicks
-/// before any trigger fires, so a click fired on it repeats until the next one.
+/// A `_ms_*` call ends `repeat` clicks before any trigger fires, so a click fired on it repeats until the next one.
 pub fn on_call(name: &str) {
     let Some(triggers) = TRIGGERS.get() else {
         return;
@@ -674,7 +579,6 @@ pub fn on_call(name: &str) {
     }
 }
 
-/// One more `until` event: releases the hold at its count.
 fn count_until(trigger: &Trigger) {
     let seen = trigger.until_seen.fetch_add(1, Ordering::Relaxed) + 1;
     if trigger
@@ -686,12 +590,10 @@ fn count_until(trigger: &Trigger) {
     }
 }
 
-/// A new text page started: ends `repeat` clicks.
 pub fn on_page() {
     SCRIPT_STEP.fetch_add(1, Ordering::Relaxed);
 }
 
-/// A `FrameLayer_SendMessage` the script is about to send: fires `on-message` triggers.
 pub fn on_message(code: u32) {
     let Some(triggers) = TRIGGERS.get() else {
         return;
@@ -703,7 +605,6 @@ pub fn on_message(code: u32) {
     }
 }
 
-/// An event one of the proxy's hooks just logged, by its `ev` name: fires `on-hook` triggers.
 pub fn on_hook(event: &str) {
     let Some(triggers) = TRIGGERS.get() else {
         return;
@@ -715,8 +616,7 @@ pub fn on_hook(event: &str) {
     }
 }
 
-/// Logs an `input_trigger` event and posts the trigger's input on a thread of its own after its delay. Runs on the
-/// engine's thread, so it never waits.
+/// Runs on the engine's thread, so it never waits.
 fn fire(trigger: &'static Trigger, event: &str) {
     let count = trigger.fired.fetch_add(1, Ordering::Relaxed) + 1;
     let within = count >= trigger.from && trigger.max.is_none_or(|max| count <= max);
@@ -768,7 +668,6 @@ fn fire(trigger: &'static Trigger, event: &str) {
     });
 }
 
-/// Waits until the current segment has faded in whole, or the script leaves `step`; returns the time waited.
 fn wait_revealed(step: Option<u32>) -> Duration {
     let start = Instant::now();
     while !reveal::segment_shown()
@@ -779,7 +678,6 @@ fn wait_revealed(step: Option<u32>) -> Duration {
     start.elapsed()
 }
 
-/// Points the exe's `USER32` input imports at the hooks below and logs one `iat` event per import.
 fn patch_imports() {
     let patch = |function: &CStr, replacement: usize| {
         let previous = iat::patch_address(c"USER32.dll", function, replacement);
@@ -864,8 +762,7 @@ extern "system" fn cursor_pos_hook(point: *mut POINT) -> i32 {
     1
 }
 
-/// The real active window when it is `APP` or one of its own windows, else the `APP` window: the engine reads held
-/// input and renders at its full frame rate only while it believes it is active.
+/// The engine reads held input and renders at its full frame rate only while it believes it is active.
 extern "system" fn active_window_hook() -> HWND {
     let original = GET_ACTIVE_WINDOW
         .get()
@@ -915,12 +812,10 @@ fn log_active_real(real: HWND, app: HWND) {
     ));
 }
 
-/// Overrides of the real `GetActiveWindow` answer so far.
 pub fn active_overrides() -> u32 {
     ACTIVE_OVERRIDES.load(Ordering::Relaxed)
 }
 
-/// The `APP` window, found once and cached.
 fn app_window() -> HWND {
     let cached = APP_WINDOW.load(Ordering::Relaxed);
     if cached != 0 {
@@ -944,7 +839,6 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
 }
 
-/// This process's top-level `APP` window, or null.
 fn top_window() -> HWND {
     let class = wide(TOP_CLASS);
     let mut after: HWND = core::ptr::null_mut();
@@ -1001,13 +895,11 @@ fn client_size(window: HWND) -> (i32, i32) {
     (rect.right - rect.left, rect.bottom - rect.top)
 }
 
-/// A message's lParam from its low and high words.
 fn lparam(low: u16, high: u16) -> isize {
     let word = u32::from(high) << 16 | u32::from(low);
     isize::from_ne_bytes(word.to_ne_bytes())
 }
 
-/// Moves the pointer to the logical point, then turns the wheel there by `notches`, and logs it after `head`.
 fn wheel(window: HWND, head: &str, x: i32, y: i32, notches: i16) {
     let (position, place) = point_at(window, x, y);
     let moved = send(window, WM_MOUSEMOVE, 0, position);
@@ -1019,10 +911,9 @@ fn wheel(window: HWND, head: &str, x: i32, y: i32, notches: i16) {
     ));
 }
 
-/// One wheel notch, `WHEEL_DELTA`.
 const WHEEL_DELTA: i16 = 120;
 
-/// `WM_MOUSEWHEEL`'s lParam: the logical point in screen pixels, as the message carries it.
+/// `WM_MOUSEWHEEL` carries screen pixels, unlike the other mouse messages.
 fn screen_lparam(window: HWND, x: i32, y: i32) -> isize {
     let (width, height) = client_size(window);
     let mut screen = POINT {
@@ -1040,7 +931,7 @@ fn send(window: HWND, message: u32, wparam: usize, lparam: isize) -> bool {
     unsafe { PostMessageW(window, message, wparam, lparam) != 0 }
 }
 
-/// Holds for `hold`, or until `released` turns true when given. Returns whether `released` ended it.
+/// Returns whether `released` ended the hold.
 fn hold_keys(hold: Duration, released: Option<&AtomicBool>) -> bool {
     let Some(released) = released else {
         std::thread::sleep(hold);
@@ -1056,7 +947,6 @@ fn hold_keys(hold: Duration, released: Option<&AtomicBool>) -> bool {
     false
 }
 
-/// Puts the cursor at the page point (`x`, `y`) of `window`; returns the mouse messages' lParam and the place's trace fields.
 fn point_at(window: HWND, x: i32, y: i32) -> (isize, String) {
     let (width, height) = client_size(window);
     let px = x * width / LOGICAL_WIDTH;
@@ -1076,8 +966,6 @@ fn point_at(window: HWND, x: i32, y: i32) -> (isize, String) {
     (position, place)
 }
 
-/// The pointer at `x`, `y`: a move with no button (`None`), or the left button alone down or up there, traced after
-/// `head`.
 fn pointer(window: HWND, x: i32, y: i32, button: Option<bool>, head: &str) {
     let (position, place) = point_at(window, x, y);
     let (name, ok) = match button {
@@ -1098,8 +986,6 @@ fn pointer(window: HWND, x: i32, y: i32, button: Option<bool>, head: &str) {
     trace::event(&format!("{head},\"action\":\"{name}\",{place},\"ok\":{ok}"));
 }
 
-/// Presses the left button at `from`, moves it to `to` in [`DRAG_STEPS`] and releases it there; returns the end's trace
-/// fields and whether every message was posted.
 fn drag(window: HWND, from: (i32, i32), to: (i32, i32)) -> (String, bool) {
     let held = usize::try_from(MK_LBUTTON).unwrap_or(1);
     let (mut position, mut place) = point_at(window, from.0, from.1);
@@ -1119,8 +1005,7 @@ fn drag(window: HWND, from: (i32, i32), to: (i32, i32)) -> (String, bool) {
     (place, ok)
 }
 
-/// Posts one input and logs it as an `input` event that starts with `label` (its time or its trigger). A key input with
-/// `released` holds until that flag turns true, its hold time being the cap.
+/// A key input with `released` holds until that flag turns true, at most for its hold time.
 fn post(class: &str, action: &Action, label: &str, released: Option<&AtomicBool>) {
     let window = target(class);
     let head = format!(

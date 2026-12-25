@@ -1,21 +1,5 @@
-//! Startup diagnostics for the reference `malie_fabula.exe`, which exits before its window opens. Every file open,
-//! the route-clear gate's result, how the process ends and any fault become trace events:
-//!
-//! - `open`: each `CreateFileW` / `CreateFileA` path, requested access and disposition, result and last error.
-//! - `semaphore`: each `CreateSemaphoreW` name and last error. `WinMain` (`0x53f01e` calls `0x509420`) creates
-//!   `LIGHT_TAP` as a single-instance lock; on `ERROR_ALREADY_EXISTS` (183) it skips startup and shuts down.
-//! - `gate`: the return value of the route-clear gate (`0x53f1e0`); 0 sends startup straight to shutdown.
-//! - `exit`: the code passed to `ExitProcess` or `TerminateProcess`.
-//! - `io_file`: per archive handle (a `dataN.dat` open), its path, calls per API (`ReadFile`, `SetFilePointer`,
-//!   `SetFilePointerEx`, `CloseHandle`) and bytes read. Written when the handle closes, and every 10 s (by
-//!   the watch thread) for an open handle whose counts changed: per-read events hit a 32,768-event cap within
-//!   10 s of run 11a. The mount phase, up to the route-clear gate, only counts: `io_mount` gives its calls per API
-//!   and bytes read when the gate runs (run 9: 5,361 events).
-//! - `thread`: each `CreateThread` start address, flags and result.
-//! - `cs_init`: each `InitializeCriticalSection*` address and caller, first `MAX_CS_EVENTS` only.
-//! - `cs_enter_bad`: an `EnterCriticalSection` on a null pointer or a section whose `DebugInfo` is 0, which an
-//!   initialised section never has. Entering such a zeroed section makes ntdll write to `DebugInfo + 0x14`.
-//! - `fault`: see `fault.rs`.
+//! Startup diagnostics: file opens, archive reads, threads, critical sections, the route-clear gate and how the
+//! process ends.
 #![allow(unsafe_code)]
 
 use core::ffi::c_void;
@@ -27,10 +11,9 @@ use windows_sys::Win32::Foundation::{GetLastError, SetLastError};
 
 use crate::{fault, iat, trace};
 
-/// `research/pc-data.md` "Route-clear gate": reads `%APPDATA%\<BRAND>\<TITLE>\save\global.dat` and returns `g_ex`.
+/// Reads `global.dat` and returns `g_ex`. 0 sends startup straight to shutdown.
 const ROUTE_GATE: usize = 0x0053_f1e0;
 const INVALID_HANDLE: isize = -1;
-/// Run 8's archive mount alone filled a 4,096-event cap by 0.7 s; this leaves room for a 90 s run's scene reads.
 const MAX_CS_EVENTS: u32 = 512;
 const IO_APIS: [&str; 4] = [
     "ReadFile",
@@ -39,9 +22,9 @@ const IO_APIS: [&str; 4] = [
     "CloseHandle",
 ];
 const MAX_BAD_CS_EVENTS: u32 = 16;
-/// Return addresses into the exe logged with a critical-section event: the first is the caller.
+/// The first is the caller.
 const CALLER_DEPTH: usize = 4;
-/// Below this an address is in the null page range, which Windows never maps.
+/// Windows never maps the null page range below this.
 const LOWEST_VALID: usize = 0x1_0000;
 
 type CreateFileW =
@@ -74,16 +57,14 @@ static CREATE_THREAD: OnceLock<CreateThread> = OnceLock::new();
 static INITIALIZE_CS: OnceLock<CriticalSectionFn> = OnceLock::new();
 static INITIALIZE_CS_SPIN: OnceLock<InitializeWithSpin> = OnceLock::new();
 static ENTER_CS: OnceLock<CriticalSectionFn> = OnceLock::new();
-/// Open archive handles; the engine keeps at most a few per archive.
 static ARCHIVES: Mutex<Vec<Archive>> = Mutex::new(Vec::new());
-/// Archive io before the route-clear gate is the mount: counted, not logged.
+/// Archive reads before the route-clear gate are counted, not logged.
 static MOUNTING: AtomicBool = AtomicBool::new(true);
 static MOUNT_CALLS: [AtomicU32; IO_APIS.len()] = [const { AtomicU32::new(0) }; IO_APIS.len()];
 static MOUNT_BYTES: AtomicU64 = AtomicU64::new(0);
 static CS_EVENTS: AtomicU32 = AtomicU32::new(0);
 static BAD_CS_EVENTS: AtomicU32 = AtomicU32::new(0);
 
-/// One open archive handle and its io since the mount ended.
 struct Archive {
     handle: isize,
     path: String,
@@ -114,7 +95,6 @@ impl Archive {
     }
 }
 
-/// Runs in `DllMain`: patches the imports and adds the fault handler. Logs one `iat` event per import.
 pub fn attach() {
     fault::mark_main_thread();
     let patch = |function: &core::ffi::CStr, replacement: usize| {
@@ -206,13 +186,10 @@ pub fn attach() {
     ));
 }
 
-/// The gate detour, built on the hooks thread and enabled in the same transaction as the other inline hooks.
-///
 /// # Safety
 /// `base` must be the allow-listed exe's load address.
 pub unsafe fn gate_detour(base: usize) -> Result<&'static TypedDetour<Gate>, detour::Error> {
-    // SAFETY: the gate is a cdecl function with no arguments that returns the flag in eax; its prologue
-    // `push ebp; mov ebp,esp; sub esp,0x498` relocates.
+    // SAFETY: the gate is a cdecl function with no arguments that returns the flag in eax, and its prologue relocates.
     let target = unsafe {
         core::mem::transmute::<usize, Gate>(base + (ROUTE_GATE - crate::reference::IMAGE_BASE))
     };
@@ -231,7 +208,7 @@ extern "C" fn gate_hook() -> u32 {
     flag
 }
 
-/// Logs one open and keeps the host's last error, which the trace write may overwrite.
+/// Keeps the host's last error, which the trace write may overwrite.
 fn log_open(api: &str, path: &str, access: u32, disposition: u32, handle: isize) {
     // SAFETY: reads the calling thread's last-error value.
     let error = unsafe { GetLastError() };
@@ -276,7 +253,6 @@ extern "system" fn create_file_w_hook(
     handle
 }
 
-/// `dataN.dat` in any folder, any case: the archives the mount loop (`0x69c050`) opens.
 fn is_archive(path: &str) -> bool {
     let name = path
         .rsplit(['\\', '/'])
@@ -298,7 +274,6 @@ fn is_archive_handle(handle: isize) -> bool {
         .any(|archive| archive.handle == handle)
 }
 
-/// Ends the mount phase once and logs its `io_mount` summary. `reason` says what ended it.
 pub fn end_mount(reason: &str) {
     if !MOUNTING.swap(false, Ordering::Relaxed) {
         return;
@@ -316,8 +291,7 @@ pub fn end_mount(reason: &str) {
     ));
 }
 
-/// Counts one archive io call: into the mount totals while mounting, else into the handle's own. `api` indexes
-/// `IO_APIS`. Takes no trace lock, so the host's last error is untouched.
+/// Takes no trace lock, so the host's last error is untouched.
 fn log_io(handle: isize, api: usize, bytes_read: u32) {
     if MOUNTING.load(Ordering::Relaxed) {
         MOUNT_CALLS[api].fetch_add(1, Ordering::Relaxed);
@@ -332,8 +306,6 @@ fn log_io(handle: isize, api: usize, bytes_read: u32) {
     drop(archives);
 }
 
-/// Writes one `io_file` event per open archive handle whose counts changed since its last one. The watch thread
-/// calls it every `IO_FLUSH`.
 pub fn flush_io() {
     let events: Vec<String> = {
         let mut archives = ARCHIVES.lock().unwrap_or_else(PoisonError::into_inner);
@@ -455,7 +427,6 @@ extern "system" fn create_thread_hook(
     handle
 }
 
-/// Return addresses into the exe above the calling hook's frame; the first is the hook's caller.
 fn callers() -> String {
     // SAFETY: the scan starts at this thread's own stack pointer.
     let returns = unsafe { fault::exe_returns(fault::stack_pointer(), CALLER_DEPTH) };
@@ -500,11 +471,10 @@ extern "system" fn enter_cs_hook(section: *mut c_void) {
         .get()
         .expect("the original is stored in DllMain, before the host makes its first call");
     let address = section.expose_provenance();
-    // RTL_CRITICAL_SECTION starts with DebugInfo, then LockCount. Initialisation sets DebugInfo to a pointer or to
-    // -1, so 0 means the section was never initialised (or was zeroed after).
+    // Initialisation sets `DebugInfo`, the first field, to a pointer or to -1, so 0 means an uninitialised section.
     let fields = (address >= LOWEST_VALID).then(|| {
-        // SAFETY: the engine passes its own section; the address is past the null range, so a bad one faults here
-        // just as it would in ntdll, and the fault handler logs it either way.
+        // SAFETY: the engine passes its own section. A bad address past the null range would fault in ntdll just the
+        // same.
         unsafe { section.cast::<[u32; 2]>().read_unaligned() }
     });
     let bad = fields.is_none_or(|[debug_info, _]| debug_info == 0);
@@ -536,8 +506,7 @@ extern "system" fn create_file_a_hook(
     let text = if path.is_null() {
         String::new()
     } else {
-        // SAFETY: CreateFileA's contract: a NUL-terminated byte path in the ANSI code page. Bytes outside ASCII
-        // show as U+FFFD; the paths that matter here are ASCII.
+        // SAFETY: CreateFileA's contract: a NUL-terminated byte path in the ANSI code page.
         String::from_utf8_lossy(unsafe { core::ffi::CStr::from_ptr(path.cast()) }.to_bytes())
             .into_owned()
     };

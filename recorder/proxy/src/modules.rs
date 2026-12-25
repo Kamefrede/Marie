@@ -1,11 +1,5 @@
-//! Which DLLs the process holds and what they want from `VERSION.dll`. The proxy is the process's `version.dll`: any
-//! DLL loaded later that imports a `VERSION.dll` function binds to the proxy, and a function the proxy does not
-//! forward fails that DLL's load. A Direct3D 9 user-mode driver loaded inside `CreateDevice` is such a DLL.
-//!
-//! - `module`: one line per loaded module with its path, base and size, tagged with the moment of the snapshot.
-//! - `version_imports`: for a module that imports from `VERSION.dll` (directly or delay-loaded), each function and
-//!   whether the proxy exports it.
-//! - `dll_load`: while watching, each DLL the loader maps or unmaps, with its `version_imports`.
+//! Logs the DLLs the process holds and what they import from `VERSION.dll`. Any DLL loaded later binds to the proxy,
+//! and a function the proxy does not forward fails that DLL's load.
 #![allow(unsafe_code)]
 #![expect(
     clippy::cast_ptr_alignment,
@@ -39,7 +33,7 @@ use crate::trace;
 const LDR_DLL_NOTIFICATION_REASON_LOADED: u32 = 1;
 /// `IMAGE_DELAYLOAD_DESCRIPTOR`: attributes, name, module handle, IAT, INT, bound IAT, unload IAT, time stamp.
 const DELAY_DESCRIPTOR_DWORDS: usize = 8;
-/// Bit 0 of a delay descriptor's attributes: its fields are RVAs. Old-style descriptors hold VAs and are skipped.
+/// The descriptor's fields are RVAs. Old-style descriptors hold VAs and are skipped.
 const DELAY_RVA_BASED: u32 = 1;
 /// Stops a walk over a damaged table.
 const MAX_ENTRIES: usize = 4096;
@@ -51,7 +45,7 @@ struct UnicodeString {
     buffer: *const u16,
 }
 
-/// `LDR_DLL_NOTIFICATION_DATA`: the loaded and unloaded variants share this layout.
+/// The loaded and unloaded variants of `LDR_DLL_NOTIFICATION_DATA` share this layout.
 #[repr(C)]
 struct DllNotification {
     flags: u32,
@@ -83,8 +77,8 @@ fn proxy_module() -> *mut c_void {
     module
 }
 
-/// The proxy's export names, read from its own export table: `GetProcAddress` on a forwarder can load the target
-/// DLL, which the loader callback must not do. Filled outside the callback by `snapshot` and `watch`.
+/// Read from the export table: `GetProcAddress` on a forwarder can load the target DLL, which the loader callback must
+/// not do.
 fn proxy_exports() -> &'static [String] {
     PROXY_EXPORTS.get_or_init(|| {
         let base = proxy_module().cast_const().cast::<u8>();
@@ -118,7 +112,6 @@ fn proxy_exports() -> &'static [String] {
     })
 }
 
-/// Logs whether the name `version.dll` resolves to the proxy, then every loaded module, tagged `when`.
 pub fn snapshot(when: &str) {
     let name: Vec<u16> = "version.dll\0".encode_utf16().collect();
     // SAFETY: a NUL-terminated name; the handle is only compared.
@@ -168,7 +161,6 @@ pub fn snapshot(when: &str) {
     unsafe { CloseHandle(snapshot) };
 }
 
-/// Logs one `version_imports` line when the mapped image at `base` imports from `VERSION.dll`.
 pub fn log_version_imports(path: &str, base: *const u8) {
     if base.is_null() {
         return;
@@ -196,7 +188,7 @@ pub fn log_version_imports(path: &str, base: *const u8) {
     ));
 }
 
-/// Each function the image imports from `VERSION.dll` by name, and whether the import is delay-loaded.
+/// The flag tells a delay-loaded import.
 ///
 /// # Safety
 /// `base` must be a mapped 32-bit PE image.
@@ -290,8 +282,7 @@ fn ntdll_function(name: &CStr) -> Option<usize> {
     Some(function as usize)
 }
 
-/// Logs every DLL the loader maps or unmaps until `stop_watching`. The callback runs under the loader lock: it only
-/// reads the new image and writes trace lines.
+/// The callback runs under the loader lock, so it only reads the new image and writes trace lines.
 pub fn watch() {
     proxy_exports();
     let Some(register) = ntdll_function(c"LdrRegisterDllNotification") else {

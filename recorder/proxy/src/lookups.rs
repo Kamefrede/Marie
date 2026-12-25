@@ -1,12 +1,5 @@
-//! The reference exe's file, profile and registry lookups, so a run shows where it searched for fonts and settings:
-//!
-//! - `find`: each `FindFirstFileW` pattern and each `FindFirstFileW` / `FindNextFileW` result name and last error.
-//! - `profile`: each `GetPrivateProfileStringW` / `GetPrivateProfileIntW` section, key and file, with the returned
-//!   length (strings) or value (ints). String values stay out: a malie.ini value can be game text.
-//! - `registry`: each `RegQueryValueExW` / `RegQueryValueExA` key handle, value name, status, type and size. The
-//!   data stays out.
-//!
-//! Each kind stops at `MAX_EVENTS` lines.
+//! Logs the exe's file, profile and registry lookups. Profile and registry values stay out of the trace: they can be
+//! game text.
 #![allow(unsafe_code)]
 
 use core::ffi::CStr;
@@ -41,7 +34,6 @@ static FIND_EVENTS: AtomicU32 = AtomicU32::new(0);
 static PROFILE_EVENTS: AtomicU32 = AtomicU32::new(0);
 static REGISTRY_EVENTS: AtomicU32 = AtomicU32::new(0);
 
-/// Points the host's import of `dll!function` at `replacement`, logs one `iat` event and returns the old address.
 pub fn patch(dll: &CStr, function: &CStr, replacement: usize) -> Option<usize> {
     let previous = iat::patch_address(dll, function, replacement);
     trace::event(&format!(
@@ -56,8 +48,8 @@ pub fn patch(dll: &CStr, function: &CStr, replacement: usize) -> Option<usize> {
     previous
 }
 
-/// Runs in `DllMain`, before the host makes any of these calls. Each transmute turns the slot's old value, the
-/// loader-bound address of that import, back into the import's own signature.
+/// Each transmute turns the slot's old value, the loader-bound address of that import, back into the import's own
+/// signature.
 pub fn attach() {
     let find_first = find_first_hook as FindFirstFileW as usize;
     if let Some(previous) = patch(c"KERNEL32.dll", c"FindFirstFileW", find_first) {
@@ -97,7 +89,7 @@ pub fn attach() {
     }
 }
 
-/// Logs one event of a capped kind, keeping the host's last error, which the trace write may overwrite.
+/// Keeps the host's last error, which the trace write may overwrite.
 fn log_capped(counter: &AtomicU32, fields: &str) {
     if counter.fetch_add(1, Ordering::Relaxed) >= MAX_EVENTS {
         return;
@@ -109,7 +101,6 @@ fn log_capped(counter: &AtomicU32, fields: &str) {
     unsafe { SetLastError(error) };
 }
 
-/// A NUL-terminated UTF-16 argument as a JSON string, or `null` for a null pointer.
 fn wide_or_null(text: *const u16) -> String {
     if text.is_null() {
         return "null".to_owned();

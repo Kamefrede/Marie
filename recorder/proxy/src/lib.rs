@@ -1,5 +1,5 @@
-//! The reference recorder's proxy `version.dll`. On load it identifies the host exe by hash, scales its clock through
-//! the import table, installs inline hooks from a thread of its own, and writes `trace.jsonl` next to the exe.
+//! The reference recorder's proxy `version.dll`: it scales the host exe's clock, hooks its functions and writes
+//! `trace.jsonl` next to it.
 
 mod animator;
 mod clock;
@@ -42,7 +42,7 @@ use std::path::Path;
 
 use sha2::{Digest, Sha256};
 
-/// `malie_fabula.exe` from the official 18+ patch, built 2017-12-26.
+/// `malie_fabula.exe` from the official 18+ patch.
 const REFERENCE_SHA256: &str = "7f8dd40212289f08f05efe180b3c5138329980c82fe049ed7eba57d5b1732cf1";
 const DEFAULT_CLOCK_SCALE: u32 = 4;
 
@@ -92,8 +92,8 @@ fn clock_scale() -> u32 {
         .unwrap_or(DEFAULT_CLOCK_SCALE)
 }
 
-/// Runs inside `DllMain` under the loader lock: only file reads, one import slot swap and a thread start. The inline
-/// hooks suspend threads, so they go in from the new thread once the lock is released.
+/// Runs under the loader lock. The inline hooks suspend threads, so a new thread installs them once the lock is
+/// released.
 fn attach() {
     let Ok(exe) = std::env::current_exe() else {
         return;
@@ -128,8 +128,7 @@ fn attach() {
         "\"ev\":\"iat\",\"import\":\"WINMM.dll!timeGetTime\",\"ok\":{patched},\"scale\":{scale},\"gate\":{gate}"
     ));
     if is_reference {
-        // MARIE_RECORDER_ENGINE_LOG=0 leaves the engine's memory untouched: with MARIE_RECORDER_HOOKS=0 and a clock scale
-        // of 1 the exe starts exactly as retail does, with only the import hooks logging.
+        // `MARIE_RECORDER_ENGINE_LOG=0` leaves the engine's memory untouched.
         let engine_log =
             !std::env::var("MARIE_RECORDER_ENGINE_LOG").is_ok_and(|value| value == "0");
         let routed = reference::attach(iat::host_base(), engine_log);
@@ -147,8 +146,7 @@ fn attach() {
         watch::attach();
     }
 
-    // MARIE_RECORDER_HOOKS=0 leaves the inline hooks out: it tells a fault the proxy's thread suspension causes from
-    // one the engine causes on its own.
+    // `MARIE_RECORDER_HOOKS=0` tells a fault the thread suspension causes from one of the engine's own.
     if std::env::var("MARIE_RECORDER_HOOKS").is_ok_and(|value| value == "0") {
         trace::event("\"ev\":\"hooks_skipped\"");
         if is_reference {

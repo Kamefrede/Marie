@@ -1,5 +1,3 @@
-//! The stub's surface towards the recorder: the two hook targets, found by symbol at build time, and the imports
-//! the proxy forwards (`VERSION.dll`) or patches (`WINMM.dll!timeGetTime`).
 #![allow(unsafe_code)]
 
 use std::os::windows::ffi::OsStrExt;

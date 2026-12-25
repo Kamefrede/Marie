@@ -1,15 +1,4 @@
-//! What a `<sestop>` tag stops, so the engine's `Audio::SeStop` rests on the exe's own calls.
-//!
-//! Static reading (`objdump` on the reference exe): the tag handler `0x64d000` reads `time` in seconds, times 1000,
-//! and calls `0x626d80(ms)`, `0x658850(.., 0xb, ..)` and `0x64ac50(1, ms)`. No call to the wait `0x50ed50`.
-//!
-//! - `0x626d80(ms)` clears `[0x88bc10]` and calls `0x627850(1, ms)`: slot 1's sound `[0x88bba8 + 0x5c]` fades out
-//!   over ms (`0x64a9f0`), or stops at once when ms <= 0 (`0x64abe0`), and the slot is emptied.
-//! - `0x64ac50(kind, ms)` walks the whole play list `[0x88f708]` under its lock and fades out every sound whose
-//!   `[+0x24]` is kind.
-//!
-//! The detours log `sestop_slot` (slot 1's sound before the call) and `sestop_kind` (the kind, ms and how many
-//! listed sounds it matched), each with the engine clock.
+//! Logs which sounds a `<sestop>` tag stops.
 #![allow(unsafe_code)]
 
 use std::sync::OnceLock;
@@ -20,7 +9,6 @@ use crate::{clock, input, reveal, trace};
 
 const SLOT_STOP: usize = 0x0062_6d80;
 const KIND_STOP: usize = 0x0064_ac50;
-/// Slot 1's sound: `0x88bba8 + 1 × 0x5c`.
 const SLOT_1_SOUND: usize = 0x0088_bc04;
 const PLAY_LIST: usize = 0x0088_f708;
 const LIST_LEN: usize = 0x0069_9160;
@@ -41,8 +29,6 @@ fn global<T: Copy>(va: usize) -> T {
     unsafe { core::ptr::with_exposed_provenance::<T>(at(va)).read_unaligned() }
 }
 
-/// Adds both detours to `reference::install`'s transaction. `at` maps a VA to its address.
-///
 /// # Safety
 /// `at` must map into the allow-listed exe, whose functions sit at these VAs with these signatures.
 pub unsafe fn enable(
@@ -50,7 +36,7 @@ pub unsafe fn enable(
     transaction: &mut Transaction<'static>,
 ) -> Result<(), detour::Error> {
     AT.get_or_init(|| at);
-    // SAFETY: cdecl with `push ebp; mov ebp,esp` prologues; `0x64d030` pushes (ms), `0x64d064` (kind, ms).
+    // SAFETY: the functions there are cdecl and take (ms) and (kind, ms).
     let (slot, kind) = unsafe {
         (
             core::mem::transmute::<usize, SlotStop>(at(SLOT_STOP)),
@@ -82,10 +68,10 @@ extern "C" fn slot_hook(ms: i32) {
         .call(ms);
 }
 
-/// Listed sounds, and how many have `[+0x24]` = kind. Read without the list's lock, as a snapshot for the log.
+/// Reads without the list's lock: a snapshot is enough for the log.
 fn census(kind: i32) -> (i32, i32) {
     let at = AT.get().expect("enable sets AT before any hook runs");
-    // SAFETY: the exe's own list helpers, cdecl `(list) -> len` and `(list, index) -> entry`, as `0x64ac65` calls them.
+    // SAFETY: the exe's own list helpers, cdecl `(list) -> len` and `(list, index) -> entry`.
     let (len, entry) = unsafe {
         (
             core::mem::transmute::<usize, ListLen>(at(LIST_LEN)),
@@ -98,7 +84,7 @@ fn census(kind: i32) -> (i32, i32) {
         .map(|index| entry(list, index))
         .filter(|&address| address != 0)
         .filter(|&address| {
-            // SAFETY: a live list entry, read at `[+0x24]` as `0x64ac8f` does.
+            // SAFETY: a live list entry holds its kind at `+0x24`.
             let entry_kind = unsafe {
                 core::ptr::with_exposed_provenance::<i32>(address + 0x24).read_unaligned()
             };

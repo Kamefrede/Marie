@@ -1,12 +1,7 @@
-//! Every `DirectSound` buffer the exe makes, so a sound that bypasses `0x696c50` (the movie's) shows its volume too.
+//! Logs every `DirectSound` buffer the exe makes and dumps the bytes written to `dsound/<id>.raw` next to the exe.
 //!
-//! The exe imports only `DSOUND.dll` ordinal 1, `DirectSoundCreate`, at IAT RVA `0x318030`. The hook points the
-//! returned `IDirectSound` at a vtable copy whose `CreateSoundBuffer` and `DuplicateSoundBuffer` wrap each new buffer
-//! the same way. Events: `ds_buffer` (flags, size, format), `ds_volume` (every `SetVolume`), `ds_play`, `ds_stop`,
-//! `ds_position`, and `ds_unlock` (bytes written, peak and sum of squares of the 16-bit samples). Each buffer's written
-//! bytes go to `dsound/<id>.raw` next to the exe, at most `DUMP_BYTES` per buffer, in write order.
-//! `MARIE_RECORDER_DSOUND_FROM_MS=<ms>` holds back the dumps and `ds_unlock` events until `<ms>` of wall time after
-//! the proxy loads, and lifts the dump cap: a long track's end is dumped after minutes of play, nothing before it.
+//! `MARIE_RECORDER_DSOUND_FROM_MS=<ms>` starts the dumps and `ds_unlock` events that long after load, without the size
+//! cap.
 #![allow(unsafe_code)]
 
 use core::ffi::c_void;
@@ -49,9 +44,7 @@ static CREATE: OnceLock<Create> = OnceLock::new();
 static DS_ORIGINAL: OnceLock<[usize; DS_METHODS]> = OnceLock::new();
 
 struct Buffers {
-    /// Our vtable copy's address -> dsound's own vtable.
     originals: HashMap<usize, &'static [usize; BUFFER_METHODS]>,
-    /// dsound's vtable -> our copy, so all buffers of one class share one copy.
     copies: HashMap<usize, &'static [usize; BUFFER_METHODS]>,
     ids: HashMap<usize, u32>,
     dumps: HashMap<usize, (File, u64)>,
@@ -76,7 +69,6 @@ fn dump_cap() -> u64 {
     }
 }
 
-/// Runs in `DllMain`, before the exe makes any `DirectSound` call.
 pub fn attach(exe: &std::path::Path) {
     let folder = exe.with_file_name("dsound");
     let made = std::fs::create_dir_all(&folder).is_ok();
@@ -156,8 +148,7 @@ unsafe fn ds_method<F: Copy>(slot: usize) -> F {
     unsafe { core::mem::transmute_copy::<usize, F>(&methods[slot]) }
 }
 
-/// Points a buffer at the shared copy of its class's vtable and gives it an id (a new one when `fresh`: dsound may
-/// reuse a released buffer's address). Returns the id.
+/// Shares one vtable copy per class. `fresh` forces a new id: dsound may reuse a released buffer's address.
 fn wrap(buffer: *mut *const usize, fresh: bool) -> u32 {
     // SAFETY: a live COM object; its first field is its vtable pointer.
     let vtable = unsafe { buffer.read() }.addr();
@@ -198,8 +189,6 @@ fn wrap(buffer: *mut *const usize, fresh: bool) -> u32 {
     })
 }
 
-/// dsound's own method `slot` for this (wrapped) buffer, and the buffer's id.
-///
 /// # Safety
 /// `F` must be the signature of `IDirectSoundBuffer` method `slot`.
 unsafe fn buffer_method<F: Copy>(buffer: *mut *const usize, slot: usize) -> (F, u32) {
@@ -293,8 +282,8 @@ extern "system" fn query_hook(
     // SAFETY: on success `out` holds an interface on the same buffer.
     let other = unsafe { out.as_ref() }.copied().filter(|_| result >= 0);
     if let Some(other) = other.filter(|other| !other.is_null() && *other != this) {
-        // SAFETY: the interface's first field is a vtable pointer; a buffer interface (IDirectSoundBuffer8) shares
-        // the IDirectSoundBuffer layout. Wrapped only when it is not this pointer, so it gets its own id.
+        // SAFETY: the first field is a vtable pointer, and `IDirectSoundBuffer8` shares the `IDirectSoundBuffer`
+        // layout.
         let other_id = wrap(other, false);
         trace::event(&format!(
             "\"ev\":\"ds_query\",{},\"id\":{id},\"other\":{other_id}",
@@ -350,7 +339,6 @@ extern "system" fn stop_hook(this: *mut *const usize) -> i32 {
     result
 }
 
-/// Peak and sum of squares of little-endian 16-bit samples.
 fn level(bytes: &[u8]) -> (i32, f64) {
     bytes
         .as_chunks::<2>()

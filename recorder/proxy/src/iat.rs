@@ -1,4 +1,3 @@
-//! Import address table patching on the host exe: walk its PE import directory, find `dll!function`, swap the slot.
 #![allow(unsafe_code)]
 #![expect(
     clippy::cast_ptr_alignment,
@@ -29,7 +28,6 @@ pub fn host_base() -> usize {
 pub type TimeFn = extern "system" fn() -> u32;
 pub type DebugStringFn = extern "system" fn(*const u16);
 
-/// Points the host's import of `dll!function` at `replacement` and returns what the slot held before.
 pub fn patch_time_import(dll: &CStr, function: &CStr, replacement: TimeFn) -> Option<TimeFn> {
     // SAFETY: the host module is a loaded 32-bit PE image whose imports the loader has already bound.
     let previous = unsafe { patch_import(host_module(), dll, function, replacement as usize) }?;
@@ -37,7 +35,6 @@ pub fn patch_time_import(dll: &CStr, function: &CStr, replacement: TimeFn) -> Op
     unsafe { core::mem::transmute::<usize, Option<TimeFn>>(previous) }
 }
 
-/// As `patch_time_import`, for an `OutputDebugStringW`-shaped import.
 pub fn patch_debug_string_import(
     dll: &CStr,
     function: &CStr,
@@ -49,15 +46,12 @@ pub fn patch_debug_string_import(
     unsafe { core::mem::transmute::<usize, Option<DebugStringFn>>(previous) }
 }
 
-/// Points the host's import of `dll!function` at the function address `replacement` and returns the slot's old
-/// address. The caller transmutes that back to the import's own signature.
 pub fn patch_address(dll: &CStr, function: &CStr, replacement: usize) -> Option<usize> {
     // SAFETY: as in `patch_time_import`.
     unsafe { patch_import(host_module(), dll, function, replacement) }
 }
 
-/// Points the host's import slot at `rva` (an ordinal-only import has no name to look up) at `replacement` and
-/// returns the slot's old address.
+/// For an ordinal-only import, which has no name to look up.
 pub fn patch_slot(rva: usize, replacement: usize) -> Option<usize> {
     // SAFETY: the caller names a slot of the host's import address table, mapped with the image.
     unsafe { swap_slot(host_module().add(rva).cast_mut(), replacement) }

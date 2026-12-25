@@ -1,5 +1,4 @@
-//! The DLL's one code export, `DllMain`. Every `VERSION.dll` function is a forwarder in `exports.def`: the
-//! loader resolves them straight to the system DLL, so none of our code runs for them.
+//! Every `VERSION.dll` function is a forwarder in `exports.def`, so `DllMain` is the only code export.
 #![allow(unsafe_code)]
 
 use core::ffi::c_void;
