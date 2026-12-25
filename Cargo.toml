@@ -15,6 +15,8 @@ unsafe_code = "forbid"
 all = { level = "deny", priority = -1 }
 pedantic = { level = "deny", priority = -1 }
 nursery = { level = "deny", priority = -1 }
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
 
 # Line tables keep backtraces readable at a third of full debuginfo's link and vita-elf-create cost.
 [profile.dev]

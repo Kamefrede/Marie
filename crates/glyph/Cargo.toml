@@ -13,6 +13,8 @@ unsafe_op_in_unsafe_fn = "deny"
 all = { level = "deny", priority = -1 }
 pedantic = { level = "deny", priority = -1 }
 nursery = { level = "deny", priority = -1 }
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
 undocumented_unsafe_blocks = "deny"
 
 # The desktop compiles freetype-sys's bundled FreeType. The Vita links VitaSDK's stock libfreetype.a, found through
