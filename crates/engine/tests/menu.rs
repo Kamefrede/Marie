@@ -148,6 +148,7 @@ impl Pictures for Menu {
             "screen/menu/frame.dzi" => FRAME_TEXTURE,
             "screen/menu/save_o.dzi" => SAVE_FOCUS_TEXTURE,
             "screen/menu/title_o.dzi" => 52,
+            "screen/menu/qload_o.dzi" => 53,
             _ => return Err(format!("no screen picture {path}")),
         };
         Ok(Some(Layer {
@@ -921,6 +922,40 @@ fn quick(
         engine.file_io(store, pictures);
     }
     assert!(engine.menu.is_none());
+}
+
+/// Without a quick save the button takes no tap, so the menu stays open; the first quick save brings it back.
+#[test]
+fn quick_load_is_dead_until_there_is_a_quick_save() {
+    let exec = exec();
+    let mut engine = at_page_wait(&exec);
+    let mut pictures = WithFile::default();
+    let mut store = saves::slot::Memory {
+        frame: Some(blank_thumbnail()),
+        ..saves::slot::Memory::default()
+    };
+    let qload = Input::Tap { x: 480.0, y: 30.0 };
+    let qsave = Input::Tap { x: 280.0, y: 30.0 };
+    engine.step(&mut Ignore, &mut pictures).unwrap();
+    engine.file_io(&mut store, &mut pictures);
+
+    input(&mut engine, Input::Menu);
+    steps(&mut engine, 1);
+    input(&mut engine, qload);
+    steps(&mut engine, CLOSE_FRAMES);
+    assert!(engine.menu.is_some(), "a grey button closes nothing");
+    let faint = |layer: &Layer| (0.29..0.31).contains(&layer.opacity.to);
+    let words = engine.scene.layers.iter().filter(|layer| faint(layer));
+    assert_eq!(words.count(), 1, "its word stays, faint");
+    input(&mut engine, Input::Cancel);
+    steps(&mut engine, CLOSE_FRAMES);
+
+    quick(&mut engine, &mut store, &mut pictures, qsave);
+    steps(&mut engine, 16);
+    input(&mut engine, Input::Confirm);
+    steps(&mut engine, 16);
+    quick(&mut engine, &mut store, &mut pictures, qload);
+    assert!(engine.yes_no.is_some(), "it asks now");
 }
 
 /// The newest quick save's file goes bad while the question stands, or before it is asked: either way the page stays

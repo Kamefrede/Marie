@@ -2,9 +2,9 @@
 //! buttons over the story, which runs on under it. What a picked button does is the engine's.
 
 use scene::screen::Paint;
-use scene::{Ease, Layer, Micros, Tween};
+use scene::{Content, Ease, Layer, Micros, Tween};
 
-use crate::dialog::{Buttons, Dialog};
+use crate::dialog::{self, Buttons, Dialog};
 use crate::title_screen::layer;
 use crate::{Input, Pictures, SystemSe};
 
@@ -12,6 +12,19 @@ pub const SVG: &str = "screen/menu/menu.svg";
 /// The close fade: every menu window shares one alpha, `2^(-10 t / 300 ms)` (screens-8, frames 2181-2183).
 const CLOSE: Micros = 300_000;
 const ORIGIN: [f32; 2] = [0.0, 0.0];
+/// The bar's picture, every button's word painted into it, and the focused quick load's word alone.
+const FRAME: &str = "./frame.png";
+const QLOAD_WORD: &str = "./qload_o.png";
+/// The quick load's word in [`FRAME`], in its pixels: the word spans about x 430 to 522 and y 38 to 62.
+const QLOAD_BOX: [f32; 4] = [424.0, 32.0, 528.0, 68.0];
+/// The bar's rows just above and below the word, stretched over it.
+const BARE_ROWS: f32 = 2.0;
+/// What is left of the word while no quick save is there to load. Ours: the PC's looks alive and does nothing.
+const GREY: f32 = 0.3;
+/// Where `menu.svg` puts [`QLOAD_WORD`] and how wide, in its units, and what its root scales them by.
+const WORD_AT: [f32; 2] = [428.0, 36.0];
+const WORD_WIDTH: f32 = 96.0;
+const MENU_SCALE: f32 = 0.8;
 
 /// A menu button, from its `<name>_btn` id, in the bar's order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,6 +81,8 @@ impl Command {
 }
 
 pub struct Menu {
+    /// Whether there is a quick save to load: without one the button is grey, and no input reaches it.
+    quick_load: bool,
     dialog: Option<Dialog>,
     /// The dialog [`Ahead`] loaded, taken on the first draw.
     ready: Option<Dialog>,
@@ -165,8 +180,9 @@ impl Ahead {
 
     /// A menu to open on the dialog `ahead` already loaded, or one that loads its own.
     #[must_use]
-    pub fn open(ahead: Option<&Self>) -> Menu {
+    pub fn open(ahead: Option<&Self>, quick_load: bool) -> Menu {
         Menu {
+            quick_load,
             ready: ahead.and_then(|ahead| ahead.dialog.clone()),
             ..Menu::default()
         }
@@ -176,6 +192,7 @@ impl Ahead {
 impl Default for Menu {
     fn default() -> Self {
         Self {
+            quick_load: true,
             dialog: None,
             ready: None,
             buttons: Buttons::new([], None, 0),
@@ -251,11 +268,16 @@ impl Menu {
         let command = match input {
             Input::Hover { x, y } => {
                 let over = dialog.hits(ORIGIN, x, y).find_map(Command::of);
+                let over = over.filter(|&command| self.takes(command));
                 self.buttons.hover(time, over);
                 return None;
             }
             Input::Back | Input::Forward | Input::Left | Input::Right => {
-                let stops: Vec<Command> = dialog.tab_stops().filter_map(Command::of).collect();
+                let stops: Vec<Command> = dialog
+                    .tab_stops()
+                    .filter_map(Command::of)
+                    .filter(|&command| self.takes(command))
+                    .collect();
                 let moves = self.buttons.step(time, &stops, input.forward());
                 return moves.then_some(SystemSe::Focus);
             }
@@ -284,11 +306,17 @@ impl Menu {
                 return None;
             }
         };
-        if input == Input::Confirm && command.is_none() {
+        if input == Input::Confirm && command.is_none()
+            || command.is_some_and(|command| !self.takes(command))
+        {
             return None;
         }
         self.closed = Some((command, time));
         command.map_or(Some(SystemSe::Check), Command::sound)
+    }
+
+    fn takes(&self, command: Command) -> bool {
+        self.quick_load || command != Command::QLoad
     }
 
     fn state(&self, id: &str, time: Micros) -> (&'static str, f32) {
@@ -347,10 +375,12 @@ impl Menu {
         let placed = dialog.resolve(|id| self.state(id, time));
         let mut waiting = false;
         let mut resident = Vec::new();
-        for placed in &placed {
-            let Paint::Picture(href) = placed.paint else {
-                continue;
-            };
+        let word = (!self.quick_load).then_some(QLOAD_WORD);
+        let shown = placed.iter().filter_map(|placed| match placed.paint {
+            Paint::Picture(href) => Some(href),
+            _ => None,
+        });
+        for href in shown.chain(word) {
             let path = dialog.picture(href);
             if resident.iter().any(|(loaded, _)| *loaded == path) {
                 continue;
@@ -369,6 +399,52 @@ impl Menu {
         (self.layers_at(time), opens)
     }
 
+    /// The bar, `frame`, with its quick load's word, the picture `word`, grey. The bar lets the story through, so nothing may lie over it: the
+    /// word is cut out, the bare rows beside it fill the hole, and the word alone comes back faint.
+    fn without_quick_load(&self, frame: Layer, word: &str, alpha: f32) -> Vec<Layer> {
+        let Content::Picture(tiles) = &frame.content else {
+            return vec![frame];
+        };
+        let [left, top, right, bottom] = QLOAD_BOX;
+        let middle = f32::midpoint(top, bottom);
+        let fill = |bare: f32, from: f32| {
+            let stretch = (middle - top) / BARE_ROWS;
+            let [scale_x, scale_y] = frame.scale;
+            let [x, y] = frame.offset;
+            Layer {
+                scale: [scale_x, scale_y * stretch],
+                offset: [x, stretch.mul_add(-bare, from).mul_add(scale_y, y)],
+                content: Content::Part {
+                    tiles: tiles.clone(),
+                    part: [left, bare, right, bare + BARE_ROWS],
+                },
+                ..frame.clone()
+            }
+        };
+        let above = fill(top - BARE_ROWS / 2.0, top);
+        let below = fill(bottom - BARE_ROWS / 2.0, middle);
+        let faint = self
+            .resident
+            .iter()
+            .find(|(path, _)| *path == word)
+            .map(|(_, picture)| Layer {
+                scale: picture
+                    .scale
+                    .map(|scale| scale * WORD_WIDTH * dialog::SCALE * MENU_SCALE),
+                offset: dialog::to_display(WORD_AT.map(|units| units * MENU_SCALE)),
+                opacity: Tween::constant(GREY * alpha),
+                ..picture.clone()
+            });
+        let holed = Layer {
+            content: Content::Holed {
+                tiles: tiles.clone(),
+                hole: QLOAD_BOX,
+            },
+            ..frame.clone()
+        };
+        [holed, above, below].into_iter().chain(faint).collect()
+    }
+
     /// The menu's layers as they show at `time`, a time the last [`Menu::draw`]'s frame shows.
     #[must_use]
     pub fn layers_at(&self, time: Micros) -> Vec<Layer> {
@@ -385,13 +461,18 @@ impl Menu {
                 };
                 let path = dialog.picture(href);
                 let (_, picture) = self.resident.iter().find(|(loaded, _)| *loaded == path)?;
-                Some(layer(
+                let shown = layer(
                     placed,
                     placed.rect,
                     Tween::constant(placed.opacity * alpha),
                     picture.clone(),
-                ))
+                );
+                if self.quick_load || href != FRAME {
+                    return Some(vec![shown]);
+                }
+                Some(self.without_quick_load(shown, &dialog.picture(QLOAD_WORD), alpha))
             })
+            .flatten()
             .collect()
     }
 }

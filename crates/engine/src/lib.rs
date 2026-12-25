@@ -1411,6 +1411,8 @@ pub struct Engine<'a> {
     comment: Option<String>,
     /// A quick save or load the menu asked for, done by the next [`Engine::file_io`].
     quick: Option<Quick>,
+    /// Whether the store holds a quick save, once [`Engine::file_io`] has looked: the menu's Q.LOAD is grey without one.
+    quick_saved: Option<bool>,
     /// Set by the input that opens the menu, while the display still holds the story's frame: the platform captures
     /// that frame for a save's thumbnail before the next step, then clears it.
     pub wants_thumbnail: bool,
@@ -2319,6 +2321,7 @@ impl<'a> Engine<'a> {
             unsettled: None,
             comment: None,
             quick: None,
+            quick_saved: None,
             wants_thumbnail: false,
             backlog_screen: None,
             backlog_opening: backlog_screen::Opening::First,
@@ -3143,7 +3146,8 @@ impl<'a> Engine<'a> {
             let right_click = input == Input::Menu && self.pad == Pad::Pc;
             if saves || (self.at_film() && !right_click) {
                 self.play(Audio::System(SystemSe::Check), sink);
-                self.menu = Some(menu::Ahead::open(self.menu_ahead.as_ref()));
+                let quick_load = self.quick_saved.unwrap_or(true);
+                self.menu = Some(menu::Ahead::open(self.menu_ahead.as_ref(), quick_load));
                 self.wants_thumbnail = saves;
             }
             return true;
@@ -4929,6 +4933,7 @@ impl<'a> Engine<'a> {
             self.tell_unwritten(error);
             return;
         }
+        self.quick_saved = Some(true);
         self.unsettled = Some(Unsettled::Quick(pressed));
         self.settle_writes(store);
     }
@@ -5337,6 +5342,11 @@ impl<'a> Engine<'a> {
     pub fn file_io(&mut self, store: &mut impl saves::slot::Store, pictures: &mut impl Pictures) {
         self.settle_writes(store);
         self.store_due_system(store);
+        if self.quick_saved.is_none() && store.ready(&[]) {
+            // A folder that does not list keeps the button alive: its press tells the player.
+            let newest = saves::slot::newest(store, saves::slot::Kind::Quick);
+            self.quick_saved = Some(!matches!(newest, Ok(None)));
+        }
         // A save waits for the thumbnail the platform is still making rather than store an older one.
         let thumbnail_due = store.thumbnail_due();
         match self.quick.take() {
