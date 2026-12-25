@@ -71,8 +71,8 @@ def menu_visit(rng, at, first):
         return button("load", [(60, "pagenext"), (90, "pageprev"), (130, "cancel")]), at + 200
     if kind == "qsave":
         return button("qsave"), at + 90
-    # The question's Yes; before a quick save the button is grey and the confirm turns a page.
-    return button("qload", [(40, "confirm")]), at + 200
+    # With no quick save the button is dead and the confirm opens the menu's first screen, Save: the cancels leave it.
+    return button("qload", [(40, "confirm"), (110, "cancel"), (140, "cancel"), (160, "confirm")]), at + 200
 
 
 def inputs(mode, seed, frames):
