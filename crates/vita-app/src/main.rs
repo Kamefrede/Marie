@@ -3807,7 +3807,8 @@ mod vita {
             }
             let texted = process_time_us();
             if draw {
-                submit_baking(&mut engine, loader, &mut copy_dump, frame, &list)?;
+                bake_ahead(&mut engine, loader, started)?;
+                submit_listing_unbaked(&mut engine, loader, &mut copy_dump, frame, &list)?;
             }
             let submitted = process_time_us();
             let marks = [started, stepped, typeset, texted, submitted];
@@ -3837,17 +3838,34 @@ mod vita {
         ))
     }
 
-    /// Bakes the next copy the lookahead asked for, draws `frame`, and lists a picture drawn without its copy as missing.
-    fn submit_baking(
+    /// How much of a frame's own time may be gone before the next bake for a page that waits. A bake costs 1.5 to 5 ms
+    /// here and again up to 1 ms in the submit, so the last one still ends well within the frame.
+    const BAKING_US: u64 = 12_000;
+
+    /// Bakes the next copy the lookahead asked for, and while a high skip's page waits for its copies as many as the
+    /// frame begun at `started` has time for.
+    fn bake_ahead(
+        engine: &mut Engine<'_>,
+        loader: &mut Loader,
+        started: u64,
+    ) -> Result<(), String> {
+        while let Some((texture, filter)) = engine.bake_ahead() {
+            loader.bake_ahead(texture, filter)?;
+            if !engine.page_awaits_bakes() || process_time_us() - started >= BAKING_US {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Draws `frame`, and lists a picture drawn without its copy as missing.
+    fn submit_listing_unbaked(
         engine: &mut Engine<'_>,
         loader: &mut Loader,
         copy_dump: &mut Option<CopyDump>,
         frame: u64,
         list: &gfx::DrawList,
     ) -> Result<(), String> {
-        if let Some((texture, filter)) = engine.bake_ahead() {
-            loader.bake_ahead(texture, filter)?;
-        }
         loader.submit(list)?;
         let unbaked = loader
             .renderer

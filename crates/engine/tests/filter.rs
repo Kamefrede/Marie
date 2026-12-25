@@ -78,6 +78,34 @@ impl Pictures for Fixed {
     }
 }
 
+/// The tiles of [`Tiled`]'s picture.
+const TILES: u32 = 35;
+
+struct Tiled;
+
+impl Pictures for Tiled {
+    fn picture(&mut self, _: &str) -> Result<Option<Layer>, String> {
+        let mut layer = picture(BACK);
+        let Content::Picture(tiles) = &mut layer.content else {
+            unreachable!("a picture's content");
+        };
+        let tile = tiles[0];
+        tiles.extend((1..TILES).map(|at| Tile {
+            texture: TextureId(100 + at),
+            ..tile
+        }));
+        Ok(Some(layer))
+    }
+
+    fn mask(&mut self, name: &str) -> Result<Option<scene::Mask>, MaskError> {
+        Err(MaskError::Failed(format!("no mask {name}")))
+    }
+
+    fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
+        Fixed.screen(path)
+    }
+}
+
 struct Quiet;
 
 impl Sink for Quiet {
@@ -278,4 +306,45 @@ fn a_high_skip_shows_a_filtered_scene_once_its_tiles_are_baked() {
     }
     assert!(shown > 0, "no filter drawn");
     assert!(unbaked.is_empty(), "drawn before baked: {unbaked:?}");
+}
+
+/// How many frames after the skip is let go a filtered scene of `TILES` tiles shows, when the platform has time for
+/// `a_frame` bakes, and the most bakes it was asked for in one frame.
+fn frames_to_land(a_frame: usize) -> (u64, usize) {
+    let mut steps = vec![Step::Tag("<cg src='p' time='0'>"), Step::Pause];
+    steps.extend((0..40).map(|_| Step::Pause));
+    steps.push(Step::Filter(false, "inv 100"));
+    steps.extend((0..200).map(|_| Step::Pause));
+    let exec = exec(&steps);
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    engine.run.mode = engine::Mode::Play;
+    engine.set_config("SkipMode", "all".to_owned());
+    engine.set_config("SkipSpeedHigh", "TRUE".to_owned());
+    let mut most = 0;
+    for frame in 0..100 {
+        engine.skip.held = (10..20).contains(&frame);
+        let list = engine.step(&mut Quiet, &mut Tiled).unwrap();
+        let filtered = |program: &Program| matches!(program, Program::Filtered { .. });
+        if drawn(&list).iter().any(|(_, program)| filtered(program)) {
+            return (frame - 10, most);
+        }
+        let mut baked = 0;
+        while engine.bake_ahead().is_some() {
+            baked += 1;
+            if !engine.page_awaits_bakes() || baked == a_frame {
+                break;
+            }
+        }
+        most = most.max(baked);
+    }
+    panic!("no filter drawn");
+}
+
+/// A page a high skip lands on asks for bakes until its copies are made, so it comes as soon as the platform has time.
+#[test]
+fn a_high_skips_page_waits_no_longer_than_its_bakes_take() {
+    let (one, _) = frames_to_land(1);
+    let (four, most) = frames_to_land(4);
+    assert_eq!(most, 4);
+    assert_eq!(one - four, u64::from(TILES - TILES.div_ceil(4)));
 }

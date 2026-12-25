@@ -1173,6 +1173,16 @@ impl FrameTimes {
     }
 }
 
+/// Bakes the next copy the lookahead asked for, and all of those a high skip's page waits for.
+fn bake_ahead(engine: &mut Engine<'_>, loader: &mut Loader) {
+    while let Some((texture, filter)) = engine.bake_ahead() {
+        loader.bake_ahead(texture, filter);
+        if !engine.page_awaits_bakes() {
+            break;
+        }
+    }
+}
+
 fn run(
     data4: &Path,
     out: &Path,
@@ -1233,9 +1243,7 @@ fn run(
             inner: &mut writer,
         };
         let mut list = engine.step(&mut sink, &mut loader)?;
-        if let Some((texture, filter)) = engine.bake_ahead() {
-            loader.bake_ahead(texture, filter);
-        }
+        bake_ahead(&mut engine, &mut loader);
         engine.file_io(&mut store, &mut loader);
         // `file_io` can load a save after the step built `list`, which still draws what stood before it.
         loader.end_frame(engine.textures().chain(list.textures()));

@@ -25,7 +25,8 @@ use winit::window::{Window, WindowId};
 use output::Output;
 
 use crate::{
-    Loader, Options, TextLog, archives, capture_and_file_io, load_system, sound, start, summarise,
+    Loader, Options, TextLog, archives, bake_ahead, capture_and_file_io, load_system, sound, start,
+    summarise,
 };
 
 const TITLE: &str = "marie";
@@ -160,9 +161,7 @@ pub fn run(
         capture_and_file_io(&mut engine, &mut store, &mut loader)?;
         text.open_backlog(&exec, &mut engine)?;
         let mut list = engine.step(&mut Silent, &mut loader)?;
-        if let Some((texture, filter)) = engine.bake_ahead() {
-            loader.bake_ahead(texture, filter);
-        }
+        bake_ahead(&mut engine, &mut loader);
         engine.file_io(&mut store, &mut loader);
         // `file_io` can load a save after the step built `list`, which still draws what stood before it.
         loader.end_frame(engine.textures().chain(list.textures()));

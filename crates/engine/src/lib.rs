@@ -966,6 +966,8 @@ impl Back {
 struct BakesAhead {
     queue: VecDeque<(TextureId, gfx::Filter)>,
     offered: HashSet<(TextureId, gfx::Filter)>,
+    /// How many of the queue's first bakes a page is kept off the screen for.
+    awaited: usize,
 }
 
 impl BakesAhead {
@@ -973,6 +975,14 @@ impl BakesAhead {
         if self.offered.insert(bake) {
             self.queue.push_back(bake);
         }
+    }
+
+    /// Whether `bake` was handed out; one still queued counts as awaited.
+    fn handed_out(&mut self, bake: (TextureId, gfx::Filter)) -> bool {
+        self.offer(bake);
+        let queued = self.queue.iter().position(|each| *each == bake);
+        self.awaited = self.awaited.max(queued.map_or(0, |at| at + 1));
+        queued.is_none()
     }
 }
 
@@ -3761,6 +3771,7 @@ impl<'a> Engine<'a> {
     ) -> Result<DrawList, String> {
         let started = Instant::now();
         self.times = StepTimes::default();
+        self.bakes.awaited = 0;
         let time = frame_time(self.frame);
         self.hide_idle_pointer(time, sink)?;
         self.end_logo(time, sink);
@@ -6424,9 +6435,7 @@ impl<'a> Engine<'a> {
                 continue;
             };
             for tile in layer.tiles() {
-                let bake = (tile.texture, filter);
-                self.bakes.offer(bake);
-                baked &= !self.bakes.queue.contains(&bake);
+                baked &= self.bakes.handed_out((tile.texture, filter));
             }
         }
         baked
@@ -6435,7 +6444,14 @@ impl<'a> Engine<'a> {
     /// The next picture tile to bake through its filter ahead of the switch that draws it
     /// ([`gfx::Renderer::bake_ahead`]): one a frame, as the lookahead found them.
     pub fn bake_ahead(&mut self) -> Option<(TextureId, gfx::Filter)> {
+        self.bakes.awaited = self.bakes.awaited.saturating_sub(1);
         self.bakes.queue.pop_front()
+    }
+
+    /// Whether a high skip's page stays off the screen until [`Engine::bake_ahead`] has handed out more bakes: the
+    /// platform then takes as many a frame as the frame has time for.
+    pub const fn page_awaits_bakes(&self) -> bool {
+        self.bakes.awaited > 0
     }
 
     /// The scene commands the script issues over the next messages, one run for each branch at a choice, and whether one
