@@ -139,6 +139,9 @@ mod vita {
     /// The cores an exact copy is decoded on, a thread each: one alone takes a background 715 ms (exact-7), past a load's
     /// black.
     const EXACT_CORES: [i32; 3] = [CORE_2, CORE_1, CORE_0];
+    /// The evicted pictures' bytes a frame frees: the kernel's free and GXM's unmap took 0.5 to 0.7 ms a MiB, 21 to 34 ms
+    /// in the frames that freed 40 to 52 MiB (session 4, `06-skip-high`).
+    const FREED_A_FRAME: usize = 4 << 20;
     /// The DZI grid's cell pitch in texels.
     const DZI_PITCH: u32 = 256;
     const CHUNK: u32 = 256 * 1024;
@@ -918,7 +921,7 @@ mod vita {
                 shown
             });
             self.frame += 1;
-            self.free_fenced()
+            self.free_fenced(wanted > 0)
         }
 
         fn forget_evicted(&mut self, evicted: Vec<String>) {
@@ -972,11 +975,16 @@ mod vita {
         /// Frees the evicted textures the GPU no longer reads, on every frame, drawn or not: a run of undrawn frames
         /// would otherwise hold their memory while the residency counts it free. The renderer's `submit` waits for the
         /// GPU before it draws, so every frame before the last drawn one is done.
-        fn free_fenced(&mut self) -> Result<(), String> {
+        /// A frame frees [`FREED_A_FRAME`] and leaves the rest to the next ones, unless a load found no memory (`wanted`)
+        /// or the loads under way do not fit beside what is still to free.
+        fn free_fenced(&mut self, wanted: bool) -> Result<(), String> {
             let Some(completed) = self.drawn.and_then(|drawn| drawn.checked_sub(1)) else {
                 return Ok(());
             };
-            for texture in self.residency.fenced(completed) {
+            let held = platform_vita::texture_stats().main + self.residency.loading();
+            let short = wanted || held > self.residency.budget();
+            let bytes = if short { usize::MAX } else { FREED_A_FRAME };
+            for texture in self.residency.fenced_up_to(completed, bytes) {
                 self.renderer
                     .free(texture)
                     .map_err(|error| error.to_string())?;

@@ -228,3 +228,42 @@ fn what_a_loads_frame_still_draws_is_freed_only_after_that_frame() {
     assert_eq!(residency.fenced(0), [], "frame 1 draws it");
     assert_eq!(residency.fenced(1), [film]);
 }
+
+/// A film's or a save's end leaves tens of MiB to free at once, 0.5 to 0.7 ms a MiB on the Vita. A frame frees a few
+/// pictures and the next ones the rest; a load short of memory gets them all.
+#[test]
+fn evicted_pictures_are_freed_a_few_a_frame_unless_memory_is_short() {
+    let evicted = || {
+        let mut residency = Residency::new(8 * PICTURE);
+        for number in 0..8 {
+            residency.insert(
+                &number.to_string(),
+                PICTURE,
+                vec![TextureId(number), TextureId(100 + number)],
+                0,
+            );
+        }
+        residency.end_frame(1, []);
+        assert_eq!(residency.make_room(8 * PICTURE).len(), 8);
+        residency
+    };
+    let mut residency = evicted();
+    let mut freed = Vec::new();
+    for _ in 0..4 {
+        let textures = residency.fenced_up_to(1, 2 * PICTURE);
+        assert_eq!(textures.len(), 2 * 2, "two pictures of two textures");
+        freed.extend(textures);
+    }
+    assert_eq!(residency.fenced_up_to(1, 2 * PICTURE), []);
+    freed.sort_unstable_by_key(|texture| texture.0);
+    freed.dedup();
+    assert_eq!(freed.len(), 16, "each once");
+
+    let mut residency = evicted();
+    assert_eq!(
+        residency.fenced_up_to(1, 1).len(),
+        2,
+        "one picture at least"
+    );
+    assert_eq!(residency.fenced(1).len(), 7 * 2);
+}

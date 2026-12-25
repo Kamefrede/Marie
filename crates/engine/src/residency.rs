@@ -47,6 +47,14 @@ impl Exact {
     }
 }
 
+/// What an evicted picture or exact copy leaves to free.
+struct Retired {
+    /// The last frame that could have drawn it.
+    fence: u64,
+    bytes: usize,
+    textures: Vec<TextureId>,
+}
+
 struct Entry {
     key: String,
     bytes: usize,
@@ -77,7 +85,7 @@ pub struct Residency {
     /// Keys asked for in the current frame.
     asked: BTreeSet<String>,
     /// Retired textures with the frame the GPU must have finished before they are freed.
-    retired: Vec<(u64, Vec<TextureId>)>,
+    retired: Vec<Retired>,
     /// The last frame [`Residency::end_frame`] ended; keys used on it are still referenced.
     last: Option<u64>,
     skipping: bool,
@@ -91,7 +99,7 @@ pub struct Residency {
     /// [`Residency::take_exact_dropped`].
     exact_dropped: Vec<String>,
     /// The evicted exact copies' textures the caller still draws under their pictures' ids, as in `retired`.
-    exact_swapped: Vec<(u64, Vec<TextureId>)>,
+    exact_swapped: Vec<Retired>,
     /// Counts the times retired textures were handed out to free, so a refused copy is tried again only after one.
     frees: u64,
 }
@@ -133,6 +141,12 @@ impl Residency {
         self.exact
     }
 
+    /// The most bytes the resident and loading keys take.
+    #[must_use]
+    pub const fn budget(&self) -> usize {
+        self.budget
+    }
+
     /// The bytes every resident key takes.
     #[must_use]
     pub const fn resident(&self) -> usize {
@@ -161,7 +175,7 @@ impl Residency {
             self.pin_ahead(key);
             return true;
         }
-        let loading: usize = self.loading.values().sum();
+        let loading = self.loading();
         if self.kept() + loading + bytes > self.budget {
             return false;
         }
@@ -246,7 +260,7 @@ impl Residency {
         let counted = self.entries[slot]
             .as_ref()
             .is_some_and(|entry| entry.copies.contains(&(texture, filter)));
-        let loading: usize = self.loading.values().sum();
+        let loading = self.loading();
         if !counted && self.kept() + loading + bytes > self.budget {
             return false;
         }
@@ -415,7 +429,7 @@ impl Residency {
                 Exact::Decoding(bytes) => bytes,
                 Exact::None | Exact::Resident { .. } => 0,
             });
-        self.loading.values().sum::<usize>() + decoding.sum::<usize>()
+        self.loading() + decoding.sum::<usize>()
     }
 
     /// Records `key`'s exact copy as decoded and uploaded in `textures`, taking the bytes [`Residency::admit_exact`]
@@ -537,7 +551,7 @@ impl Residency {
             }
         }
         // Room for a load is made as it is asked for, not once its bytes are in.
-        let loading: usize = self.loading.values().sum();
+        let loading = self.loading();
         let mut evicted = self.evict_undrawn_to(self.budget.saturating_sub(loading));
         let screen = self.budget.saturating_sub(self.asked_loading);
         evicted.extend(self.evict_ahead_to(screen));
@@ -645,16 +659,32 @@ impl Residency {
             .map(|(slot, _)| slot)
     }
 
+    /// The bytes of the loads under way.
+    #[must_use]
+    pub fn loading(&self) -> usize {
+        self.loading.values().sum()
+    }
+
     /// The retired textures the GPU no longer reads once it finished frame `completed`; the caller frees them.
     pub fn fenced(&mut self, completed: u64) -> Vec<TextureId> {
-        let (free, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.retired)
-            .into_iter()
-            .partition(|(fence, _)| *fence <= completed);
-        self.retired = keep;
-        self.frees += u64::from(!free.is_empty());
-        free.into_iter()
-            .flat_map(|(_, textures): (u64, Vec<TextureId>)| textures)
-            .collect()
+        self.fenced_up_to(completed, usize::MAX)
+    }
+
+    /// The first of [`Residency::fenced`]'s textures: pictures until `bytes` are reached, one at least. The others wait
+    /// for the next call.
+    pub fn fenced_up_to(&mut self, completed: u64, bytes: usize) -> Vec<TextureId> {
+        let mut handed = 0;
+        let mut textures = Vec::new();
+        self.retired.retain_mut(|retired| {
+            if retired.fence > completed || handed >= bytes {
+                return true;
+            }
+            handed += retired.bytes;
+            textures.append(&mut retired.textures);
+            false
+        });
+        self.frees += u64::from(!textures.is_empty());
+        textures
     }
 
     /// Evicts `slot`'s exact copy, its textures retired as of the last frame the key was used once
@@ -667,7 +697,11 @@ impl Residency {
             std::mem::replace(&mut entry.exact, Exact::None)
         {
             self.resident -= bytes;
-            self.exact_swapped.push((entry.used, textures));
+            self.exact_swapped.push(Retired {
+                fence: entry.used,
+                bytes,
+                textures,
+            });
             self.exact_dropped.push(entry.key.clone());
         }
     }
@@ -698,12 +732,20 @@ impl Residency {
             Exact::Decoding(_) => self.exact_dropped.push(entry.key.clone()),
             Exact::Resident { bytes, textures } => {
                 self.resident -= bytes;
-                self.retired.push((fence, textures));
+                self.retired.push(Retired {
+                    fence,
+                    bytes,
+                    textures,
+                });
                 self.exact_dropped.push(entry.key.clone());
             }
         }
         // The platform frees a picture's copies with the picture.
-        self.retired.push((fence, entry.textures));
+        self.retired.push(Retired {
+            fence,
+            bytes: entry.bytes,
+            textures: entry.textures,
+        });
         Some(entry.key)
     }
 
