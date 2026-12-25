@@ -218,6 +218,16 @@ fn started() -> Pad {
 }
 
 #[test]
+fn circle_confirms_and_cross_cancels_where_the_system_confirms_on_circle() {
+    let mut pad = Pad::new(true);
+    assert_eq!(pad.frame(0, &held(&[0]), true), []);
+    assert_eq!(
+        pad.frame(33, &held(&[CIRCLE, 0, CROSS, 0]), true),
+        [Input::Confirm, Input::Cancel]
+    );
+}
+
+#[test]
 fn presses_inside_one_slow_frame_count_once_each_and_in_order() {
     let mut pad = started();
     let slow = held(&[0, CROSS, CROSS, 0, TRIANGLE, 0, CROSS, CROSS]);
