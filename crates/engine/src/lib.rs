@@ -571,6 +571,12 @@ pub trait Pictures {
     fn exact_pending(&mut self) -> bool {
         false
     }
+
+    /// Whether the platform bakes what [`Engine::bake_ahead`] hands out, so a page may wait for its filtered copies. The
+    /// default bakes none: a page waits for none.
+    fn bakes_ahead(&self) -> bool {
+        false
+    }
 }
 
 /// Where a lookahead run stopped.
@@ -969,7 +975,7 @@ impl Back {
 }
 
 /// Picture tiles the lookahead saw coming under a filter, which [`Engine::bake_ahead`] hands out one a frame so the
-/// switch's frame bakes nothing; `offered` holds every pair queued, so none comes twice.
+/// switch waits for none; `offered` holds every pair queued, so none comes twice.
 #[derive(Default)]
 struct BakesAhead {
     queue: VecDeque<(TextureId, gfx::Filter)>,
@@ -6499,7 +6505,7 @@ impl<'a> Engine<'a> {
     }
 
     /// Whether every copy `layers` draw through a filter is baked or handed out ([`Engine::bake_ahead`]), queueing
-    /// those never asked for. A scene a high skip shows waits for them, so its first frame bakes nothing.
+    /// those never asked for. A scene waits for them, so its first frame bakes nothing.
     pub fn copies_baked(&mut self, layers: &[Layer]) -> bool {
         let mut baked = true;
         for layer in layers {
@@ -6524,7 +6530,7 @@ impl<'a> Engine<'a> {
         self.bakes.queue.pop_front()
     }
 
-    /// Whether a high skip's page stays off the screen until [`Engine::bake_ahead`] has handed out more bakes: the
+    /// Whether a page stays off the screen until [`Engine::bake_ahead`] has handed out more bakes: the
     /// platform then takes as many a frame as the frame has time for.
     pub const fn page_awaits_bakes(&self) -> bool {
         self.bakes.awaited > 0
@@ -7922,7 +7928,9 @@ impl<'a> Engine<'a> {
                     .map_or(time, |&start| start.min(time)),
                 _ => time,
             };
-            if !self.apply_one(start, &mut Silent, pictures) {
+            if !self.held_copies_baked(start, pictures)
+                || !self.apply_one(start, &mut Silent, pictures)
+            {
                 return;
             }
             self.restore_starts.pop_front();
@@ -7936,8 +7944,98 @@ impl<'a> Engine<'a> {
         // page message in the 115 s the box stood).
         while !(self.yes_no.is_some() && self.asking == Ask::NextChoice)
             && (self.pass_picture(time, sink)
-                || !self.waits_for_passed() && self.apply_one(time, sink, pictures))
+                || !self.waits_for_passed()
+                    && self.held_copies_baked(time, pictures)
+                    && self.apply_one(time, sink, pictures))
         {}
+    }
+
+    /// Whether the scene the held commands leave can be drawn with no filtered copy left to bake: they wait for the
+    /// copies as for the pictures. One whose picture still loads is asked again once it is in. A high skip keeps the
+    /// last whole scene on screen for that ([`Engine::thaw`]), and the jump to the next choice draws none.
+    fn held_copies_baked(&mut self, time: Micros, pictures: &mut impl Pictures) -> bool {
+        let filters = self.chara_filter.is_some()
+            || self.cg_filter.is_some()
+            || self
+                .held
+                .iter()
+                .any(|command| matches!(command, Command::Filter { .. }));
+        let jumps = self.skip.on && self.skip.reach == Reach::Choice;
+        if !filters
+            || !pictures.bakes_ahead()
+            || self.flies()
+            || jumps
+            || self.passing.frozen.is_some()
+        {
+            return true;
+        }
+        let layers = self.held_scene(time, pictures);
+        self.copies_baked(&layers)
+    }
+
+    /// The pictures under a filter once the held commands apply, but for those that still load.
+    fn held_scene(&self, time: Micros, pictures: &mut impl Pictures) -> Vec<Layer> {
+        let mut back = self
+            .back
+            .as_ref()
+            .map_or_else(Vec::new, |back| back.layers(time, None));
+        let mut charas: BTreeMap<&str, Layer> = self
+            .charas
+            .iter()
+            .map(|chara| (chara.name.as_str(), chara.shown.clone()))
+            .collect();
+        let (mut back_filter, mut chara_filter) = (self.cg_filter, self.chara_filter);
+        for command in &self.held {
+            match command {
+                Command::Cg { src, .. } => {
+                    charas.clear();
+                    back = back_source(&cg_name(src, self.cg_blur), time, pictures)
+                        .ok()
+                        .flatten()
+                        .map_or_else(Vec::new, |back| back.layers(time, None));
+                }
+                Command::Movie { .. } => {
+                    charas.clear();
+                    back.clear();
+                }
+                Command::Char {
+                    name,
+                    dress: Some(dress),
+                    expression,
+                    ..
+                } => {
+                    if let Ok(Some(layer)) = pictures.chara(name, dress, expression) {
+                        charas.insert(name, layer);
+                    }
+                }
+                Command::CharClear {
+                    name: Some(name), ..
+                } => {
+                    charas.remove(name.as_str());
+                }
+                Command::CharClear { name: None, .. } => charas.clear(),
+                Command::Filter { character, text } => {
+                    let filter = match scene::filter::parse(text) {
+                        scene::filter::Setting::Set(filter) => Some(filter),
+                        _ => None,
+                    };
+                    *(if *character {
+                        &mut chara_filter
+                    } else {
+                        &mut back_filter
+                    }) = filter;
+                }
+                _ => {}
+            }
+        }
+        for layer in &mut back {
+            layer.filter = back_filter;
+        }
+        for layer in charas.values_mut() {
+            layer.filter = chara_filter;
+        }
+        back.extend(charas.into_values());
+        back
     }
 
     /// Shows movie `src` as the background, to play once; false while it loads.

@@ -81,7 +81,9 @@ impl Pictures for Fixed {
 /// The tiles of [`Tiled`]'s picture.
 const TILES: u32 = 35;
 
-struct Tiled;
+struct Tiled {
+    bakes: bool,
+}
 
 impl Pictures for Tiled {
     fn picture(&mut self, _: &str) -> Result<Option<Layer>, String> {
@@ -103,6 +105,10 @@ impl Pictures for Tiled {
 
     fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
         Fixed.screen(path)
+    }
+
+    fn bakes_ahead(&self) -> bool {
+        self.bakes
     }
 }
 
@@ -323,7 +329,7 @@ fn frames_to_land(a_frame: usize) -> (u64, usize) {
     let mut most = 0;
     for frame in 0..100 {
         engine.skip.held = (10..20).contains(&frame);
-        let list = engine.step(&mut Quiet, &mut Tiled).unwrap();
+        let list = engine.step(&mut Quiet, &mut Tiled { bakes: true }).unwrap();
         let filtered = |program: &Program| matches!(program, Program::Filtered { .. });
         if drawn(&list).iter().any(|(_, program)| filtered(program)) {
             return (frame - 10, most);
@@ -347,4 +353,86 @@ fn a_high_skips_page_waits_no_longer_than_its_bakes_take() {
     let (four, most) = frames_to_land(4);
     assert_eq!(most, 4);
     assert_eq!(one - four, u64::from(TILES - TILES.div_ceil(4)));
+}
+
+/// What a run of `steps` with 35-tile pictures drew, on a platform with time for `a_frame` bakes while a page waits.
+#[derive(Default)]
+struct Run {
+    /// The first frame that drew a filtered picture.
+    shown: Option<u64>,
+    /// The tiles drawn through a filter that no bake was handed out for, by frame.
+    unbaked: Vec<(u64, TextureId)>,
+    most_baked: usize,
+    offered: usize,
+}
+
+fn run(steps: &[Step], skip: bool, waits: bool, a_frame: usize) -> Run {
+    let exec = exec(steps);
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    if skip {
+        engine.run.mode = engine::Mode::Play;
+        engine.set_config("SkipMode", "all".to_owned());
+        engine.set_config("SkipSpeedHigh", "FALSE".to_owned());
+    }
+    let (mut run, mut offered) = (Run::default(), Vec::new());
+    for frame in 0..400 {
+        engine.skip.held = skip && frame >= 5;
+        let list = engine
+            .step(&mut Quiet, &mut Tiled { bakes: waits })
+            .unwrap();
+        for (texture, program) in drawn(&list) {
+            if let Program::Filtered { filter, .. } = program {
+                run.shown.get_or_insert(frame);
+                if !offered.contains(&(texture, filter)) {
+                    run.unbaked.push((frame, texture));
+                }
+            }
+        }
+        let mut baked = 0;
+        while let Some(bake) = engine.bake_ahead() {
+            offered.push(bake);
+            baked += 1;
+            if !engine.page_awaits_bakes() || baked == a_frame {
+                break;
+            }
+        }
+        run.most_baked = run.most_baked.max(baked);
+    }
+    run.offered = offered.len();
+    run
+}
+
+/// `<cg>`, its filter after a wait of `seconds`, then pages.
+fn filter_after(seconds: &'static str) -> Vec<Step> {
+    let mut steps = vec![
+        Step::Tag("<cg src='p' time='0'>"),
+        Step::Pause,
+        Step::Tag(seconds),
+        Step::Filter(false, "inv 100"),
+    ];
+    steps.extend((0..200).map(|_| Step::Pause));
+    steps
+}
+
+#[test]
+fn a_page_waits_for_its_copies_at_reading_speed_and_at_a_normal_skip() {
+    let steps = filter_after("<wait time='0.1'>");
+    for skip in [false, true] {
+        let run = run(&steps, skip, true, 4);
+        assert!(run.shown.is_some(), "skip {skip}: no filter drawn");
+        assert_eq!(run.unbaked, [], "skip {skip}");
+        assert_eq!(run.most_baked, 4, "skip {skip}");
+        assert_eq!(run.offered, TILES as usize, "skip {skip}");
+    }
+}
+
+#[test]
+fn a_page_whose_copies_were_baked_ahead_starts_when_it_did() {
+    let steps = filter_after("<wait time='2.5'>");
+    let waiting = run(&steps, false, true, 4);
+    let unwaiting = run(&steps, false, false, 4);
+    assert!(waiting.shown.is_some());
+    assert_eq!(waiting.shown, unwaiting.shown);
+    assert_eq!(waiting.most_baked, 1, "one a frame, nothing waits");
+    assert_eq!(waiting.unbaked, []);
 }

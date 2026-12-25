@@ -1104,6 +1104,10 @@ impl Pictures for Loader {
         }
         self.ahead = on;
     }
+
+    fn bakes_ahead(&self) -> bool {
+        true
+    }
 }
 
 #[allow(clippy::cast_precision_loss, reason = "picture sizes stay below 2^24")]
@@ -1190,7 +1194,7 @@ impl FrameTimes {
     }
 }
 
-/// Bakes the next copy the lookahead asked for, and all of those a high skip's page waits for.
+/// Bakes the next copy the lookahead asked for, and all of those a page waits for.
 fn bake_ahead(engine: &mut Engine<'_>, loader: &mut Loader) {
     while let Some((texture, filter)) = engine.bake_ahead() {
         loader.bake_ahead(texture, filter);

@@ -1774,6 +1774,10 @@ mod vita {
                 .into_iter()
                 .any(|key| self.exact_sources.contains_key(key))
         }
+
+        fn bakes_ahead(&self) -> bool {
+            true
+        }
     }
 
     /// The decode worker's state: the archives, and the queue it requests packs on.
@@ -3906,7 +3910,7 @@ mod vita {
     /// here and again up to 1 ms in the submit, so the last one still ends well within the frame.
     const BAKING_US: u64 = 12_000;
 
-    /// Bakes the next copy the lookahead asked for, and while a high skip's page waits for its copies as many as the
+    /// Bakes the next copy the lookahead asked for, and while a page waits for its copies as many as the
     /// frame begun at `started` has time for.
     fn bake_ahead(
         engine: &mut Engine<'_>,
