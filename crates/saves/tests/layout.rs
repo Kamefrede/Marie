@@ -180,7 +180,7 @@ fn a_changed_layout_comes_with_a_new_version() {
     assert_eq!(
         stored_version,
         saves::VERSION,
-        "VERSION moved: re-record tests/layout.bin before the release; after it, keep the released file and add its loader (docs/saves.md)"
+        "VERSION moved: re-record tests/layout.bin before the release; after it, keep the released file and add its loader"
     );
     assert!(
         bytes == stored,

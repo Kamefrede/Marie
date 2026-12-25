@@ -99,8 +99,8 @@ pub struct Free {
     pub heap_used: usize,
 }
 
-/// `VitaSDK`'s newlib reads this at boot for malloc's heap, and takes 128 MiB when it is unset. It must sit beside
-/// [`free_memory`], which every app calls, so that the linker keeps it.
+/// What newlib reserves for `malloc` at boot. A long skip needs about 50 MiB, and each MiB more here is one less for
+/// pictures. It sits beside [`free_memory`], which every app calls, so that the linker keeps it.
 #[unsafe(no_mangle)]
 #[used]
 static _newlib_heap_size_user: usize = HEAP_BYTES;
