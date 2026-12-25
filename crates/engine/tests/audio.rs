@@ -148,7 +148,7 @@ fn messages_140_and_141_start_and_fade_out_music_tracks() {
         .unwrap();
     assert!(
         skipped.audio.contains(&Audio::MusicStop { fade: 0.0 }),
-        "under skip the PC stops the music at once (main-1 run 1, `0x64d8e0`): {:?}",
+        "under skip the PC stops the music at once: {:?}",
         skipped.audio
     );
 }

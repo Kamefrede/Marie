@@ -25,7 +25,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 evidence=${MARIE_EVIDENCE:-$here}
 # A non-login WSL shell may lack the Windows PATH entries.
 export PATH="$PATH:/mnt/c/Windows/System32:/mnt/c/Windows/System32/WindowsPowerShell/v1.0"
-steam="/mnt/d/Steam/steamapps/common/Dies irae ~Amantes amentes~"
+steam="${MARIE_STEAM_GAME:?set it to the game's folder in Steam}"
 r18="$HOME/.cache/marie/game/r18"
 wine=${MARIE_RECORDER_WINE:-0}
 if [[ "$wine" == 1 ]]; then
@@ -38,7 +38,7 @@ if [[ "$wine" == 1 ]]; then
   dest="$wine_root/fabula"
   dest_win="Z:${dest//\//\\}"
 else
-  dest=/mnt/d/MarieRef/fabula
+  dest="${MARIE_REFERENCE_DIR:?set it to a folder on a Windows drive}/fabula"
   dest_win='D:\MarieRef\fabula'
 fi
 scale=${MARIE_RECORDER_CLOCK_SCALE:-4}

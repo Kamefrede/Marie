@@ -1419,7 +1419,7 @@ fn the_prologue_returns_to_the_title_and_new_game_runs_the_story() {
     assert_eq!(
         engine.page,
         Vec::<u32>::new(),
-        "the return's clear empties the window's page text (0x61f090 -> 0x6509d0)"
+        "the return's clear empties the window's page text"
     );
 
     let opened = engine.frame;
@@ -2426,7 +2426,7 @@ fn config_opens_over_the_title_and_its_close_gives_the_title_config_focused() {
     assert!(engine.title.is_some(), "over the title");
     assert!(
         !engine.audio.contains(&Audio::System(SystemSe::Ok)),
-        "silent, as the PC (leftovers-13 run w1): {:?}",
+        "silent, as on the PC: {:?}",
         engine.audio
     );
     assert_eq!(

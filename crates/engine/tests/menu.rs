@@ -1361,7 +1361,7 @@ fn the_save_and_load_tabs_switch_the_screen_on_its_page_or_page_1() {
     assert_eq!(
         shown(&engine),
         Some((FileMode::Save, 1)),
-        "the page shown, as files-15 run 1"
+        "the page shown"
     );
 }
 

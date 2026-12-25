@@ -8,7 +8,7 @@ set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 src=${1:-$here}
 [[ -f "$src/version.dll" ]] || src="$here/target/i686-pc-windows-gnu/release"
-dest=/mnt/d/MarieRef/smoke
+dest="${MARIE_REFERENCE_DIR:?set it to a folder on a Windows drive}/smoke"
 scale=4
 sleep_ms=100
 

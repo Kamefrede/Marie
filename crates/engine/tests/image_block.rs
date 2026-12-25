@@ -164,7 +164,7 @@ fn a_picture_and_a_character_in_a_block_change_as_one() {
         frames.len(),
         31,
         "the cg's own 2 s gives way to the block's 1 s, and it does not wait: the PC's handler skips its wait under \
-         the block flag (0x64c4c4)"
+         the block flag"
     );
     assert_eq!(frames[0], (vec![BACK, FIRST], Some(1.0)));
     assert_eq!(frames.last().unwrap(), &(vec![BACK, FIRST], None));

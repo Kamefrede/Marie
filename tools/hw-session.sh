@@ -28,7 +28,7 @@
 set -euo pipefail
 
 va_bin="${VITA_AGENT:-$HOME/tools/vita-agent-use/vita-agent}"
-evidence="${MARIE_HW_EVIDENCE:-$HOME/.cache/marie/evidence/hw1}"
+evidence="${MARIE_HW_EVIDENCE:-$HOME/.cache/marie/evidence/hw}"
 state="${MARIE_HW_STATE:-$HOME/.cache/marie/hw-state}"
 ledger="$state/vita-ledger.jsonl"
 hashes="$state/local-hashes.tsv"
