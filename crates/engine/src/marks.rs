@@ -85,7 +85,7 @@ pub enum Running {
 impl Running {
     /// The arrow and the word, each with its left edge on the display.
     fn cells(self, aspect: Aspect) -> [(Cell, [f32; 2]); 2] {
-        let (bar, lift) = match aspect {
+        let (margin, lift) = match aspect {
             Aspect::Wide => (0.0, 0.0),
             Aspect::Standard => (STANDARD_BAR, STANDARD_LIFT),
         };
@@ -94,8 +94,8 @@ impl Running {
             Self::Skip => (SKIP_ARROW, SKIP_WORD),
         };
         let left = |cell: Cell, inwards: f32| match self {
-            Self::Auto => bar + inwards,
-            Self::Skip => WIDTH - bar - inwards - cell.size[0],
+            Self::Auto => margin + inwards,
+            Self::Skip => WIDTH - margin - inwards - cell.size[0],
         };
         [
             (arrow, [left(arrow, ARROW_IN), ARROW_TOP - lift]),

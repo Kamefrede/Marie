@@ -183,10 +183,10 @@ fn a_cursor_stands_after_the_last_letter_shown() {
     let part = Quad {
         corners: [[3.0, -9.0], [3.0, 0.0], [20.0, -9.0], [20.0, 0.0]],
         colour: [1.0, 1.0, 1.0, 0.5],
-        ..whole[0].clone()
+        ..whole[0]
     };
 
-    text.0.cursor = Some([part.clone(), part]);
+    text.0.cursor = Some([part; 2]);
 
     for (reveal, page, last) in [(WHOLE, whole, "onetwo".len()), (paused, first, "one".len())] {
         let quads = draw(&mut text, Text::Page, reveal);
