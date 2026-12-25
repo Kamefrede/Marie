@@ -247,9 +247,9 @@ def play(root, bench, display):
             time.sleep(1)
             now = time.monotonic()
             trace.read()
-            memory = bench / "out/memory.csv"
-            # A busy machine can take 30 s over the 100 frames between two memory rows: the trace grows between them.
-            size = sum(each.stat().st_size for each in (memory, bench / "out/trace.jsonl") if each.exists())
+            # The game writes in blocks, so a quiet page adds to the trace once in minutes: the frames' rows never stop.
+            written = [bench / "out" / name for name in ("memory.csv", "trace.jsonl", "frames.csv")]
+            size = sum(each.stat().st_size for each in written if each.exists())
             if size != rows:
                 rows, grown = size, now
             if (bench / "out/done.txt").exists():
