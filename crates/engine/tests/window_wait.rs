@@ -217,7 +217,7 @@ fn a_cg_movie_runs_from_its_tag_while_the_window_hides() {
         engine.step(&mut tags, &mut Fixed).unwrap();
     }
     let clocks = engine.scene.movie_clocks(engine::frame_time(19));
-    assert_eq!(clocks, [(MOVIE, 300_000, false)]);
+    assert_eq!(clocks, [(MOVIE, 300_500, false)]);
     assert_eq!(frame_of_se(&mut engine, &mut tags), 50);
 }
 

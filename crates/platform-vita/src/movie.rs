@@ -24,7 +24,7 @@ use vitasdk_sys::{
     sceSysmoduleLoadModule,
 };
 
-use codec::{Pcm, Resampler};
+use codec::{Pcm, Resampler, at_screen_pace};
 use texture_memory::{FILM_BLOCKS, FilmPool};
 
 use crate::memory::{GpuBlock, Kind, Mapping, free, memalign};
@@ -670,7 +670,8 @@ fn set_volume(port: c_int, gain: f32) -> Result<(), Error> {
     .map(drop)
 }
 
-/// An open port and what waits for it, at the port's rate.
+/// An open port and what waits for it, at the port's rate. The film's sound is stretched to the screen's pace
+/// ([`at_screen_pace`]): the player's clock follows its sound, so its pictures keep to the story's clock too.
 struct FilmPort {
     port: c_int,
     resampler: Resampler,
@@ -691,7 +692,7 @@ impl FilmPort {
         })?;
         let film = Self {
             port,
-            resampler: Resampler::new(rate),
+            resampler: Resampler::new(at_screen_pace(rate)),
             waiting: Vec::new(),
         };
         set_volume(port, gain)?;
@@ -795,7 +796,7 @@ fn feed_audio(
             port = None;
             if route.is_paced {
                 let frame_us =
-                    u64::from(AUDIO_GRAIN) * 1_000_000 / u64::from(audio.sampleRate.max(1));
+                    u64::from(AUDIO_GRAIN) * 1_001_000 / u64::from(audio.sampleRate.max(1));
                 let now = process_time_us();
                 unheard_until = unheard_until.max(now) + frame_us;
                 std::thread::sleep(Duration::from_micros(unheard_until - now));

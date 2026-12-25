@@ -1,12 +1,21 @@
-//! Keeps `SceAvPlayer`'s clock with the story's over a suspend. The suspend pauses the player where it stands and the
+//! Keeps `SceAvPlayer`'s clock with the story's. A film's sound is stretched to the story's pace and its player's clock
+//! follows, so only a suspend parts them. A film with no sound runs on real time, 0.1 % faster than the story: it is held
+//! for a frame each time that has made it lead too far.
+//!
+//! The suspend pauses the player where it stands and the
 //! story's clock never runs through one, so the first frame back lets the player go on. A lead it still has is waited
 //! out with the player paused. A jump back would land on a key frame, up to 250 frames from the time asked for (x264's
 //! default), so it is never made; a player behind is left behind.
 
 use scene::Micros;
 
-/// The lead left alone: two frames' times and the player's own steps.
+/// The lead left alone: a film starts one to two packets ahead ([`opens_on`]), and the player steps in its own time.
 const NEAR_US: i64 = 100_000;
+/// The lead a held player goes on at: one frame's hold brings [`NEAR_US`] under it, with the next packet still ready.
+const GOES_ON_US: i64 = 70_000;
+/// How long past its picture's time a player must be before it waits paused on it, so that the time a resume takes does
+/// not leave each later picture just short of its frame.
+const MARGIN_US: Micros = 10_000;
 /// Frames run with the player held and no resume heard before it goes on all the same: the suspend never came.
 const HELD_FRAMES: u32 = 30;
 /// A gap between two frames that is taken for a suspend nobody told of.
@@ -34,9 +43,10 @@ impl FilmSync {
         self.woken = true;
     }
 
-    /// What to do with the player on the frame at `now_us`. `held` tells that a suspend paused it, `lead_us` how far
-    /// its clock is ahead of the story's ([`lead`]).
-    pub fn frame(&mut self, now_us: u64, held: bool, lead_us: i64) -> Option<Act> {
+    /// What to do with the player on the frame at `now_us`: resume it before the frame's pictures are taken, pause it
+    /// after. `held` tells that a suspend paused it, `lead_us` how far its clock is ahead of the story's ([`lead`]),
+    /// `silent` that no sound sets its pace.
+    pub fn frame(&mut self, now_us: u64, held: bool, lead_us: i64, silent: bool) -> Option<Act> {
         let last_us = self.last_us.replace(now_us).unwrap_or(now_us);
         self.woken |= now_us.saturating_sub(last_us) > GAP_US;
         if held {
@@ -51,10 +61,10 @@ impl FilmSync {
         }
         self.held_frames = 0;
         if self.waiting {
-            self.waiting = lead_us > 0;
+            self.waiting = lead_us > GOES_ON_US;
             return (!self.waiting).then_some(Act::Resume);
         }
-        self.waiting = std::mem::take(&mut self.woken) && lead_us > NEAR_US;
+        self.waiting = (std::mem::take(&mut self.woken) || silent) && lead_us > NEAR_US;
         self.waiting.then_some(Act::Pause)
     }
 }
@@ -73,9 +83,26 @@ pub const fn lead(player: Micros, story: Micros, length: Micros, once: bool) -> 
     }
 }
 
+/// The packet a film waits paused on for its layer's clock to start, given the player's next picture, stamped `since`
+/// past the first; none while the film plays on to it.
+///
+/// It is the second. The PC draws each packet at the time of the one before ([`scene::movie_packet`]), so the second is
+/// due as the clock starts, and the player hands a packet out only once its own clock is there: one paused on the first
+/// trails the PC by a packet to its end.
+pub fn opens_on(packets: &[Micros], since: Micros) -> Option<u64> {
+    let shown = scene::movie_shown(packets, 0, since);
+    (shown > 0 || packets.len() < 2).then_some(shown)
+}
+
+/// Whether a player at `player` only just reached its picture of `since`, both past the first packet: it plays on for a
+/// frame before it waits on it.
+pub const fn just_reached(player: Micros, since: Micros) -> bool {
+    player < since + MARGIN_US
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Act, FilmSync, lead};
+    use super::{Act, FilmSync, just_reached, lead, opens_on};
 
     const FRAME: u64 = 33_333;
 
@@ -100,7 +127,7 @@ mod tests {
                     self.player += FRAME;
                 }
                 let lead = lead(self.player, self.story, 60_000_000, true);
-                let act = self.sync.frame(self.now, self.held, lead);
+                let act = self.sync.frame(self.now, self.held, lead, false);
                 if let Some(act) = act {
                     self.paused = act == Act::Pause;
                     self.held = false;
@@ -132,9 +159,9 @@ mod tests {
         film.frames(30);
         film.player += 2_000_000;
         film.sync.resumed();
-        assert_eq!(film.frames(59), [Act::Pause]);
+        assert_eq!(film.frames(58), [Act::Pause]);
         assert_eq!(film.frames(30), [Act::Resume]);
-        assert!(film.story.abs_diff(film.player) <= FRAME);
+        assert!(film.player - film.story <= 70_000);
     }
 
     #[test]
@@ -169,5 +196,88 @@ mod tests {
         assert_eq!(lead(9_900, 20_100, 10_000, false), -200);
         assert_eq!(lead(300, 40_100, 10_000, false), 200);
         assert_eq!(lead(300, 100, 10_000, true), 200);
+    }
+
+    /// A story frame on the screen, in ns.
+    const SCREEN_FRAME: u64 = 33_366_667;
+    /// What a resume holds the player's clock back by, in ns.
+    const RESUME: u64 = 5_000_000;
+
+    /// Plays a film of `count` pictures through its opening and to its end, as `Loader` does, on a player whose clock is
+    /// `player_us` at the first look and which hands out the oldest picture it has reached. Returns the frames that did
+    /// not show the PC's picture, the pictures shown, and the furthest the player's clock was from the story's.
+    fn play(count: u64, silent: bool, player_us: u64) -> (usize, usize, u64) {
+        let picture_us = |k: u64| (k * 1_000_000 + 15) / 30;
+        let packets: Vec<u64> = (0..count).map(picture_us).collect();
+        let length = picture_us(count);
+        // The player's clock follows its sound, stretched to the screen's pace, or real time.
+        let step = if silent {
+            SCREEN_FRAME
+        } else {
+            SCREEN_FRAME * 48_000 / u64::from(codec::at_screen_pace(48_000))
+        };
+        let mut player = player_us * 1_000;
+        let mut left = packets.iter().copied().peekable();
+        let mut take = |player: u64| left.next_if(|&time| time <= player / 1_000);
+        let mut shown = loop {
+            if let Some(shown) = take(player).and_then(|since| opens_on(&packets, since)) {
+                break shown;
+            }
+            player += step;
+        };
+        if just_reached(player / 1_000, packets[1]) {
+            player += step;
+        }
+        player -= RESUME;
+        let (mut sync, mut paused, mut empty_gap) = (FilmSync::default(), false, 0);
+        let (mut wrong, mut apart, mut seen) = (0, 0, vec![shown]);
+        for frame in 0..count {
+            let clock = frame * 1_000_000 / 30 + 500;
+            let now = frame * SCREEN_FRAME / 1_000;
+            let ahead = lead(player / 1_000, clock, length, true);
+            apart = ahead.unsigned_abs().max(apart);
+            let act = sync.frame(now, false, ahead, silent);
+            paused &= act != Some(Act::Resume);
+            let due = scene::movie_packet(&packets, length, clock, true);
+            scene::take_movie_frames::<()>(
+                &packets,
+                due,
+                &mut shown,
+                &mut empty_gap,
+                u64::from(silent),
+                |_| Ok(if paused { None } else { take(player) }),
+            )
+            .unwrap();
+            wrong += usize::from(shown != due);
+            if seen.last() != Some(&shown) {
+                seen.push(shown);
+            }
+            paused |= act == Some(Act::Pause);
+            if !paused {
+                player += step;
+            }
+        }
+        (wrong, seen.len(), apart)
+    }
+
+    /// Where the player's clock may stand when its first picture is first looked for.
+    const FIRST_LOOKS: [u64; 5] = [0, 100, 9_900, 16_000, 33_000];
+
+    #[test]
+    fn a_film_of_276_s_shows_the_pcs_picture_on_every_frame_with_its_sound() {
+        for player_us in FIRST_LOOKS {
+            let (wrong, seen, apart) = play(8_280, false, player_us);
+            assert_eq!((wrong, seen), (0, 8_279), "from {player_us} us");
+            assert!(apart <= 77_000, "{apart} us apart");
+        }
+    }
+
+    #[test]
+    fn a_silent_film_is_held_to_the_story_without_missing_a_picture() {
+        for player_us in FIRST_LOOKS {
+            let (wrong, seen, apart) = play(18_000, true, player_us);
+            assert_eq!((wrong, seen), (0, 17_999), "from {player_us} us");
+            assert!(apart <= 101_000, "{apart} us apart");
+        }
     }
 }

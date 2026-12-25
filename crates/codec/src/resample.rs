@@ -13,6 +13,14 @@ const TAPS: f64 = 32.0;
 const CUTOFF: f64 = 0.97;
 const KAISER_BETA: f64 = 9.0;
 
+/// The rate to resample to for a port that plays `rate` real frames a second at the pace of the Vita's screen.
+///
+/// A film's sound then keeps to the story's clock there: two vblanks of a 60,000 / 1,001 Hz screen a frame, 0.1 % slower than 30 a second.
+#[must_use]
+pub const fn at_screen_pace(rate: u32) -> u32 {
+    rate + rate / 1000
+}
+
 /// Converts one file's packets, in order, to the output rate. [`Self::reset`] readies it for the next file.
 pub struct Resampler {
     output: u32,
@@ -144,13 +152,14 @@ impl Plan {
         let taps = (TAPS / factor).ceil() as u32;
         let center = f64::from(taps / 2 - 1);
         let half = f64::from(taps) / 2.0;
+        let peak = bessel_i0(KAISER_BETA);
         let mut coefficients = Vec::new();
         for phase in 0..up {
             let fraction = f64::from(phase) / f64::from(up);
             let raw: Vec<f64> = (0..taps)
                 .map(|tap| {
                     let x = f64::from(tap) - center - fraction;
-                    sinc(x * factor) * kaiser(x / half)
+                    sinc(x * factor) * kaiser(x / half, peak)
                 })
                 .collect();
             let gain: f64 = raw.iter().sum();
@@ -187,12 +196,12 @@ fn sinc(x: f64) -> f64 {
     angle.sin() / angle
 }
 
-/// The Kaiser window at `x` in -1..=1, zero outside.
-fn kaiser(x: f64) -> f64 {
+/// The Kaiser window at `x` in -1..=1, zero outside. `peak` is [`bessel_i0`] of [`KAISER_BETA`].
+fn kaiser(x: f64, peak: f64) -> f64 {
     if x.abs() > 1.0 {
         return 0.0;
     }
-    bessel_i0(KAISER_BETA * x.mul_add(-x, 1.0).sqrt()) / bessel_i0(KAISER_BETA)
+    bessel_i0(KAISER_BETA * x.mul_add(-x, 1.0).sqrt()) / peak
 }
 
 /// The modified Bessel function of the first kind, order 0, by its power series.

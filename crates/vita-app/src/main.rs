@@ -629,7 +629,7 @@ mod vita {
         }
     }
 
-    /// A movie layer's player. Its clock waits paused on the first frame until the layer's clock starts, so the
+    /// A movie layer's player. Its clock waits paused on the frame it opens on until the layer's clock starts, so the
     /// player's clock says which frame is decoded by when, and the layer's clock which packet is shown.
     struct Playing {
         key: String,
@@ -639,7 +639,7 @@ mod vita {
         packets: Vec<u64>,
         /// The shown packet's count over the loops played so far ([`scene::movie_packet`]).
         shown: u64,
-        /// The player's timestamp of packet 0: the first frame, which the movie opens on. The player stamps frames with
+        /// The player's timestamp of packet 0, the first frame. The player stamps frames with
         /// their composition time, which `tools vita-install`'s edit list puts 67 ms past the packet times.
         first_ms: u64,
         /// The packets the picture trailed by when a second take last came back with no new one, 0 for none
@@ -651,34 +651,62 @@ mod vita {
     }
 
     impl Playing {
-        /// Holds the player to the film's `clock` over a suspend ([`FilmSync`]).
-        fn keep_time(&mut self, clock: u64, once: bool) -> Result<(), String> {
+        /// Holds the player to the film's `clock` ([`FilmSync`]). Returns whether to pause it once the frame's pictures are
+        /// taken.
+        fn keep_time(&mut self, clock: u64, once: bool, silent: bool) -> Result<bool, String> {
             let player_us = self.movie.time_ms().saturating_sub(self.first_ms) * 1000;
             let lead = film_sync::lead(player_us, clock, self.length, once);
-            let act = self.sync.frame(process_time_us(), self.movie.held(), lead);
+            let act = self
+                .sync
+                .frame(process_time_us(), self.movie.held(), lead, silent);
             match act {
                 Some(film_sync::Act::Pause) => {
                     log(&format!("marie: movie {} leads by {lead} us", self.key));
-                    self.movie.pause()
+                    return Ok(true);
                 }
-                Some(film_sync::Act::Resume) => self.movie.resume(),
-                None => Ok(()),
+                Some(film_sync::Act::Resume) => {
+                    self.movie.resume().map_err(|error| error.to_string())?;
+                }
+                None => {}
             }
-            .map_err(|error| error.to_string())
+            Ok(false)
         }
     }
 
-    /// A movie waiting for its first frame.
+    /// A movie waiting for the frame it opens on ([`film_sync::opens_on`]).
     struct Opening {
         movie: Movie,
         size: (u32, u32),
         length: u64,
         packets: Vec<u64>,
+        /// The player's timestamp of the first frame, once it came.
+        first_ms: Option<u64>,
+        /// The frame it opens on and its packet, while the player plays on for a frame ([`film_sync::just_reached`]).
+        reached: Option<(VideoFrame, u64)>,
         opened_us: u64,
         /// Process time of the last poll, and the time awake since the open: each poll adds at most a frame, so a
         /// sleep or a stalled frame thread does not use up [`FIRST_FRAME_US`] while the decoder cannot run either.
         polled_us: u64,
         awake_us: u64,
+    }
+
+    impl Opening {
+        /// The frame to wait paused on, the first frame's timestamp and the packet it shows, once the player is there.
+        fn opens(&mut self) -> Option<(VideoFrame, u64, u64)> {
+            if let Some((video, shown)) = self.reached.take() {
+                return Some((video, self.first_ms?, shown));
+            }
+            let video = self.movie.take_video()?;
+            let first_ms = *self.first_ms.get_or_insert(video.timestamp_ms);
+            let since = video.timestamp_ms.saturating_sub(first_ms) * 1000;
+            let shown = film_sync::opens_on(&self.packets, since)?;
+            let player = self.movie.time_ms().saturating_sub(first_ms) * 1000;
+            if film_sync::just_reached(player, since) {
+                self.reached = Some((video, shown));
+                return None;
+            }
+            Some((video, first_ms, shown))
+        }
     }
 
     /// The frame thread's side of loading: it queues jobs, and uploads what the worker finished (architecture
@@ -774,6 +802,8 @@ mod vita {
                         size,
                         length,
                         packets,
+                        first_ms: None,
+                        reached: None,
                         opened_us,
                         polled_us: opened_us,
                         awake_us: 0,
@@ -1054,7 +1084,8 @@ mod vita {
                         self.played_movies.push(playing.key.clone());
                     }
                 }
-                playing.keep_time(clock, once)?;
+                let silent = playing.movie.audio().frames == 0;
+                let pauses = playing.keep_time(clock, once, silent)?;
                 if let Some(error) = playing.movie.take_read_error() {
                     report_load(&playing.key, &error);
                 }
@@ -1064,7 +1095,7 @@ mod vita {
                 let count = scene::movie_packet(&playing.packets, playing.length, clock, once);
                 let shown_before = playing.shown;
                 let (mut video_ms, mut gpu_wait_us) = (None, 0);
-                let trail = u64::from(playing.movie.audio().frames == 0);
+                let trail = u64::from(silent);
                 let (movie, renderer, first_ms) =
                     (&mut playing.movie, &mut self.renderer, playing.first_ms);
                 let takes = scene::take_movie_frames::<String>(
@@ -1088,6 +1119,9 @@ mod vita {
                         Ok(Some(video.timestamp_ms.saturating_sub(first_ms) * 1000))
                     },
                 )?;
+                if pauses {
+                    playing.movie.pause().map_err(|error| error.to_string())?;
+                }
                 self.one_player.stepped(
                     &playing.key,
                     playing.shown != shown_before,
@@ -1122,7 +1156,7 @@ mod vita {
             }
         }
 
-        /// Pauses each opening movie on its first frame and makes its layer; one with no first frame within
+        /// Pauses each opening movie on the frame it opens on and makes its layer; one with no such frame within
         /// [`FIRST_FRAME_US`] of awake, stepped time fails.
         fn open_movies(&mut self) {
             let keys: Vec<String> = self.opening.keys().cloned().collect();
@@ -1133,7 +1167,7 @@ mod vita {
                 let now = process_time_us();
                 opening.awake_us += (now - opening.polled_us).min(engine::frame_time(1));
                 opening.polled_us = now;
-                let Some(first) = opening.movie.take_video() else {
+                let Some((first, first_ms, shown)) = opening.opens() else {
                     if opening.movie.is_active() && opening.awake_us <= FIRST_FRAME_US {
                         self.opening.insert(key, opening);
                     } else {
@@ -1151,17 +1185,18 @@ mod vita {
                 self.one_player.plays(&key);
                 let started = process_time_us();
                 log(&format!(
-                    "marie: movie {key} first frame {}x{} at {} ms, {} us after open",
+                    "marie: movie {key} first frame {}x{} at {} ms, packet {shown}, player at {} ms, {} us after open",
                     first.width,
                     first.height,
                     first.timestamp_ms,
+                    opening.movie.time_ms(),
                     started - opening.opened_us
                 ));
                 let slot = opening
                     .movie
                     .pause()
                     .map_err(|error| error.to_string())
-                    .and_then(|()| self.make_movie(&key, opening, &first))
+                    .and_then(|()| self.make_movie(&key, opening, &first, (first_ms, shown)))
                     .map(|(bytes, slot)| {
                         self.residency
                             .insert(&key, bytes, slot.textures(), self.frame);
@@ -1434,6 +1469,7 @@ mod vita {
             key: &str,
             opening: Opening,
             first: &VideoFrame,
+            (first_ms, shown): (u64, u64),
         ) -> Result<(usize, Slot), String> {
             let Opening {
                 movie,
@@ -1455,8 +1491,8 @@ mod vita {
                     started: false,
                     length,
                     packets,
-                    shown: 0,
-                    first_ms: first.timestamp_ms,
+                    shown,
+                    first_ms,
                     empty_gap: 0,
                     due: 0,
                     sync: FilmSync::default(),

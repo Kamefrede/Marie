@@ -273,6 +273,9 @@ pub struct Rule {
     pub slot: CaptureSlot,
 }
 
+/// The most a packet's time is rounded by.
+const HALF_MS: Micros = 500;
+
 /// Every game movie runs at 30 frames a second (research/movie-backend.md, movie inventory).
 pub const MOVIE_FPS: u64 = 30;
 
@@ -679,6 +682,10 @@ impl Scene {
     /// Each drawn movie's texture with its clock at `time`, the time since its start, and whether it plays once. A
     /// movie that plays once stops its clock one period before its end: the last packet shows from there, or for a
     /// skip the packet drawn a period earlier.
+    ///
+    /// Packet times are rounded to the ms and frame times down to the us, so a packet due on a frame may read up to half
+    /// a ms after it. The clock runs that much ahead: else such a packet waits for the next frame, on which the packet
+    /// after it is due too and covers it, as one in three of `mv_03`'s did.
     #[must_use]
     pub fn movie_clocks(&self, time: Micros) -> Vec<(TextureId, Micros, bool)> {
         let old = self.overlap.iter().flat_map(|overlap| &overlap.old);
@@ -692,7 +699,7 @@ impl Scene {
                     length,
                     once,
                 } => {
-                    let clock = time.saturating_sub(start);
+                    let clock = time.saturating_sub(start) + HALF_MS;
                     let end = length.saturating_sub(1_000_000 / MOVIE_FPS + 1);
                     let clock = if once { clock.min(end) } else { clock };
                     Some((tile.texture, clock, once))

@@ -5,6 +5,8 @@ use gfx::{CaptureSlot, Source, TextureId};
 use scene::{Content, Layer, Scene, Tile, Tween};
 
 const FRAME: u64 = 1_000_000 / 30;
+/// How far a movie's clock runs ahead for packet times rounded to the ms.
+const HALF_MS: u64 = 500;
 const MOVIE: TextureId = TextureId(4);
 
 const fn movie(start: u64) -> Layer {
@@ -46,11 +48,17 @@ fn runs_its_clock_from_the_layer_start_and_draws_one_quad() {
         aspect: format::tf::Aspect::Wide,
         staged: 0,
     };
-    assert_eq!(scene.movie_clocks(99 * FRAME), vec![(MOVIE, 0, false)]);
-    assert_eq!(scene.movie_clocks(100 * FRAME), vec![(MOVIE, 0, false)]);
+    assert_eq!(
+        scene.movie_clocks(99 * FRAME),
+        vec![(MOVIE, HALF_MS, false)]
+    );
+    assert_eq!(
+        scene.movie_clocks(100 * FRAME),
+        vec![(MOVIE, HALF_MS, false)]
+    );
     assert_eq!(
         scene.movie_clocks(150 * FRAME),
-        vec![(MOVIE, 50 * FRAME, false)]
+        vec![(MOVIE, 50 * FRAME + HALF_MS, false)]
     );
     let list = scene.frame(150 * FRAME);
     assert_eq!(list.passes[0].quads.len(), 1);
@@ -71,7 +79,7 @@ fn keeps_counting_while_an_overlap_replaces_it() {
     scene.begin_overlap(30 * FRAME, 30 * FRAME, 30 * FRAME, CaptureSlot(0), None);
     assert_eq!(
         scene.movie_clocks(40 * FRAME),
-        vec![(MOVIE, 40 * FRAME, false)]
+        vec![(MOVIE, 40 * FRAME + HALF_MS, false)]
     );
 }
 
@@ -92,7 +100,7 @@ fn a_movie_played_once_stops_its_clock_a_period_before_its_end() {
     let held = 59 * FRAME - 1;
     assert_eq!(
         scene.movie_clocks(158 * FRAME),
-        vec![(MOVIE, 58 * FRAME, true)]
+        vec![(MOVIE, 58 * FRAME + HALF_MS, true)]
     );
     assert_eq!(scene.movie_clocks(159 * FRAME), vec![(MOVIE, held, true)]);
     assert_eq!(scene.movie_clocks(200 * FRAME), vec![(MOVIE, held, true)]);
@@ -103,6 +111,36 @@ fn a_movie_played_once_stops_its_clock_a_period_before_its_end() {
         scene.movie_clocks(200 * FRAME),
         vec![(MOVIE, 19 * FRAME - 1, true)]
     );
+}
+
+/// `mv_03` started on a frame whose time rounds down, and each third packet's time rounds up: one picture in three was
+/// passed over (Vita, 2026-12-25).
+#[test]
+fn each_packet_of_a_30_fps_film_is_due_on_a_frame_of_its_own_whatever_frame_it_starts_on() {
+    let frame_time = |frame: u64| frame * 1_000_000 / 30;
+    let exact: Vec<u64> = (0..180).map(|k| (k * 1_000_000 + 15) / 30).collect();
+    let rounded: Vec<u64> = (0..180).map(|k| (k * 1_000 + 15) / 30 * 1_000).collect();
+    for packets in [exact, rounded] {
+        for start in 100..103 {
+            let mut scene = Scene {
+                white: TextureId(0),
+                layers: vec![movie(frame_time(start))],
+                window: Vec::new(),
+                overlap: None,
+                effect: None,
+                aspect: format::tf::Aspect::Wide,
+                staged: 0,
+            };
+            scene.layers[0].play_once();
+            let due = (0..60).map(|frame| {
+                let (_, clock, once) = scene.movie_clocks(frame_time(start + frame))[0];
+                scene::movie_packet(&packets, 6_000_000, clock, once)
+            });
+            // The film of `movie` lasts 60 frames, and its clock stops one before the end.
+            let expected = (1..60).chain([59]);
+            assert!(due.eq(expected), "from frame {start}");
+        }
+    }
 }
 
 /// A movie's packet table from `tests/packets`: its duration and its packet times, in us.

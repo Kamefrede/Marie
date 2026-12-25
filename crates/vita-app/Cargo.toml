@@ -17,6 +17,7 @@ scene = { path = "../scene" }
 trace = { path = "../trace" }
 
 [dev-dependencies]
+codec = { path = "../codec" }
 engine = { path = "../engine" }
 format = { path = "../format" }
 gfx = { path = "../gfx" }
