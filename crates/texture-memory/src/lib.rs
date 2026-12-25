@@ -83,9 +83,11 @@ pub struct Stats {
 struct Account {
     budget: usize,
     stats: Stats,
+    /// The bytes of the blocks the kernel is making now, by pool: its free count may not show them yet.
+    making: [usize; 2],
     /// The bytes waiting loads asked the frame thread to evict, until [`TextureMemory::take_wanted`].
     wanted: usize,
-    /// Counts the blocks given back, so a waiting load tries again only after one.
+    /// Counts the blocks given back and those made, so a waiting load tries again only after one.
     given: u64,
 }
 
@@ -113,6 +115,7 @@ impl TextureMemory {
                     waits: 0,
                     failed: 0,
                 },
+                making: [0; 2],
                 wanted: 0,
                 given: 0,
             }),
@@ -138,8 +141,8 @@ impl TextureMemory {
         kernel: &K,
         bytes: usize,
     ) -> Result<(K::Block, Pool), NoRoom<K::Error>> {
-        let mut account = self.lock();
-        account.take(kernel, bytes).inspect_err(|_| {
+        self.make(kernel, bytes).inspect_err(|_| {
+            let mut account = self.lock();
             account.wanted += Pool::Main.block_bytes(bytes);
             account.stats.failed += 1;
         })
@@ -154,7 +157,7 @@ impl TextureMemory {
         kernel: &K,
         bytes: usize,
     ) -> Result<(K::Block, Pool), NoRoom<K::Error>> {
-        self.lock().take(kernel, bytes)
+        self.make(kernel, bytes)
     }
 
     /// As [`TextureMemory::take`], waiting up to `patience` for the frame thread to evict pictures. Never call it on
@@ -169,25 +172,26 @@ impl TextureMemory {
         patience: Duration,
     ) -> Result<(K::Block, Pool), NoRoom<K::Error>> {
         let until = Instant::now() + patience;
-        let mut account = self.lock();
         let mut waited = false;
         loop {
-            let refused = match account.take(kernel, bytes) {
+            // Read before the try: a block given back during it is a reason to try again.
+            let given = self.lock().given;
+            let refused = match self.make(kernel, bytes) {
                 Ok(taken) => return Ok(taken),
                 Err(refused) => refused,
             };
+            let mut account = self.lock();
             if !waited {
                 account.stats.waits += 1;
                 waited = true;
             }
             account.wanted = account.wanted.max(Pool::Main.block_bytes(bytes));
-            let given = account.given;
             let left = until.saturating_duration_since(Instant::now());
             let (woken, _) = self
                 .freed
                 .wait_timeout_while(account, left, |account| account.given == given)
                 .unwrap_or_else(PoisonError::into_inner);
-            account = woken;
+            let mut account = woken;
             if account.given == given {
                 account.stats.failed += 1;
                 drop(account);
@@ -211,44 +215,65 @@ impl TextureMemory {
         self.freed.notify_all();
     }
 
-    fn lock(&self) -> MutexGuard<'_, Account> {
-        self.account.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-}
-
-impl Account {
-    fn take<K: Kernel>(
-        &mut self,
+    /// Makes a block with the account unlocked: the kernel takes about 17 ms a MiB (session 4: 12 MB held the frame
+    /// thread, which asks the account each frame, for 11 vblanks).
+    fn make<K: Kernel>(
+        &self,
         kernel: &K,
         bytes: usize,
     ) -> Result<(K::Block, Pool), NoRoom<K::Error>> {
         let mut refusal = None;
         for pool in [Pool::Main, Pool::Cdram] {
             let bytes = pool.block_bytes(bytes);
-            if pool == Pool::Main && self.stats.main + bytes > self.budget {
+            if !self.lock().reserve(kernel, pool, bytes) {
                 continue;
             }
-            if kernel.free(pool) < bytes + pool.floor() {
-                continue;
-            }
-            match kernel.allocate(pool, bytes) {
+            let made = kernel.allocate(pool, bytes);
+            let mut account = self.lock();
+            account.making[pool as usize] -= bytes;
+            match made {
                 Ok(block) => {
-                    *self.held(pool) += bytes;
-                    self.stats.blocks += 1;
-                    self.stats.main_peak = self.stats.main_peak.max(self.stats.main);
-                    self.stats.cdram_peak = self.stats.cdram_peak.max(self.stats.cdram);
-                    self.stats.blocks_peak = self.stats.blocks_peak.max(self.stats.blocks);
+                    // A load refused meanwhile may have counted these bytes twice: it tries again.
+                    account.given += 1;
+                    let stats = &mut account.stats;
+                    stats.blocks += 1;
+                    stats.main_peak = stats.main_peak.max(stats.main);
+                    stats.cdram_peak = stats.cdram_peak.max(stats.cdram);
+                    stats.blocks_peak = stats.blocks_peak.max(stats.blocks);
+                    drop(account);
+                    self.freed.notify_all();
                     return Ok((block, pool));
                 }
                 Err(error) => {
+                    *account.held(pool) -= bytes;
                     if pool == Pool::Main {
-                        self.stats.main_refused += 1;
+                        account.stats.main_refused += 1;
                     }
+                    drop(account);
                     refusal = Some(error);
                 }
             }
         }
         Err(NoRoom(refusal))
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Account> {
+        self.account.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Account {
+    /// Counts a block of `bytes` in `pool` as made, when the budget, the floor and the blocks being made leave it room.
+    fn reserve<K: Kernel>(&mut self, kernel: &K, pool: Pool, bytes: usize) -> bool {
+        if pool == Pool::Main && self.stats.main + bytes > self.budget {
+            return false;
+        }
+        if kernel.free(pool) < bytes + pool.floor() + self.making[pool as usize] {
+            return false;
+        }
+        *self.held(pool) += bytes;
+        self.making[pool as usize] += bytes;
+        true
     }
 
     const fn held(&mut self, pool: Pool) -> &mut usize {

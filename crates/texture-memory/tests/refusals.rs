@@ -1,6 +1,7 @@
 //! The policy against a kernel that refuses: main memory, then CDRAM, then the evictions the frame thread makes.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+use std::sync::{Mutex, mpsc};
 use std::time::Duration;
 
 use texture_memory::{CDRAM_FLOOR, Kernel, MAIN_FLOOR, NoRoom, Pool, TextureMemory};
@@ -125,4 +126,51 @@ fn a_load_nothing_makes_room_for_fails_and_succeeds_when_asked_again() {
     assert_eq!(memory.stats().failed, 1);
     kernel.no_range.store(false, SeqCst);
     assert!(memory.take_waiting(&kernel, MIB, PATIENT).is_ok());
+}
+
+/// A kernel that takes until the test lets it go, as the Vita's does for a background's 12 MB.
+struct Slow {
+    asked: mpsc::Sender<()>,
+    done: Mutex<mpsc::Receiver<()>>,
+}
+
+impl Kernel for Slow {
+    type Block = ();
+    type Error = ();
+
+    fn free(&self, pool: Pool) -> usize {
+        match pool {
+            Pool::Main => MAIN_FLOOR + 5 * MIB,
+            Pool::Cdram => 0,
+        }
+    }
+
+    fn allocate(&self, _: Pool, _: usize) -> Result<(), ()> {
+        self.asked.send(()).map_err(drop)?;
+        self.done.lock().map_err(drop)?.recv().map_err(drop)
+    }
+}
+
+/// While the kernel makes a worker's block, the frame thread's calls return and the block's bytes are not given twice.
+#[test]
+fn a_block_being_made_holds_no_other_thread() {
+    let (asked, was_asked) = mpsc::channel();
+    let (finish, done) = mpsc::channel();
+    let kernel = Slow {
+        asked,
+        done: Mutex::new(done),
+    };
+    let textures = TextureMemory::new(usize::MAX);
+    std::thread::scope(|scope| {
+        let worker = scope.spawn(|| textures.take_spare(&kernel, 4 * MIB));
+        was_asked.recv().unwrap();
+        // With the account locked through the kernel's call, these three wait for `finish` for good.
+        assert_eq!(textures.take_wanted(), 0);
+        assert_eq!(textures.stats().main, 4 * MIB);
+        assert_eq!(textures.stats().blocks, 0);
+        assert!(textures.take_spare(&kernel, 2 * MIB).is_err());
+        finish.send(()).unwrap();
+        assert_eq!(worker.join().unwrap(), Ok(((), Pool::Main)));
+    });
+    assert_eq!(textures.stats().blocks, 1);
 }
