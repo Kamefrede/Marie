@@ -29,7 +29,7 @@ import zlib
 from pathlib import Path
 
 SOAK = Path(os.environ.get("SOAK", Path.home() / ".cache/marie/evidence/soak"))
-GAME = Path(os.environ.get("SOAK_GAME", Path.home() / ".cache/marie/evidence/one-pack/moved"))
+GAME = Path(os.environ.get("SOAK_GAME", Path.home() / ".cache/marie/evidence/release-3/card/data/marie/dies-irae"))
 SEED = Path.home() / ".cache/marie/vita3k-seed/pref"
 VITA3K = Path.home() / ".cache/vita-shared/vita3k/build/bin/Release/Vita3K"
 TITLE_ID = "MARIE0001"
