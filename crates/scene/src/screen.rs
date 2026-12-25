@@ -7,6 +7,8 @@
 
 use format::screen::{Animate, Calc, Kind, Node, Screen, find};
 use format::tf::Transform;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Placed<'a> {
@@ -40,8 +42,8 @@ pub enum Paint<'a> {
 pub fn play(screen: &Screen, seconds: f32) -> Vec<Placed<'_>> {
     let state = |_: &str| ("off", 0.0);
     let mut walk = Walk {
-        all: &screen.nodes,
-        states: Vec::new(),
+        find: &|id| find(&screen.nodes, id),
+        states: &BTreeSet::new(),
         state: &state,
         value: &|_| None,
         placed: Vec::new(),
@@ -72,18 +74,50 @@ pub fn resolve_sliders(
     state: impl Fn(&str) -> (&'static str, f32),
     value: impl Fn(&str) -> Option<f32>,
 ) -> Vec<Placed<'_>> {
+    let mut states = BTreeSet::new();
+    collect_states(&screen.nodes, &mut states);
     let mut walk = Walk {
-        all: &screen.nodes,
-        states: Vec::new(),
+        find: &|id| find(&screen.nodes, id),
+        states: &states,
         state: &state,
         value: &value,
         placed: Vec::new(),
         slots: None,
         inside: 0,
     };
-    walk.collect_states(&screen.nodes);
     walk.nodes(&screen.nodes, Transform::IDENTITY, 1.0, 0.0);
     walk.placed
+}
+
+/// A screen's nodes by id, and the ids its buttons' and sliders' states name.
+///
+/// A big page asks for hundreds of ids in one walk, each a search of the whole tree without this.
+struct Index<'a> {
+    nodes: BTreeMap<&'a str, &'a Node>,
+    states: BTreeSet<&'a str>,
+}
+
+impl<'a> Index<'a> {
+    fn new(nodes: &'a [Node]) -> Self {
+        /// Adds what [`find`] would find: the first node of an id, a group before what it holds.
+        fn add<'a>(nodes: &'a [Node], found: &mut BTreeMap<&'a str, &'a Node>) {
+            for node in nodes {
+                if let Some(id) = &node.id {
+                    found.entry(id).or_insert(node);
+                }
+                if let Kind::Group { children, .. } = &node.kind {
+                    add(children, found);
+                }
+            }
+        }
+        let mut index = Self {
+            nodes: BTreeMap::new(),
+            states: BTreeSet::new(),
+        };
+        add(nodes, &mut index.nodes);
+        collect_states(nodes, &mut index.states);
+        index
+    }
 }
 
 /// What [`resolve_sliders`] last gave for a screen, kept with the state each button and slider drew in.
@@ -94,7 +128,7 @@ pub fn resolve_sliders(
 #[derive(Clone)]
 pub struct Kept<'a> {
     screen: &'a Screen,
-    states: Vec<&'a str>,
+    index: Arc<Index<'a>>,
     slots: Vec<Slot<'a>>,
     placed: Vec<Placed<'a>>,
     /// A button drawn inside another's state: walked whole each time.
@@ -124,10 +158,10 @@ struct Key {
 
 impl<'a> Kept<'a> {
     #[must_use]
-    pub const fn new(screen: &'a Screen) -> Self {
+    pub fn new(screen: &'a Screen) -> Self {
         Self {
             screen,
-            states: Vec::new(),
+            index: Arc::new(Index::new(&screen.nodes)),
             slots: Vec::new(),
             placed: Vec::new(),
             nested: true,
@@ -144,6 +178,7 @@ impl<'a> Kept<'a> {
             self.walk_whole(&state, &value);
             return self.placed.clone();
         }
+        let index = Arc::clone(&self.index);
         let keys: Vec<Key> = self
             .slots
             .iter()
@@ -157,8 +192,8 @@ impl<'a> Kept<'a> {
             return self.placed.clone();
         }
         let mut walk = Walk {
-            all: &self.screen.nodes,
-            states: std::mem::take(&mut self.states),
+            find: &|id| index.nodes.get(id).copied(),
+            states: &index.states,
             state: &state,
             value: &value,
             placed: Vec::with_capacity(self.placed.len()),
@@ -181,7 +216,6 @@ impl<'a> Kept<'a> {
             slot.placed = start..walk.placed.len();
         }
         walk.placed.extend_from_slice(&self.placed[copied..]);
-        self.states = walk.states;
         self.placed = walk.placed;
         self.placed.clone()
     }
@@ -191,21 +225,20 @@ impl<'a> Kept<'a> {
         state: &impl Fn(&str) -> (&'static str, f32),
         value: &dyn Fn(&str) -> Option<f32>,
     ) {
+        let index = Arc::clone(&self.index);
         let mut walk = Walk {
-            all: &self.screen.nodes,
-            states: Vec::new(),
+            find: &|id| index.nodes.get(id).copied(),
+            states: &index.states,
             state,
             value,
             placed: Vec::new(),
             slots: Some((Vec::new(), false)),
             inside: 0,
         };
-        walk.collect_states(&self.screen.nodes);
         walk.nodes(&self.screen.nodes, Transform::IDENTITY, 1.0, 0.0);
         let (slots, nested) = walk.slots.take().unwrap_or_default();
         self.slots = slots;
         self.nested = nested;
-        self.states = walk.states;
         self.placed = walk.placed;
     }
 }
@@ -230,7 +263,7 @@ fn key(
 
 /// The seconds after which no animate under `node`, through its `use`s and its button's or slider's states, changes:
 /// infinite under a repeating one. A margin keeps a settled clock's progress at or past 1 in `f32`.
-fn settle(all: &[Node], node: &Node, depth: u32) -> f32 {
+fn settle<'a>(find: &dyn Fn(&str) -> Option<&'a Node>, node: &Node, depth: u32) -> f32 {
     const MARGIN: f32 = 0.001;
     let animate = |animate: &Animate| {
         if animate.repeat {
@@ -243,7 +276,7 @@ fn settle(all: &[Node], node: &Node, depth: u32) -> f32 {
         return f32::INFINITY;
     }
     let below = |href: &str| {
-        find(all, href.trim_start_matches('#')).map_or(0.0, |used| settle(all, used, depth + 1))
+        find(href.trim_start_matches('#')).map_or(0.0, |used| settle(find, used, depth + 1))
     };
     match &node.kind {
         Kind::Scale(each) | Kind::Opacity(each) => animate(each),
@@ -252,11 +285,11 @@ fn settle(all: &[Node], node: &Node, depth: u32) -> f32 {
             href, animations, ..
         } => animations
             .iter()
-            .map(|child| settle(all, child, depth + 1))
+            .map(|child| settle(find, child, depth + 1))
             .fold(below(href), f32::max),
         Kind::Group { children, .. } => children
             .iter()
-            .map(|child| settle(all, child, depth + 1))
+            .map(|child| settle(find, child, depth + 1))
             .fold(0.0, f32::max),
         Kind::Button { states, .. } => states
             .iter()
@@ -350,10 +383,27 @@ pub fn rect(screen: &Screen, id: &str) -> Option<[f32; 4]> {
     walk(&screen.nodes, Transform::IDENTITY, id)
 }
 
+/// Adds the ids the buttons and sliders under `nodes` show in their states.
+fn collect_states<'a>(nodes: &'a [Node], found: &mut BTreeSet<&'a str>) {
+    for node in nodes {
+        match &node.kind {
+            Kind::Button { states, .. } => {
+                found.extend(states.iter().filter_map(|(_, href)| href.strip_prefix('#')));
+            }
+            Kind::Scrollbar { knobs, .. } => {
+                found.extend(knobs.iter().map(|(_, href)| href.trim_start_matches('#')));
+            }
+            Kind::Group { children, .. } => collect_states(children, found),
+            _ => {}
+        }
+    }
+}
+
 struct Walk<'s, 'a, F> {
-    all: &'a [Node],
+    /// The node of an id.
+    find: &'s dyn Fn(&str) -> Option<&'a Node>,
     /// The ids a button state names: drawn only by their button.
-    states: Vec<&'a str>,
+    states: &'s BTreeSet<&'a str>,
     state: &'s F,
     /// A slider's value by its id.
     value: &'s dyn Fn(&str) -> Option<f32>,
@@ -383,7 +433,7 @@ impl<'a, F: Fn(&str) -> (&'static str, f32)> Walk<'_, 'a, F> {
         self.inside += 1;
         self.drawn(node, at, opacity, clock);
         self.inside -= 1;
-        let settle = settle(self.all, node, 0);
+        let settle = settle(self.find, node, 0);
         let key = key(node, settle, self.state, self.value);
         if let Some((slots, _)) = &mut self.slots {
             slots.push(Slot {
@@ -398,32 +448,11 @@ impl<'a, F: Fn(&str) -> (&'static str, f32)> Walk<'_, 'a, F> {
         }
     }
 
-    fn collect_states(&mut self, nodes: &'a [Node]) {
-        for node in nodes {
-            match &node.kind {
-                Kind::Button { states, .. } => self
-                    .states
-                    .extend(states.iter().filter_map(|(_, href)| href.strip_prefix('#'))),
-                Kind::Scrollbar { knobs, .. } => self
-                    .states
-                    .extend(knobs.iter().map(|(_, href)| href.trim_start_matches('#'))),
-                Kind::Group { children, .. } => self.collect_states(children),
-                _ => {}
-            }
-        }
-    }
-
     fn nodes(&mut self, nodes: &'a [Node], at: Transform, opacity: f32, clock: f32) {
-        let shown: Vec<&Node> = nodes
-            .iter()
-            .filter(|node| {
-                !node.defined
-                    && !node
-                        .id
-                        .as_deref()
-                        .is_some_and(|id| self.states.contains(&id))
-            })
-            .collect();
+        let states = self.states;
+        let shown = nodes.iter().filter(|node| {
+            !node.defined && !node.id.as_deref().is_some_and(|id| states.contains(id))
+        });
         for node in shown {
             self.node(node, at, opacity, clock);
         }
@@ -472,7 +501,7 @@ impl<'a, F: Fn(&str) -> (&'static str, f32)> Walk<'_, 'a, F> {
             .iter()
             .find(|(name, _)| *name == state)
             .or_else(|| knobs.iter().find(|(name, _)| *name == "slider-normal"))
-            .and_then(|(_, href)| find(self.all, href.trim_start_matches('#')))
+            .and_then(|(_, href)| (self.find)(href.trim_start_matches('#')))
         else {
             return;
         };
@@ -495,8 +524,8 @@ impl<'a, F: Fn(&str) -> (&'static str, f32)> Walk<'_, 'a, F> {
     }
 
     fn node(&mut self, node: &'a Node, at: Transform, opacity: f32, clock: f32) {
-        let all = self.all;
-        let target = |href: &str| href.strip_prefix('#').and_then(|id| find(all, id));
+        let find = self.find;
+        let target = |href: &str| href.strip_prefix('#').and_then(find);
         match &node.kind {
             Kind::Image {
                 href,
@@ -578,8 +607,8 @@ impl<'a, F: Fn(&str) -> (&'static str, f32)> Walk<'_, 'a, F> {
 
     /// Button or slider `node` in its state.
     fn drawn(&mut self, node: &'a Node, at: Transform, opacity: f32, clock: f32) {
-        let all = self.all;
-        let target = |href: &str| href.strip_prefix('#').and_then(|id| find(all, id));
+        let find = self.find;
+        let target = |href: &str| href.strip_prefix('#').and_then(find);
         match &node.kind {
             Kind::Scrollbar { .. } => self.knob(node, at, opacity, clock),
             Kind::Button { states, .. } => {
